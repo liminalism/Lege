@@ -151,6 +151,8 @@ Still open from the flat-control-flow review (the DjVu writer's misnamed failing
 
 **supersedes** `@lege-ecosystem.observation.defects-seen-in-flat-control-flow-review/1`
 
+> **Stale** — `watches "lege-process/core/djvu.rs"` was matched by `18335305`, which touched `lege-process/core/djvu.rs`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#small-pre-existing-defects-seen-during-the-control-flow-and-comment-reviews-kept-as-they-were).
+
 ### Paddle UVDoc, flattener and DocScanner all move already-flat pages; DocScanner matches them on curved spreads but is non-commercial and does not load in lege-gpu
 
 `verified` · `@lege-ecosystem.observation.dewarp-models-move-flat-pages-20261112/1` · scope `path "lege-gpu/**"`

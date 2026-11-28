@@ -7,7 +7,7 @@
 
 What should not be trusted without re-checking: records the build flagged `stale` or `at_risk`. Neither flag means a record is wrong (D-003); both mean look at it. This view is generated on every successful build, including one that exits 0 with a long queue (D-024). An empty file on an active project is more often a sign the `watches` globs are wrong than a sign the knowledge is perfect.
 
-## Stale (41)
+## Stale (42)
 
 ### JPX decode headroom 2 -> 1: MRC scan pages 2.6x faster at 144 DPI, agreement unchanged
 
@@ -92,6 +92,12 @@ What should not be trusted without re-checking: records the build flagged `stale
 `verified` · `@lege-ecosystem-perf.renderer-headsup.round3-merged-20261104/1` · observation · **stale** · [Round 3 merged: Lege ahead of Hayro on 7/8 documents serially, bit-identical; render crates 0.4.0, jp2lam 0.3.1, jbig2enc-rust 0.6.1](CURRENT-STATE.md#round-3-merged-lege-ahead-of-hayro-on-78-documents-serially-bit-identical-render-crates-040-jp2lam-031-jbig2enc-rust-061)
 
 **Cause** — `watches "lege-pdf/render/crates/pdf-render-cpu/src/exec.rs"` was matched by `107f7b8b`, which touched `lege-pdf/render/crates/pdf-render-cpu/src/exec.rs`.
+
+### Small pre-existing defects seen during the control-flow and comment reviews, kept as they were
+
+`verified` · `@lege-ecosystem.observation.defects-seen-in-flat-control-flow-review/2` · observation · **stale** · [Small pre-existing defects seen during the control-flow and comment reviews, kept as they were](CURRENT-STATE.md#small-pre-existing-defects-seen-during-the-control-flow-and-comment-reviews-kept-as-they-were)
+
+**Cause** — `watches "lege-process/core/djvu.rs"` was matched by `18335305`, which touched `lege-process/core/djvu.rs`.
 
 ### Windows OCR first-pass benchmark on a 200-page scanned book
 
