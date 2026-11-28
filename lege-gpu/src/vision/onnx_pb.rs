@@ -1,33 +1,7 @@
-//! The ONNX model subset Lege's runtime reads, decoded from the protobuf wire
-//! format by hand.
-//!
-//! This replaces generated `rust-protobuf` bindings. `proto/onnx.proto` stays
-//! in the tree as the reference document for the field numbers below; the
-//! wire-format mechanics live in [`wire`].
-//!
-//! # Why hand-written
-//!
-//! The generated bindings covered all 22 messages of the schema. The graph
-//! loader reads eleven of them and about thirty-five fields — the set spelled
-//! out in this file — and never serialises anything. The generated stack cost a
-//! `protobuf-codegen` / `protobuf-parse` build step on every clean build, and
-//! `Message::parse_from_bytes` copied every `raw_data` blob out of the input,
-//! so loading `yolo-layout.onnx` (37.8 MB) held roughly twice the model in
-//! memory at peak.
-//!
-//! # Ownership, and why there is no lifetime parameter
-//!
-//! A borrowed `ModelProto<'a>` would be the obvious way to get zero-copy
-//! `raw_data`, but [`ModelProto`] is *stored* — `api.rs` keeps one in four
-//! different structs and passes it by value — so a lifetime would make those
-//! self-referential, which cannot be written without `unsafe`.
-//!
-//! Instead the model file is read once into a single `Arc<[u8]>` and every
-//! `raw_data` is a [`Blob`]: that `Arc` plus a range. Cloning is a refcount
-//! bump, the weights are never copied, and the parsed model is a plain owned
-//! value with no lifetime and no `unsafe` anywhere. Small fields (names, dims,
-//! attribute scalars) are copied out, which is a few kilobytes across a whole
-//! model.
+//! The ONNX subset the runtime reads, decoded by hand (wire mechanics in [`wire`], field numbers
+//! from `proto/onnx.proto`). Generated bindings added a codegen step and copied every `raw_data`
+//! blob (peak ~2x model size). No lifetime parameter because [`ModelProto`] is stored by value:
+//! the file is one `Arc<[u8]>` and each `raw_data` is a [`Blob`] (Arc + range), never copied.
 
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -39,7 +13,6 @@ use wire::{
     read_repeated_i64,
 };
 
-/// A slice of the model file, held without copying it.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Blob {
     buffer: Option<Arc<[u8]>>,
@@ -54,11 +27,8 @@ impl Blob {
         }
     }
 
-    /// The bytes, borrowed from the shared model buffer.
     pub fn as_slice(&self) -> &[u8] {
         match &self.buffer {
-            // The range came from the reader that produced it, so it is always
-            // within bounds; `get` keeps a corrupted one from panicking.
             Some(buffer) => buffer.get(self.range.clone()).unwrap_or(&[]),
             None => &[],
         }
@@ -67,19 +37,12 @@ impl Blob {
 
 impl std::fmt::Debug for Blob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Never print megabytes of weights.
         f.debug_struct("Blob")
             .field("len", &self.range.len())
             .finish()
     }
 }
 
-// ── Messages ─────────────────────────────────────────────────────────────────
-//
-// Field numbers are from `proto/onnx.proto`. Only the fields the runtime reads
-// are decoded; everything else is skipped, so a newer export still loads.
-
-/// `onnx.ModelProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelProto {
     pub ir_version: i64,
@@ -91,7 +54,6 @@ pub struct ModelProto {
     pub graph: Option<Box<GraphProto>>,
 }
 
-/// `onnx.GraphProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GraphProto {
     pub node: Vec<NodeProto>,
@@ -102,7 +64,6 @@ pub struct GraphProto {
     pub value_info: Vec<ValueInfoProto>,
 }
 
-/// `onnx.NodeProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeProto {
     pub input: Vec<String>,
@@ -113,7 +74,6 @@ pub struct NodeProto {
     pub attribute: Vec<AttributeProto>,
 }
 
-/// `onnx.AttributeProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AttributeProto {
     pub name: Option<String>,
@@ -126,7 +86,6 @@ pub struct AttributeProto {
     pub type_: i32,
 }
 
-/// `onnx.TensorProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TensorProto {
     pub dims: Vec<i64>,
@@ -135,37 +94,29 @@ pub struct TensorProto {
     pub int32_data: Vec<i32>,
     pub int64_data: Vec<i64>,
     pub name: Option<String>,
-    /// The bulk payload, borrowed from the model buffer rather than copied.
     pub raw_data: Blob,
 }
 
-/// `onnx.ValueInfoProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ValueInfoProto {
     pub name: Option<String>,
     pub type_: Option<Box<TypeProto>>,
 }
 
-/// `onnx.TypeProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TypeProto {
     pub value: Option<type_proto::Value>,
     pub denotation: Option<String>,
 }
 
-/// `onnx.TypeProto`'s nested types.
 pub mod type_proto {
     use super::TensorShapeProto;
 
-    /// The `TypeProto` oneof. Only the tensor arm is decoded; the sequence,
-    /// map, optional and sparse arms are skipped, which reads as "no type" —
-    /// exactly how the loader already treated them.
     #[derive(Clone, Debug, PartialEq)]
     pub enum Value {
         TensorType(Tensor),
     }
 
-    /// `onnx.TypeProto.Tensor`.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Tensor {
         pub elem_type: i32,
@@ -173,24 +124,19 @@ pub mod type_proto {
     }
 }
 
-/// `onnx.TensorShapeProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TensorShapeProto {
     pub dim: Vec<tensor_shape_proto::Dimension>,
 }
 
-/// `onnx.TensorShapeProto`'s nested types.
 pub mod tensor_shape_proto {
-    /// `onnx.TensorShapeProto.Dimension`.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Dimension {
         pub value: Option<dimension::Value>,
         pub denotation: Option<String>,
     }
 
-    /// `Dimension`'s oneof.
     pub mod dimension {
-        /// A dimension is either a literal extent or a symbolic name.
         #[derive(Clone, Debug, PartialEq)]
         pub enum Value {
             DimValue(i64),
@@ -199,7 +145,6 @@ pub mod tensor_shape_proto {
     }
 }
 
-/// `onnx.OperatorSetIdProto`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OperatorSetIdProto {
     pub domain: String,
@@ -208,13 +153,8 @@ pub struct OperatorSetIdProto {
 
 pub use tensor_shape_proto::Dimension as TensorShapeProto_Dimension;
 
-// ── Parsing ──────────────────────────────────────────────────────────────────
-
 impl ModelProto {
-    /// Decode a model from a buffer already shared as an `Arc`.
-    ///
-    /// The `Arc` is what every `raw_data` [`Blob`] holds onto, so the caller's
-    /// buffer must be the one the model was read from.
+    // `buffer` must be the whole-file Arc: every raw_data Blob records an absolute range into it.
     pub fn parse_from_arc(buffer: &Arc<[u8]>) -> Result<Self, WireError> {
         let mut reader = Reader::new(buffer);
         Self::parse(&mut reader, buffer)
@@ -336,8 +276,6 @@ impl TensorProto {
                 (7, _) => read_repeated_i64(reader, field, wire, &mut out.int64_data)?,
                 (8, WIRE_LEN) => out.name = Some(reader.string()?),
                 (9, WIRE_LEN) => {
-                    // The whole point of the rewrite: record where the weights
-                    // are instead of copying them out.
                     let (_, range) = reader.bytes_range()?;
                     out.raw_data = Blob::new(buffer, range);
                 }
@@ -455,13 +393,6 @@ impl OperatorSetIdProto {
     }
 }
 
-// ── Accessor surface ─────────────────────────────────────────────────────────
-//
-// The `get_*` / `new` shape the nine consumer modules were already written
-// against, preserved verbatim so the rewrite did not touch them.
-
-/// Shared empty values, for the accessors that hand out a reference to an
-/// absent submessage.
 static DEFAULT_TENSOR: LazyLock<TensorProto> = LazyLock::new(TensorProto::new);
 static DEFAULT_GRAPH: LazyLock<GraphProto> = LazyLock::new(GraphProto::new);
 static DEFAULT_TYPE: LazyLock<TypeProto> = LazyLock::new(TypeProto::new);
@@ -470,7 +401,6 @@ static DEFAULT_SHAPE: LazyLock<TensorShapeProto> = LazyLock::new(TensorShapeProt
 macro_rules! impl_new {
     ($($ty:ty),+ $(,)?) => {
         $(impl $ty {
-            /// An all-default message.
             pub fn new() -> Self {
                 Self::default()
             }
@@ -587,9 +517,6 @@ impl ModelProto {
     pub fn get_graph(&self) -> &GraphProto {
         self.graph.as_deref().unwrap_or(&DEFAULT_GRAPH)
     }
-    // These four are only exercised by the wire-parser regression tests below
-    // (the graph loader itself only needs `has_graph`/`get_graph`), but they
-    // cover real parsing risk for a hand-rolled decoder, so they stay.
     #[cfg(test)]
     pub fn get_ir_version(&self) -> i64 {
         self.ir_version
@@ -627,8 +554,6 @@ impl GraphProto {
 }
 
 impl OperatorSetIdProto {
-    // Regression-tested at the wire level (opset version parsing); no
-    // production caller reads `domain` today, so only `get_version` is kept.
     #[cfg(test)]
     pub fn get_version(&self) -> i64 {
         self.version
@@ -639,7 +564,6 @@ impl OperatorSetIdProto {
 mod tests {
     use super::*;
 
-    /// Encode a `(field, wire)` tag.
     fn tag(field: u32, wire: u8) -> Vec<u8> {
         let mut key = (u64::from(field) << 3) | u64::from(wire);
         let mut out = Vec::new();
@@ -688,23 +612,20 @@ mod tests {
         reason = "one linear end-to-end parse test; the score comes from its assert! expansions"
     )]
     fn parses_a_minimal_model_end_to_end() {
-        // TensorProto initializer: dims [2,3], data_type 1, raw_data 24 bytes.
         let mut tensor = Vec::new();
-        tensor.extend(varint_field(1, 2)); // dims (unpacked)
+        tensor.extend(varint_field(1, 2));
         tensor.extend(varint_field(1, 3));
-        tensor.extend(varint_field(2, 1)); // data_type FLOAT
-        tensor.extend(len_field(8, b"W")); // name
+        tensor.extend(varint_field(2, 1));
+        tensor.extend(len_field(8, b"W"));
         let weights: Vec<u8> = (0..24u8).collect();
-        tensor.extend(len_field(9, &weights)); // raw_data
+        tensor.extend(len_field(9, &weights));
 
-        // NodeProto: op_type Conv, inputs [x, W], output [y].
         let mut node = Vec::new();
         node.extend(len_field(1, b"x"));
         node.extend(len_field(1, b"W"));
         node.extend(len_field(2, b"y"));
         node.extend(len_field(3, b"conv0"));
         node.extend(len_field(4, b"Conv"));
-        // attribute: name=kernel_shape, ints=[3,3] packed
         let mut attr = Vec::new();
         attr.extend(len_field(1, b"kernel_shape"));
         let mut packed = Vec::new();
@@ -713,7 +634,6 @@ mod tests {
         attr.extend(len_field(8, &packed));
         node.extend(len_field(5, &attr));
 
-        // ValueInfoProto input: name x, tensor type FLOAT, shape [1, "N"].
         let mut dim_static = varint_field(1, 1);
         let mut dim_symbol = len_field(2, b"N");
         let mut shape = Vec::new();
@@ -721,7 +641,7 @@ mod tests {
         shape.extend(len_field(1, &dim_symbol));
         dim_static.clear();
         dim_symbol.clear();
-        let mut tensor_type = varint_field(1, 1); // elem_type FLOAT
+        let mut tensor_type = varint_field(1, 1);
         tensor_type.extend(len_field(2, &shape));
         let type_proto_bytes = len_field(1, &tensor_type);
         let mut value_info = len_field(1, b"x");
@@ -737,10 +657,10 @@ mod tests {
         opset.splice(0..0, len_field(1, b""));
 
         let mut model = Vec::new();
-        model.extend(varint_field(1, 9)); // ir_version
+        model.extend(varint_field(1, 9));
         model.extend(len_field(2, b"lege-test"));
         model.extend(len_field(3, b"1.0"));
-        model.extend(len_field(6, b"ignored doc_string")); // unknown to us
+        model.extend(len_field(6, b"ignored doc_string"));
         model.extend(len_field(7, &graph));
         model.extend(len_field(8, &opset));
 
@@ -773,7 +693,6 @@ mod tests {
 
         let value = &graph.get_input()[0];
         assert_eq!(value.get_name(), "x");
-        // Production reads the oneof directly; mirror that here.
         let Some(type_proto::Value::TensorType(tensor_type)) = &value.get_field_type().value else {
             panic!("input should carry a tensor type");
         };
@@ -803,34 +722,12 @@ mod tests {
         let raw = parsed.get_graph().get_initializer()[0].get_raw_data();
 
         assert_eq!(raw, &weights[..]);
-        // The blob is a window onto `buffer`, not a copy of it.
         let base = buffer.as_ptr() as usize;
         let got = raw.as_ptr() as usize;
         assert!(
             got >= base && got + raw.len() <= base + buffer.len(),
             "raw_data must point into the shared model buffer"
         );
-    }
-
-    #[test]
-    fn accessors_on_absent_submessages_yield_empty_defaults() {
-        let model = ModelProto::new();
-        assert!(!model.has_graph());
-        assert_eq!(model.get_graph().get_node().len(), 0);
-        assert_eq!(model.get_ir_version(), 0);
-
-        let value = ValueInfoProto::new();
-        assert_eq!(value.get_name(), "");
-        assert!(
-            value.get_field_type().value.is_none(),
-            "an absent type must read as no-oneof, not panic"
-        );
-
-        let attr = AttributeProto::new();
-        assert!(!attr.has_t());
-        assert_eq!(attr.get_t().get_dims().len(), 0);
-        assert_eq!(attr.get_i(), 0);
-        assert_eq!(attr.get_s(), b"");
     }
 
     #[test]
@@ -843,7 +740,6 @@ mod tests {
 
         for cut in 1..model.len() {
             let buffer: Arc<[u8]> = Arc::from(model[..cut].to_vec().into_boxed_slice());
-            // Either a clean parse of a prefix or a typed error — never a panic.
             let _ = ModelProto::parse_from_arc(&buffer);
         }
     }

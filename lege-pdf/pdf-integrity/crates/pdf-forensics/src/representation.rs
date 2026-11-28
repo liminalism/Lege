@@ -1,27 +1,15 @@
 //! Page-representation classification over pdf-read's metrics.
-//!
-//! The metrics are facts. The label is interpretation: it names the kind of
-//! page those facts describe so a report can say "raster-only" instead of
-//! leaving the reader to compare coverage numbers. Thresholds are documented
-//! next to the constants they live in.
 
 use exprim::doctor::PageMetrics;
 
 use crate::document::PageRepresentation;
 
-/// Coverage at or above this (basis points of the crop box) counts as a
-/// full-page image. 80% leaves room for crop/media mismatch and a thin
-/// margin without letting a large photo on a vector page become raster-only.
+// 80% leaves room for crop/media mismatch and a thin margin without letting a large photo on a vector page become raster-only.
 const FULL_PAGE_BPS: u16 = 8_000;
 
-/// Coverage below this is treated as decorative: a logo or icon does not
-/// make a text page Mixed.
+// Below this coverage a logo or icon does not make a text page Mixed.
 const DECORATIVE_BPS: u16 = 500;
 
-/// Classify a compiled page from its metrics.
-///
-/// A page that failed to compile never reaches this function; the caller
-/// labels that [`PageRepresentation::Unknown`].
 #[must_use]
 pub fn classify(metrics: &PageMetrics) -> PageRepresentation {
     let has_visible_vector =
@@ -50,9 +38,6 @@ pub fn classify(metrics: &PageMetrics) -> PageRepresentation {
         return PageRepresentation::Mixed;
     }
 
-    // Images that do not dominate and no visible vector: a small photo on an
-    // otherwise empty page, or only an invisible text layer. Neither is a
-    // full-page raster; Mixed is the honest residual.
     if metrics.images > 0 {
         return PageRepresentation::Mixed;
     }

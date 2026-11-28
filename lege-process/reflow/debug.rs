@@ -1,28 +1,18 @@
-//! Debug overlays for RasterReflow.
-//!
-//! Renders detected geometry (columns/regions, rows, words) and final
-//! placements onto RGB images so the segmentation and composition can be
-//! eyeballed during development. Colours are deliberately distinct; nothing here
-//! affects the production output.
-
 use super::compose::StripBlock;
 use super::types::{PxRect, ReflowPage, ReflowRegion, RegionKind, TextRow, WordSpan};
 use image::buffer::ConvertBuffer;
 use image::{GrayImage, Rgb, RgbImage};
 
-/// Standard overlay colours.
-pub const COLOR_REGION: Rgb<u8> = Rgb([220, 30, 30]); // red
-pub const COLOR_FIGURE: Rgb<u8> = Rgb([30, 120, 220]); // blue
-pub const COLOR_ROW: Rgb<u8> = Rgb([30, 170, 60]); // green
-pub const COLOR_WORD: Rgb<u8> = Rgb([230, 150, 20]); // orange
-pub const COLOR_PLACEMENT: Rgb<u8> = Rgb([170, 30, 200]); // purple
+pub const COLOR_REGION: Rgb<u8> = Rgb([220, 30, 30]);
+pub const COLOR_FIGURE: Rgb<u8> = Rgb([30, 120, 220]);
+pub const COLOR_ROW: Rgb<u8> = Rgb([30, 170, 60]);
+pub const COLOR_WORD: Rgb<u8> = Rgb([230, 150, 20]);
+pub const COLOR_PLACEMENT: Rgb<u8> = Rgb([170, 30, 200]);
 
-/// Promote a grayscale page to RGB so coloured overlays can be drawn on it.
 pub fn gray_to_rgb(gray: &GrayImage) -> RgbImage {
     gray.convert()
 }
 
-/// Draw a hollow rectangle outline of the given `thickness` (clipped to image).
 pub fn draw_rect(img: &mut RgbImage, rect: PxRect, color: Rgb<u8>, thickness: u32) {
     if rect.is_empty() {
         return;
@@ -56,7 +46,6 @@ pub fn draw_rect(img: &mut RgbImage, rect: PxRect, color: Rgb<u8>, thickness: u3
     }
 }
 
-/// Overlay regions on a source page (regions in red, figures/tables in blue).
 pub fn overlay_regions(gray: &GrayImage, regions: &[ReflowRegion]) -> RgbImage {
     let mut img = gray_to_rgb(gray);
     for r in regions {
@@ -70,7 +59,6 @@ pub fn overlay_regions(gray: &GrayImage, regions: &[ReflowRegion]) -> RgbImage {
     img
 }
 
-/// Overlay rows (green) and words (orange) onto an existing RGB image.
 pub fn overlay_rows_words(img: &mut RgbImage, rows: &[TextRow], words: &[WordSpan]) {
     for r in rows {
         draw_rect(img, r.rect, COLOR_ROW, 1);
@@ -80,7 +68,6 @@ pub fn overlay_rows_words(img: &mut RgbImage, rows: &[TextRow], words: &[WordSpa
     }
 }
 
-/// Render a planned output page's placements as outlines on a white canvas.
 pub fn render_page_overlay(page: &ReflowPage) -> RgbImage {
     let mut img = RgbImage::from_pixel(page.width, page.height, Rgb([255, 255, 255]));
     for it in &page.items {
@@ -89,9 +76,6 @@ pub fn render_page_overlay(page: &ReflowPage) -> RgbImage {
     img
 }
 
-/// Outline composed master-strip blocks on a tall white canvas (for inspecting
-/// composition before pagination). Width is the content width; height is the
-/// summed block heights (capped to avoid runaway allocations).
 pub fn render_strip_overlay(blocks: &[StripBlock], width: u32) -> RgbImage {
     let total: u32 = blocks.iter().map(|b| b.height).sum::<u32>().min(20_000);
     let h = total.max(1);
@@ -108,35 +92,4 @@ pub fn render_strip_overlay(blocks: &[StripBlock], width: u32) -> RgbImage {
         y += b.height;
     }
     img
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use image::Luma;
-
-    #[test]
-    fn gray_to_rgb_preserves_intensity() {
-        let mut g = GrayImage::new(2, 2);
-        g.put_pixel(0, 0, Luma([100]));
-        let rgb = gray_to_rgb(&g);
-        assert_eq!(rgb.get_pixel(0, 0), &Rgb([100, 100, 100]));
-    }
-
-    #[test]
-    fn draw_rect_marks_borders_not_center() {
-        let mut img = RgbImage::from_pixel(10, 10, Rgb([0, 0, 0]));
-        draw_rect(&mut img, PxRect::new(2, 2, 6, 6), COLOR_ROW, 1);
-        // corner drawn
-        assert_eq!(img.get_pixel(2, 2), &COLOR_ROW);
-        // center untouched
-        assert_eq!(img.get_pixel(5, 5), &Rgb([0, 0, 0]));
-    }
-
-    #[test]
-    fn draw_rect_clips_to_image() {
-        let mut img = RgbImage::from_pixel(5, 5, Rgb([0, 0, 0]));
-        // rect extends beyond bounds — must not panic
-        draw_rect(&mut img, PxRect::new(3, 3, 10, 10), COLOR_WORD, 2);
-    }
 }

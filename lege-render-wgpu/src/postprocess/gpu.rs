@@ -1012,7 +1012,6 @@ pub(crate) struct GpuExecution {
     pub(crate) elapsed: Duration,
 }
 
-/// Experimental resident WGPU executor for the complete postprocess graph.
 pub struct WgpuPostprocess {
     context: SharedGpuContext,
     adapter: AdapterInfo,

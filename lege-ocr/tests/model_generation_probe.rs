@@ -1,25 +1,12 @@
-//! Opt-in probe: can the lege-gpu wgpu runtime actually run a given PP-OCR
-//! model generation?
-//!
-//! Every model generation has to clear the same three bars before it can be
-//! embedded: the graphs must compile on the wgpu runtime, the recognition head's
-//! class count must agree with the dictionary, and a real page must come back
-//! with text on it. Answering that by swapping the embedded assets and running
-//! the whole CLI is slow and destructive, so this test takes the model files
-//! directly.
-//!
-//! Point `LEGE_OCR_PROBE_MODELS` at a directory holding `ppocr-det.onnx`,
-//! `ppocr-rec.onnx` and `ppocr-dict.txt`, and optionally point
-//! `LEGE_OCR_PROBE_PAGE` at a page image to read:
+//! Opt-in probe: can the wgpu runtime run a PP-OCR model generation? (compiles, class count matches
+//! the dictionary, reads a real page). Skips without `LEGE_OCR_PROBE_MODELS`; needs a GPU.
 //!
 //! ```sh
 //! LEGE_OCR_PROBE_MODELS=.agent/scratch/ocr-v6-probe/tiny \
 //! LEGE_OCR_PROBE_PAGE=lege-process/page_0002-original.png \
 //!   cargo test -p lege-ocr --features paddle-ocr --test model_generation_probe -- --nocapture
 //! ```
-//!
-//! Without `LEGE_OCR_PROBE_MODELS` the test skips: it needs a real GPU adapter,
-//! so it must not run as part of the default suite.
+//! The directory holds `ppocr-det.onnx`, `ppocr-rec.onnx` and `ppocr-dict.txt`.
 #![cfg(feature = "paddle-ocr")]
 
 use std::path::PathBuf;
@@ -27,8 +14,6 @@ use std::path::PathBuf;
 use lege_ocr::engine::OcrEngine;
 use lege_ocr::engine_paddle::PaddleOcrEngine;
 
-/// The three files a model generation is made of, using the same names as the
-/// embedded assets in `lege-ocr/assets/`.
 struct ProbeModels {
     detector: Vec<u8>,
     recognizer: Vec<u8>,
@@ -55,12 +40,7 @@ fn load_probe_models() -> Option<ProbeModels> {
     })
 }
 
-/// Both graphs compile, and the recognition head agrees with the dictionary.
-///
-/// PP-OCR's class layout is `blank + dictionary lines + space`, so a head with
-/// `N + 2` classes pairs with an `N`-line dictionary. A mismatch here means the
-/// dictionary and the recognizer came from different model generations, which
-/// would otherwise surface as silently shifted characters rather than an error.
+// PP-OCR classes are blank + dictionary lines + space: N + 2 classes pair with an N-line dictionary.
 #[test]
 fn probe_models_compile_and_match_their_dictionary() {
     let Some(models) = load_probe_models() else {
@@ -80,11 +60,7 @@ fn probe_models_compile_and_match_their_dictionary() {
     );
 }
 
-/// A real page goes through detection and recognition and comes back with text.
-///
-/// Graph compilation alone does not prove a generation works — an unsupported
-/// op can lower to a shader that runs and returns nothing useful. Reading an
-/// actual page is the check that catches that.
+// Compiling is not enough: an unsupported op can lower to a shader that returns nothing.
 #[test]
 fn probe_models_read_a_page() {
     let Some(models) = load_probe_models() else {
@@ -114,8 +90,7 @@ fn probe_models_read_a_page() {
         eprintln!("  {:?}", line.text);
     }
 
-    // A full transcript is what `score_ocr_accuracy.py` needs; the ten lines
-    // above are only for reading the run as it happens.
+    // `score_ocr_accuracy.py` reads the full transcript.
     if let Some(destination) = std::env::var_os("LEGE_OCR_PROBE_OUT") {
         let transcript = lines
             .iter()

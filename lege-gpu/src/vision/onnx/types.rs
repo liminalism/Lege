@@ -20,11 +20,8 @@ pub(crate) struct PlannedOp {
 #[derive(Debug)]
 pub(crate) enum PlannedOpKind {
     Conv2d(Conv2dPlan),
-    /// Winograd F(2,3) input transform: x[1,Cin,H,W] -> V[16,Cin,P].
     WinogradInputTransform,
-    /// Winograd F(2,3) batched transform-space GEMM: U[16,Cout,Cin] * V[16,Cin,P] -> M[16,Cout,P].
     WinogradBatchedGemm,
-    /// Winograd F(2,3) output transform: M[16,Cout,P] -> y[1,Cout,H,W].
     WinogradOutputTransform {
         use_bias: bool,
         h: usize,
@@ -86,63 +83,47 @@ pub(crate) enum PlannedOpKind {
         axis: usize,
     },
     GlobalAveragePool,
-    /// Inclusive prefix sum along one axis (exclusive=0, reverse=0).
+    // Inclusive, forward only (exclusive = 0, reverse = 0).
     CumSum {
         axis: usize,
     },
-    /// Sum-reduce a single axis. `keepdims` retains it as a size-1 dim.
-    /// When `mean` is set, the sum is divided by the axis length (ReduceMean).
     ReduceSum {
         axis: usize,
         keepdims: bool,
         mean: bool,
     },
-    /// SpaceToDepth (DCR mode): [N,C,H,W] -> [N,C*b*b,H/b,W/b].
+    // DCR mode (not CRD); patchify_rewrite depends on this channel order.
     SpaceToDepth {
         blocksize: usize,
     },
-    /// DepthToSpace (DCR mode): [N,C,H,W] -> [N,C/(b*b),H*b,W*b].
     DepthToSpace {
         blocksize: usize,
     },
-    /// Max-reduce a single axis.
     ReduceMax {
         axis: usize,
         keepdims: bool,
     },
-    /// Tile with constant repeats (the planned output shape carries them).
     Tile {
         out_shape: Vec<usize>,
     },
-    /// Expand to a constant target shape (bidirectional broadcast).
     Expand {
         out_shape: Vec<usize>,
     },
-    /// Where(cond, x, y) with broadcasting; cond is carried as 0.0 / 1.0.
     Where,
-    /// Gather along `axis` of a runtime tensor with constant, normalised indices.
-    /// `out_shape` is the planned output (a scalar index drops the axis).
     Gather {
         axis: usize,
         indices: Vec<usize>,
         out_shape: Vec<usize>,
     },
-    /// GatherElements along `axis`; indices are a runtime tensor (integers in f32).
     GatherElements {
         axis: usize,
     },
-    /// TopK along `axis` with a constant k; outputs (values, indices) sorted.
     TopK {
         axis: usize,
         k: usize,
         largest: bool,
     },
-    /// MatMul with a fused epilogue, produced by `fuse_rewrite`:
-    /// `out = act(alpha · (a @ b) + bias) + residual`, numpy-batched like MatMul.
-    /// Inputs: `a`, `b` (`[.., N, K]` when `trans_b`), then the per-column bias
-    /// (length N) if `has_bias`, then the residual (same layout as the output)
-    /// if `has_residual`. `out_shape` is the planned output (it may be a reshape
-    /// of the `[batch.., M, N]` product).
+    // act(alpha*(a@b) + bias) + residual; inputs a, b, bias (if has_bias), residual (if has_residual).
     FusedMatMul {
         alpha: f32,
         trans_b: bool,
@@ -151,19 +132,16 @@ pub(crate) enum PlannedOpKind {
         act: Activation,
         out_shape: Vec<usize>,
     },
-    /// LayerNorm over one axis: `(x - mean) / sqrt(var + epsilon) · gamma + beta`.
-    /// Inputs: `x`, `gamma`, `beta` (each `axis`-length).
     LayerNorm {
         axis: usize,
         epsilon: f32,
     },
 }
 
-/// Pointwise activation applied in a fused epilogue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Activation {
     None,
-    /// Exact (erf) GELU: `0.5 · x · (1 + erf(x / sqrt 2))`.
+    // Exact erf GELU, not the tanh approximation.
     Gelu,
     Relu,
 }
@@ -274,18 +252,10 @@ pub(crate) enum UnaryKind {
     Sigmoid,
     Relu,
     HardSwish,
-    HardSigmoid {
-        alpha: f32,
-        beta: f32,
-    },
+    HardSigmoid { alpha: f32, beta: f32 },
     Sqrt,
-    /// Gauss error function. PP-OCRv6 builds GELU out of it as
-    /// `x * 0.5 * (1 + Erf(x / sqrt(2)))`, so it appears once per activation.
     Erf,
-    /// Power with a constant scalar exponent (sign-correct for integer exponents).
-    Pow {
-        exponent: f32,
-    },
+    Pow { exponent: f32 },
     Exp,
     Sin,
     Cos,

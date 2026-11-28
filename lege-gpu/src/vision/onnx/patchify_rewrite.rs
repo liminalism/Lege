@@ -1,11 +1,5 @@
-//! Rewrites "patchify" convolutions (square kernel b×b, stride b, no padding, no
-//! dilation, group 1, H and W divisible by b; the ViT/DETR patch embedding) into
-//! SpaceToDepth(b) + a 1×1 convolution, so they run on the tiled 1×1 GEMM instead
-//! of the naive fallback conv kernel.
-//!
-//! SpaceToDepth (DCR) puts input pixel (c, oh·b+bh, ow·b+bw) at channel
-//! (bh·b + bw)·C + c, so the 1×1 weight is the original weight with its
-//! (c, bh, bw) axes reordered to (bh, bw, c): W'[o, (bh·b+bw)·C + c] = W[o, c, bh, bw].
+//! Patchify conv (b x b kernel, stride b) -> SpaceToDepth(b) + 1x1 conv. DCR puts pixel
+//! (c, oh*b+bh, ow*b+bw) at channel (bh*b+bw)*C + c, hence W'[o,(bh*b+bw)*C+c] = W[o,c,bh,bw].
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -52,8 +46,6 @@ fn eligible_block(op: &PlannedOp, constants: &HashMap<String, Tensor>) -> Option
     ok.then_some(kh as usize)
 }
 
-/// The 1×1 weight `W'[o, (bh·b+bw)·C + c] = W[o, c, bh, bw]` of a b×b
-/// patchify weight `[cout, cin, b, b]`.
 #[allow(
     clippy::excessive_nesting,
     reason = "axis re-layout of a 4-D weight: one loop per tensor axis keeps the index math checkable"
@@ -135,7 +127,6 @@ mod tests {
     use crate::vision::ops::test_util::{assert_gpu_matches_cpu_with, one_op_graph, values};
     use crate::vision::reference::Tensor;
 
-    /// The rewritten graph must equal the original strided conv, on CPU and GPU.
     #[test]
     fn patchify_rewrite_matches_strided_conv() {
         let (cin, cout, b, h, w) = (3usize, 24usize, 16usize, 64usize, 48usize);

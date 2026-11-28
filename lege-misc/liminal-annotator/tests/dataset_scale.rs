@@ -40,7 +40,6 @@ fn hundred_thousand_pages() {
     let q_filtered = t.elapsed();
     assert_eq!(todo.len(), 100_000);
 
-    // Per-page lookups must be index hits, not scans.
     let t = Instant::now();
     for k in keys.iter().step_by(997) {
         let _ = database::page_meta(&conn, k).unwrap().unwrap();
@@ -63,7 +62,6 @@ fn hundred_thousand_pages() {
     assert!(per_page < Duration::from_millis(5), "{per_page:?}");
     assert!(q_all < Duration::from_secs(2), "{q_all:?}");
 
-    // App start-up on the big project, and its memory: only the window decoded.
     let t = Instant::now();
     let mut app = AnnotatorApp::new(AppConfig {
         project: project.clone(),

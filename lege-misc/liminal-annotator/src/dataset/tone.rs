@@ -1,12 +1,5 @@
-//! Paper tone: how yellowed a book's paper is, measured from its pages.
-//!
-//! For each sampled page, the paper is taken to be its brightest pixels (the
-//! top fifth by luma, read on a 4-pixel grid), and the page's paper colour is
-//! their per-channel median. A book's tone is the median over its sampled
-//! pages, reported as CIE L* (lightness) and b* (blue–yellow: about 0 for
-//! white or grey paper, 10–25 for yellowed or tinted paper). Pictures and
-//! dark pages pull the bright fifth down a little; the median over pages
-//! keeps one plate or a black end paper from deciding the book.
+//! Paper tone: a page's paper is the per-channel median of its brightest fifth by luma (4 px grid); a
+//! book's tone is the median over sampled pages, as CIE L* and b* (about 0 white, 10-25 yellowed).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +8,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use super::database::{self, Tone};
 
-/// Pages sampled per book.
 pub const SAMPLES: usize = 5;
 
 fn median(v: &mut [u8]) -> u8 {
@@ -26,7 +18,6 @@ fn median(v: &mut [u8]) -> u8 {
     *v.select_nth_unstable(mid).1
 }
 
-/// The paper colour of one page image.
 pub fn page_paper(path: &Path) -> Option<[u8; 3]> {
     let img = image::open(path).ok()?.into_rgb8();
     let (w, h) = img.dimensions();
@@ -61,7 +52,7 @@ fn srgb_to_linear(c: u8) -> f64 {
     }
 }
 
-/// sRGB → CIE (L*, b*) under D65.
+// sRGB -> CIE (L*, b*), D65.
 pub fn lab_l_b(rgb: [u8; 3]) -> (f64, f64) {
     let (r, g, b) = (
         srgb_to_linear(rgb[0]),
@@ -80,7 +71,6 @@ pub fn lab_l_b(rgb: [u8; 3]) -> (f64, f64) {
     (116.0 * f(y) - 16.0, 200.0 * (f(y) - f(z)))
 }
 
-/// The tone of a book from its sampled pages (unreadable pages are skipped).
 pub fn book_tone(pages: &[PathBuf]) -> Option<Tone> {
     let mut papers: Vec<[u8; 3]> = pages.iter().filter_map(|p| page_paper(p)).collect();
     if papers.is_empty() {
@@ -101,8 +91,6 @@ pub fn book_tone(pages: &[PathBuf]) -> Option<Tone> {
     })
 }
 
-/// One measuring thread: takes books off `queue` until it is empty or the
-/// job stops, sending each tone to the writer (`wtx`) and to the results.
 fn measure_books(
     queue: &std::sync::Mutex<Vec<(String, Vec<PathBuf>)>>,
     tx: &Sender<(String, Tone)>,
@@ -126,8 +114,6 @@ fn measure_books(
     }
 }
 
-/// A background measurement of every book that has no tone yet. Results are
-/// written to the project as they come and also sent on `results`.
 pub struct ToneJob {
     pub results: Receiver<(String, Tone)>,
     pub total: usize,
@@ -137,7 +123,6 @@ pub struct ToneJob {
 }
 
 impl ToneJob {
-    /// `None` when every book already has a tone.
     pub fn start(
         project: &Path,
         threads: usize,
@@ -155,7 +140,7 @@ impl ToneJob {
         let stop = Arc::new(AtomicBool::new(false));
         let queue = Arc::new(std::sync::Mutex::new(books));
         let (wtx, wrx) = channel::<(String, Tone)>();
-        // One writer, so the measuring threads never wait on SQLite.
+        // One writer thread so measuring threads never wait on SQLite.
         let project_w = project.to_path_buf();
         let writer = std::thread::Builder::new()
             .name("annotator-tone-writer".into())
@@ -199,8 +184,6 @@ impl ToneJob {
         self.done() >= self.total
     }
 
-    /// Wait until every measured tone is in the project (the writer ends
-    /// when the measuring threads have).
     pub fn wait(mut self) {
         if let Some(w) = self.writer.take() {
             let _ = w.join();
@@ -232,7 +215,6 @@ mod tests {
     fn the_paper_is_the_bright_fifth_not_the_ink() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p.png");
-        // Cream paper with a black block over a third of it.
         let mut img = image::RgbImage::from_pixel(200, 300, image::Rgb([236, 222, 186]));
         for y in 0..100 {
             for x in 0..200 {

@@ -1,21 +1,8 @@
-//! Title and author from the layout of one page's OCR lines.
-//!
-//! The rule of thumb: a cover or title page sets the title in the largest type,
-//! usually in the top half, and the author's name in smaller type, usually in
-//! the bottom half (or right under the title on a paper's first page). Layout
-//! detection's `doc_title` label, when it fires, is a strong extra vote.
-//!
-//! Everything here is pure: coordinates are raster pixels with the origin at the
-//! top left and y growing downwards, exactly as the OCR pipeline reports them.
-//!
-//! The text filters (`normalize_text`, `author_name_like`, `strip_author_cue`,
-//! the chapter-word list) are ported from `lege-process/core/toc.rs`, which
-//! infers the same metadata for converted books; they are private there and the
-//! `lege` crate is far too heavy a dependency for this tool.
+//! Title and author from the layout of one page's OCR lines (raster px, origin top left, y down).
+//! The text filters are ported from `lege-process/core/toc.rs` (private there; `lege` is too heavy a dependency).
 
 use std::fmt::Write as _;
 
-/// Layout role of the region a line came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     Title,
@@ -25,18 +12,14 @@ pub enum LineKind {
     Other,
 }
 
-/// One recognised text line.
 #[derive(Debug, Clone)]
 pub struct Line {
     pub text: String,
-    /// `[left, top, right, bottom]` in page pixels.
+    // [left, top, right, bottom] in page pixels, y down.
     pub bbox: [f32; 4],
     pub confidence: Option<f32>,
     pub kind: LineKind,
-    /// Layout detector score of the region this line belongs to.
     pub layout_confidence: Option<f32>,
-    /// Index of the layout region this line was grouped into, if any. Lines
-    /// of one `doc_title` region are one title however far apart they sit.
     pub region: Option<usize>,
 }
 
@@ -46,7 +29,6 @@ impl Line {
     }
 }
 
-/// The lines of one page plus its size in the same pixel space.
 #[derive(Debug, Clone)]
 pub struct PageLines {
     pub width: f32,
@@ -54,37 +36,27 @@ pub struct PageLines {
     pub lines: Vec<Line>,
 }
 
-/// A guessed value and why it was chosen.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     pub value: String,
     pub reason: String,
 }
 
-/// What the heuristics concluded about one page.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Guess {
     pub title: Option<Field>,
     pub author: Option<Field>,
-    /// Why a field is missing, for `--verbose`.
     pub notes: Vec<String>,
 }
 
-/// Lines below this recognition confidence are noise.
 const MIN_LINE_CONFIDENCE: f32 = 0.5;
-/// A title must be set at least this much larger than the page's typical line.
 const MIN_TITLE_SIZE_RATIO: f32 = 1.35;
-/// An author line may be at most this tall relative to the title.
 const MAX_AUTHOR_TO_TITLE_RATIO: f32 = 0.9;
-/// Two candidates scoring closer than this are a tie.
 const TIE_MARGIN: f32 = 0.25;
 const MAX_TITLE_CHARS: usize = 200;
-/// A page with at most this many lines is a sparse cover.
 const SPARSE_PAGE_LINES: usize = 4;
-/// Body text height as a share of the page height, for sparse covers.
+// Body type ~1.2% of page height, for covers with no body text.
 const SPARSE_BODY_FRACTION: f32 = 0.012;
-/// For the person-name swap, the other title must be at least this large
-/// relative to the name.
 const MIN_SWAP_SIZE_RATIO: f32 = 0.75;
 const MAX_TITLE_WORDS: usize = 30;
 
@@ -99,8 +71,6 @@ pub fn guess(page: &PageLines) -> Guess {
     }
     let page_height = page.height.max(1.0);
     let mut body_height = lower_quartile(lines.iter().map(Line::height).collect());
-    // A sparse cover has no body text to measure against; there "large" means
-    // large for the page: body type is roughly 1.2% of the page height.
     if lines.len() <= SPARSE_PAGE_LINES {
         body_height = body_height.min(page_height * SPARSE_BODY_FRACTION);
     }
@@ -138,8 +108,6 @@ pub fn guess(page: &PageLines) -> Guess {
     guess
 }
 
-// ── cleaning and grouping ─────────────────────────────────────────────────────
-
 fn clean_lines(lines: &[Line]) -> Vec<Line> {
     lines
         .iter()
@@ -151,9 +119,7 @@ fn clean_lines(lines: &[Line]) -> Vec<Line> {
         .filter_map(|line| {
             let text = normalize_text(&line.text);
             let alphanumeric = text.chars().filter(|ch| ch.is_alphanumeric()).count();
-            // A lone glyph, punctuation or a roman folio is never identity. A
-            // bare number stays: "1984" can be a title, and a small folio
-            // never qualifies as one.
+            // A lone glyph or roman folio is never identity; a bare number stays ("1984" can be a title).
             if alphanumeric < 2 || is_roman_numeral(&text) {
                 return None;
             }
@@ -165,13 +131,10 @@ fn clean_lines(lines: &[Line]) -> Vec<Line> {
         .collect()
 }
 
-/// A run of lines set in the same size that reads as one unit (a title broken
-/// over two lines, a pair of author names).
 #[derive(Debug, Clone)]
 struct Block {
     lines: Vec<Line>,
     bbox: [f32; 4],
-    /// Mean line height.
     height: f32,
     text: String,
     confidence: Option<f32>,
@@ -207,16 +170,11 @@ impl Block {
     }
 
     fn accepts(&self, line: &Line, body_height: f32) -> bool {
-        // The layout model already said these lines are one title.
         if line.kind == LineKind::Title && self.shares_region(line) {
             return true;
         }
         let height = line.height();
         let ratio = height / self.height.max(1.0);
-        // Display type is often set in mixed sizes ("1933: / ROOSEVELT'S /
-        // the / GOLD / Standard"), and a title the detector boxed line by
-        // line arrives as several doc_title regions; both tolerate more size
-        // variation than running text.
         let both_titles = line.kind == LineKind::Title && self.kind == LineKind::Title;
         let display = self.tallest() >= body_height * MIN_TITLE_SIZE_RATIO;
         let sizes = if display || both_titles {
@@ -235,8 +193,6 @@ impl Block {
             .fold(0.0, f32::max);
         let horizontal_overlap = line.bbox[2].min(self.bbox[2]) - line.bbox[0].max(self.bbox[0]);
         let gap = line.bbox[1] - last;
-        // The next line of the same paragraph: just below, sharing columns.
-        // Within one layout region looser leading still reads as one unit.
         let max_gap = if self.shares_region(line) || both_titles {
             1.5
         } else {
@@ -244,7 +200,6 @@ impl Block {
         };
         let stacked =
             gap <= reference * max_gap && gap >= -reference * 0.5 && horizontal_overlap > 0.0;
-        // Text the recogniser split on one row.
         let vertical_overlap = line.bbox[3].min(self.bbox[3]) - line.bbox[1].max(self.bbox[1]);
         let horizontal_gap = (line.bbox[0] - self.bbox[2]).max(self.bbox[0] - line.bbox[2]);
         let same_row =
@@ -288,7 +243,6 @@ impl Block {
         self.text = join_rows(&self.rows());
     }
 
-    /// Lines in reading order, grouped into rows.
     fn rows(&self) -> Vec<Vec<&Line>> {
         let mut ordered: Vec<&Line> = self.lines.iter().collect();
         ordered.sort_by(|a, b| a.bbox[1].total_cmp(&b.bbox[1]));
@@ -312,7 +266,6 @@ impl Block {
         rows
     }
 
-    /// Each row as its own string, for author blocks that list one name per row.
     fn row_texts(&self) -> Vec<String> {
         self.rows()
             .iter()
@@ -336,7 +289,6 @@ fn kind_rank(kind: LineKind) -> u8 {
     }
 }
 
-/// Join rows with spaces, mending a word hyphenated across a line break.
 fn join_rows(rows: &[Vec<&Line>]) -> String {
     let mut text = String::new();
     for row in rows {
@@ -371,8 +323,6 @@ fn group_blocks(lines: &[Line], body_height: f32) -> Vec<Block> {
     });
     let mut blocks: Vec<Block> = Vec::new();
     for line in ordered {
-        // Newest first: a cover's blocks rarely interleave, but a two-column
-        // first page does.
         match blocks
             .iter_mut()
             .rev()
@@ -385,18 +335,14 @@ fn group_blocks(lines: &[Line], body_height: f32) -> Vec<Block> {
     blocks
 }
 
-// ── title ─────────────────────────────────────────────────────────────────────
-
 struct TitleChoice {
     index: usize,
-    /// When the largest text was a person's name, that name is the author.
     swapped_author: Option<Field>,
 }
 
 fn title_score(block: &Block, body_height: f32, page_height: f32) -> f32 {
     let size = (block.height / body_height).min(4.0);
-    // "Large text in the top half" is the rule; a big logo or a stamp at the
-    // bottom must out-size a top-half title clearly to beat it.
+    // A big logo or stamp at the bottom must clearly out-size a top-half title.
     let top_half = if block.center_y() <= page_height * 0.5 {
         1.5
     } else {
@@ -405,11 +351,9 @@ fn title_score(block: &Block, body_height: f32, page_height: f32) -> f32 {
     let layout = match block.kind {
         LineKind::Title => block.layout_confidence.unwrap_or(0.8),
         LineKind::Heading => 0.3,
-        // Running heads, form numbers, printer's lines.
         LineKind::Header | LineKind::Footer => -0.5,
         LineKind::Other => 0.0,
     };
-    // A three-letter logo is less of a title than a phrase.
     let words = block
         .text
         .split_whitespace()
@@ -422,8 +366,6 @@ fn title_score(block: &Block, body_height: f32, page_height: f32) -> f32 {
 
 fn title_qualifies(block: &Block, body_height: f32) -> bool {
     (block.tallest() >= body_height * MIN_TITLE_SIZE_RATIO || block.kind == LineKind::Title)
-        // A bare number ("20663", a stock code) is a title only if the layout
-        // model says so ("1984").
         && (block.kind == LineKind::Title || block.text.chars().any(char::is_alphabetic))
         && strip_author_cue(&block.text).is_none()
         && credible_title(&block.text)
@@ -431,8 +373,6 @@ fn title_qualifies(block: &Block, body_height: f32) -> bool {
         && !imprint_like(&block.text)
 }
 
-/// Most tokens are words or plain numbers, not shelf marks or stamps such as
-/// "LIBRAR349694", "qW2f" or "10.21-100" that OCR reads off a library copy.
 fn wordlike(text: &str) -> bool {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     if tokens.is_empty() {
@@ -444,8 +384,6 @@ fn wordlike(text: &str) -> bool {
             let core = token.trim_matches(|ch: char| !ch.is_alphanumeric());
             let letters = core.chars().filter(|ch| ch.is_alphabetic()).count();
             let digits = core.chars().filter(|ch| ch.is_ascii_digit()).count();
-            // A word ("ROOSEVELT'S", "f/2.3" counts as a mixed token but is
-            // rare), or a plain number ("1933", "101").
             (letters > 0 && digits == 0) || (digits > 0 && letters == 0 && core.len() <= 4)
         })
         .count();
@@ -473,9 +411,6 @@ fn pick_title(
         return None;
     };
 
-    // The author's name is sometimes the largest thing on a cover. If the
-    // winner reads as a person's name and another large, non-name block exists,
-    // that one is the title and the name is the author.
     if person_name_like(&blocks[best].text) {
         let alternative = ranked
             .iter()
@@ -509,7 +444,6 @@ fn pick_title(
             ));
             return None;
         }
-        // Close call: the top-half block wins, then the larger one.
         let in_top = |index: usize| blocks[index].center_y() <= page_height * 0.5;
         let index = match (in_top(best), in_top(runner)) {
             (true, false) => best,
@@ -558,8 +492,6 @@ fn credible_title(text: &str) -> bool {
         && !has_chapter_pattern(text)
 }
 
-/// Section headings that are set large on many first pages but never name the
-/// document.
 const GENERIC_HEADINGS: &[&str] = &[
     "document",
     "untitled",
@@ -588,9 +520,6 @@ const GENERIC_HEADINGS: &[&str] = &[
     "epilogue",
 ];
 
-// ── author ────────────────────────────────────────────────────────────────────
-
-/// "by Jane Doe", or "by" alone above the name.
 fn explicit_author(lines: &[Line], notes: &mut Vec<String>) -> Option<Field> {
     let mut ordered: Vec<&Line> = lines.iter().collect();
     ordered.sort_by(|a, b| a.bbox[1].total_cmp(&b.bbox[1]));
@@ -643,9 +572,6 @@ fn implicit_author(
         .filter(|(_, block)| block.height <= title.height * MAX_AUTHOR_TO_TITLE_RATIO)
         .filter(|(_, block)| block.confidence.is_none_or(|confidence| confidence >= 0.6))
         .filter(|(_, block)| !publisher_like(&block.text))
-        // Without a "by" cue, only text that reads as people's names: a
-        // subtitle or a slogan is name-like too, but not capitalised word by
-        // word without a single "of" or "the".
         .filter(|(_, block)| block.row_texts().iter().all(|row| person_list_like(row)))
         .map(|(index, block)| {
             let bottom_half = block.center_y() > page_height * 0.5;
@@ -692,7 +618,6 @@ fn implicit_author(
     })
 }
 
-/// One name per row reads as a list: "Jane Doe, John Roe".
 fn author_text(block: &Block) -> String {
     let rows = block.row_texts();
     if rows.len() > 1 && rows.iter().all(|row| author_name_like(row)) {
@@ -701,8 +626,6 @@ fn author_text(block: &Block) -> String {
         block.text.clone()
     }
 }
-
-// ── text filters (ported from lege-process/core/toc.rs) ──────────────────────
 
 fn normalize_text(text: &str) -> String {
     text.split_whitespace()
@@ -717,10 +640,7 @@ fn normalize_text(text: &str) -> String {
         .join(" ")
 }
 
-/// The typical (body) line height. The lower quartile rather than the median:
-/// a sparse cover has as many display lines as body lines, and there the small
-/// lines are the reference, not the large ones. On a page of running text the
-/// two agree.
+// Lower quartile, not median: a sparse cover has as many display lines as body lines.
 fn lower_quartile(mut values: Vec<f32>) -> f32 {
     if values.is_empty() {
         return 0.0;
@@ -760,8 +680,7 @@ const CHAPTER_WORDS: &[&str] = &[
     "часть",
 ];
 
-/// "Chapter 4", "Part II", "§ 3". Unlike `toc.rs`, a bare leading number is
-/// allowed: on a cover, "1984" or "2001: A Space Odyssey" is the title.
+// Unlike toc.rs a bare leading number is allowed ("1984" is a cover title).
 fn has_chapter_pattern(text: &str) -> bool {
     let lower = text.to_lowercase();
     let mut tokens = lower
@@ -787,11 +706,16 @@ fn has_chapter_pattern(text: &str) -> bool {
 fn is_roman_numeral(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= 8
-        && token
-            .chars()
-            .all(|ch| matches!(ch.to_ascii_lowercase(), 'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'))
-        // "mix", "dim" and friends are words, not numerals.
-        && !matches!(token.to_ascii_lowercase().as_str(), "mix" | "dim" | "mid" | "lid" | "did" | "dll" | "civil" | "vivid" | "mild")
+        && token.chars().all(|ch| {
+            matches!(
+                ch.to_ascii_lowercase(),
+                'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'
+            )
+        })
+        && !matches!(
+            token.to_ascii_lowercase().as_str(),
+            "mix" | "dim" | "mid" | "lid" | "did" | "dll" | "civil" | "vivid" | "mild"
+        )
 }
 
 fn strip_author_cue(text: &str) -> Option<&str> {
@@ -813,7 +737,6 @@ fn strip_author_cue(text: &str) -> Option<&str> {
     None
 }
 
-/// Whole words that mark a publisher, imprint or rights line.
 const PUBLISHER_WORDS: &[&str] = &[
     "press",
     "publisher",
@@ -839,7 +762,6 @@ const PUBLISHER_WORDS: &[&str] = &[
     "gmbh",
 ];
 
-/// Fragments that mark the same anywhere in a line.
 const PUBLISHER_FRAGMENTS: &[&str] = &[
     "www.",
     "http",
@@ -861,8 +783,6 @@ fn publisher_like(text: &str) -> bool {
             .any(|token| PUBLISHER_WORDS.contains(&token))
 }
 
-/// Narrower than [`publisher_like`], for titles: "Medical Symbolism in Books"
-/// or "University Physics" are titles, a rights line or a URL never is.
 fn imprint_like(text: &str) -> bool {
     let lower = text.to_lowercase();
     PUBLISHER_FRAGMENTS
@@ -884,8 +804,6 @@ fn imprint_like(text: &str) -> bool {
             })
 }
 
-/// One or more people: "Jane Doe", "Jane Doe and John Roe", "Doe, Jane",
-/// "Ann Lee, Bo Kim & Cy Young".
 fn person_list_like(text: &str) -> bool {
     let text = normalize_text(text);
     if !author_name_like(&text) {
@@ -897,7 +815,6 @@ fn person_list_like(text: &str) -> bool {
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect();
-    // "Doe, Jane": surname first.
     if parts.len() == 2 && parts.iter().all(|part| !part.contains(' ')) {
         return person_name_like(&format!("{} {}", parts[1], parts[0]));
     }
@@ -925,7 +842,6 @@ fn author_name_like(text: &str) -> bool {
         })
 }
 
-/// Words that make a capitalised phrase an organisation, not a person.
 const ORGANISATION_WORDS: &[&str] = &[
     "department",
     "office",
@@ -998,9 +914,6 @@ const NAME_STOPWORDS: &[&str] = &[
     "world",
 ];
 
-/// Stricter than [`author_name_like`]: two to five capitalised words or
-/// initials and none of the little words a title is made of. "J. R. R.
-/// Tolkien" and "MARY SHELLEY" pass; "The Great Gatsby" does not.
 fn person_name_like(text: &str) -> bool {
     let text = normalize_text(text);
     let words: Vec<&str> = text
@@ -1230,8 +1143,6 @@ mod tests {
         line
     }
 
-    // Shapes below are taken from real page-1 OCR dumps.
-
     #[test]
     fn widely_spaced_lines_of_one_doc_title_region_are_one_title() {
         let guess = guess(&page(vec![
@@ -1437,7 +1348,6 @@ mod tests {
             line("NRA", 2623.0, 6349.0, 4157.0, 434.0),
             line("Chelsea House/Vintage", 247.0, 7869.0, 1682.0, 174.0),
         ];
-        // Banknote artwork the recogniser reads as text.
         for (row, text) in ["AVENOZE", "WAEHIROTOR.DC", "Tinker", "ONE"]
             .iter()
             .enumerate()

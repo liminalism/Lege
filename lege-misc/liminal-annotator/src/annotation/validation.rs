@@ -9,7 +9,6 @@ pub enum Problem {
     NotFinite,
 }
 
-/// Problems with a box on a `w × h` page, if any.
 pub fn check(b: &Box2, w: f64, h: f64) -> Option<Problem> {
     if !(b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite()) {
         return Some(Problem::NotFinite);
@@ -23,7 +22,6 @@ pub fn check(b: &Box2, w: f64, h: f64) -> Option<Problem> {
     None
 }
 
-/// Clamp into the page; `None` when nothing is left.
 pub fn clamp(b: &Box2, w: f64, h: f64) -> Option<Box2> {
     let c = b.clamp_to(w, h);
     c.is_valid().then_some(c)

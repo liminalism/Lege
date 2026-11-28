@@ -53,9 +53,7 @@ impl fmt::Display for ImportReport {
 }
 
 pub struct ImportOptions {
-    /// Name of the set (queue); defaults to the file stem.
     pub set_name: String,
-    /// Directory `file_name` is relative to (the dataset's `data/`).
     pub images_root: PathBuf,
 }
 
@@ -67,7 +65,6 @@ enum Item {
     Annotation(Map<String, Value>),
 }
 
-/// Visits the top-level COCO object, streaming the two big arrays.
 struct TopSeed<'a, F: FnMut(Item) -> Result<(), String>> {
     sink: &'a mut F,
 }
@@ -141,7 +138,6 @@ impl<'de, F: FnMut(Item) -> Result<(), String>> Visitor<'de> for ArraySeed<'_, F
     }
 }
 
-/// Stream a COCO file through `sink`.
 fn stream_coco(
     path: &Path,
     mut sink: impl FnMut(Item) -> Result<(), String>,
@@ -188,9 +184,7 @@ struct ImportState<'t> {
     tx: Transaction<'t>,
     opts: ImportOptions,
     report: ImportReport,
-    /// COCO image id → page key (None = page skipped).
     image_ids: HashMap<i64, Option<String>>,
-    /// COCO category id → taxonomy class id.
     categories: HashMap<i64, u8>,
     next_seq: i64,
     ord: HashMap<String, i64>,
@@ -234,7 +228,7 @@ impl ImportState<'_> {
         if let Some(&c) = self.categories.get(&category_id) {
             return Some(c);
         }
-        // No categories block: the dataset convention, category = taxonomy + 1.
+        // No categories block: dataset convention category = taxonomy + 1.
         if self.categories.is_empty() && (1..=NUM_CLASSES as i64).contains(&category_id) {
             return Some((category_id - 1) as u8);
         }
@@ -337,9 +331,8 @@ impl ImportState<'_> {
             .ok_or("annotation without image_id")?;
         let page_key = match self.image_ids.get(&image_id) {
             Some(Some(k)) => k.clone(),
-            Some(None) => return Ok(()), // page skipped
+            Some(None) => return Ok(()),
             None => {
-                // Annotation before its image: hold it until the end.
                 self.pending_annotations.push(a);
                 return Ok(());
             }
@@ -377,8 +370,7 @@ impl ImportState<'_> {
             "coco_id".into(),
             a.get("id").cloned().unwrap_or(Value::Null),
         );
-        // The exact source geometry, so an unedited box exports byte-identical
-        // numbers (the source may carry float32 artefacts like 23.200000762939453).
+        // Exact source geometry so unedited boxes export byte-identical (sources carry float32 artefacts like 23.200000762939453).
         let mut source = Map::new();
         for k in ["bbox", "area", "segmentation"] {
             if let Some(v) = a.get(k) {
@@ -409,14 +401,12 @@ impl ImportState<'_> {
     }
 }
 
-/// Import one COCO file into the project. One transaction: a failed import
-/// leaves the project unchanged.
+// One transaction: a failed import leaves the project unchanged.
 pub fn import_coco(
     conn: &mut Connection,
     path: &Path,
     mut opts: ImportOptions,
 ) -> Result<ImportReport, String> {
-    // Stored paths must not depend on the importer's working directory.
     opts.images_root = std::path::absolute(&opts.images_root)
         .map_err(|e| format!("{}: {e}", opts.images_root.display()))?;
     if !opts.images_root.is_dir() {
@@ -513,14 +503,6 @@ pub fn import_coco(
     Ok(report)
 }
 
-/// Import model predictions. Accepts a COCO *results* list
-/// (`[{image_id|page_key, category_id, bbox, score}]`) or a full COCO file
-/// whose annotations carry `score`. `image_id`s are resolved through the
-/// project's imported COCO ids for `id_set` (or any set when unique).
-/// `scale_from` un-stretches predictions made at an `S×S` model input.
-/// The page (key, width, height) a prediction is for, found by its `page_key`
-/// or else by its COCO `image_id`. An image id that names pages in more than
-/// one set is an error.
 fn prediction_page(
     p: &Value,
     keys: &HashMap<String, (f64, f64)>,
@@ -539,6 +521,7 @@ fn prediction_page(
     Ok(id.and_then(|i| ids.get(&i).cloned()))
 }
 
+// COCO results list or full COCO file with scores; scale_from un-stretches predictions made at the S×S model input; an image id naming pages in two sets is an error.
 pub fn import_predictions(
     conn: &mut Connection,
     path: &Path,
@@ -557,7 +540,6 @@ pub fn import_predictions(
         },
         _ => return Err("expected a results array".into()),
     };
-    // image id → (page_key, w, h)
     let mut ids: HashMap<i64, (String, f64, f64)> = HashMap::new();
     let ambiguous: std::collections::HashSet<i64>;
     let mut keys: HashMap<String, (f64, f64)> = HashMap::new();
@@ -637,5 +619,4 @@ pub fn import_predictions(
     Ok((n, skipped))
 }
 
-/// Re-export for callers that only need to open a project.
 pub use database::open;

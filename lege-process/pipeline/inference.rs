@@ -1,10 +1,5 @@
-// GPU layout inference session pool.
-//
-// Each LayoutEngine/CompiledGraph remains single-flight because it owns
-// activation and readback buffers. The pool creates K sibling sessions on the
-// process-wide shared WGPU device and checks one out per page. This removes the
-// serial InferenceActor and its image-cloning batch path while allowing pages
-// to overlap until the GPU saturates.
+// Each LayoutEngine is single-flight (it owns activation and readback buffers), so
+// the pool holds K sessions on the shared wgpu device and checks one out per page.
 
 use crate::engine::{Detection, LayoutEngine, LayoutEngineConfig};
 use crate::pipeline::config::PipelineConfig;
@@ -20,9 +15,7 @@ const DEFAULT_GPU_SESSIONS: usize = 2;
 const MIN_GPU_SESSIONS: usize = 1;
 const MAX_GPU_SESSIONS: usize = 4;
 const DEFAULT_VRAM_BUDGET_MB: usize = 2 * 1024;
-// Conservative admission estimate for one PP-DocLayout-M inference. Resident
-// session buffers are allocated at pool creation; this covers transient
-// command/readback/input pressure while a checked-out session is in flight.
+// Conservative transient estimate per inference; resident session buffers are allocated at pool creation.
 const SESSION_TRANSIENT_MB: usize = 384;
 
 struct SessionPool {
@@ -51,10 +44,7 @@ impl SessionPool {
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(DEFAULT_VRAM_BUDGET_MB)
             .max(1);
-        // Every pipeline derives its page concurrency from this same knob and
-        // clamps it down further, so sessions beyond it could never be checked
-        // out concurrently. Capping here keeps a one-worker run to one
-        // resident session even when LEGE_GPU_SESSIONS is unset.
+        // Sessions beyond page concurrency can never be checked out at once.
         let policy_cap = config.max_parallel_pages().unwrap_or(4).max(1);
         let session_count = session_count_for(requested_sessions, vram_budget_mb, policy_cap);
 
@@ -96,10 +86,6 @@ impl SessionPool {
         SESSION_TRANSIENT_MB.saturating_add(input_bytes.div_ceil(1024 * 1024))
     }
 
-    /// Lock the session pool, recovering rather than propagating a poisoned
-    /// lock. The guarded value is a plain free list: a panic elsewhere cannot
-    /// leave it logically torn, so refusing to hand out an engine would turn a
-    /// survivable page failure into a dead pipeline.
     fn lock_sessions(&self) -> MutexGuard<'_, Vec<LayoutEngine>> {
         match self.sessions.lock() {
             Ok(guard) => guard,
@@ -108,8 +94,6 @@ impl SessionPool {
     }
 
     fn run(&self, image: &RgbImage) -> Result<Vec<Detection>> {
-        // The semaphore admits at most `sessions.len()` callers, so the pool is
-        // never empty here; treat a violation as an error rather than a panic.
         let Some(mut engine) = self.lock_sessions().pop() else {
             return Err(anyhow!(
                 "layout session pool was empty despite a granted permit"
@@ -132,7 +116,6 @@ pub struct InferenceHandle {
     pool: Arc<SessionPool>,
 }
 
-/// Admission follows the blocking worker even if its async waiter is dropped.
 struct InferenceAdmission {
     _vram: tokio::sync::OwnedSemaphorePermit,
     _session: tokio::sync::OwnedSemaphorePermit,
@@ -180,8 +163,7 @@ impl InferenceHandle {
         })
     }
 
-    /// Check out one GPU session and run a single page. Permit order is VRAM
-    /// first, then session, matching the global byte-before-GPU ordering rule.
+    // Permit order: VRAM first, then session (global byte-before-GPU rule); changing it can deadlock.
     pub async fn detect(&self, page_index: usize, image: Arc<RgbImage>) -> Result<Vec<Detection>> {
         let requested_mb =
             SessionPool::transient_mb_for(&image).min(self.pool.vram_budget_mb) as u32;
@@ -211,11 +193,6 @@ impl InferenceHandle {
     }
 }
 
-/// How many resident sessions to construct: the request clamped to
-/// `[MIN_GPU_SESSIONS, MAX_GPU_SESSIONS]`, then capped by what the VRAM
-/// budget can plausibly support and by what the processing policy can check
-/// out concurrently. A deliberately tiny VRAM budget reduces the pool to one
-/// session instead of failing initialization.
 fn session_count_for(requested: usize, vram_budget_mb: usize, policy_cap: usize) -> usize {
     let requested = requested.clamp(MIN_GPU_SESSIONS, MAX_GPU_SESSIONS);
     let budget_sessions = (vram_budget_mb.max(1) / SESSION_TRANSIENT_MB).max(1);
@@ -278,27 +255,23 @@ mod tests {
     }
 
     #[test]
-    fn single_session_request_selects_one_session() {
-        assert_eq!(session_count_for(1, DEFAULT_VRAM_BUDGET_MB, 4), 1);
-        assert_eq!(session_count_for(2, DEFAULT_VRAM_BUDGET_MB, 4), 2);
-    }
-
-    #[test]
-    fn session_count_never_exceeds_what_policy_can_use() {
-        assert_eq!(session_count_for(4, DEFAULT_VRAM_BUDGET_MB, 1), 1);
-        assert_eq!(session_count_for(4, DEFAULT_VRAM_BUDGET_MB, 2), 2);
-    }
-
-    #[test]
-    fn tiny_vram_budget_reduces_to_one_session() {
-        assert_eq!(session_count_for(4, 100, 4), 1);
-        assert_eq!(session_count_for(4, SESSION_TRANSIENT_MB * 3, 4), 3);
-    }
-
-    #[test]
-    fn session_count_clamps_hold() {
-        assert_eq!(session_count_for(0, DEFAULT_VRAM_BUDGET_MB, 4), 1);
-        assert_eq!(session_count_for(99, DEFAULT_VRAM_BUDGET_MB, 99), 4);
-        assert_eq!(session_count_for(4, 0, 0), 1);
+    fn session_count_is_clamped_by_request_policy_and_vram() {
+        for (requested, vram_mb, usable, expected) in [
+            (1, DEFAULT_VRAM_BUDGET_MB, 4, 1),
+            (2, DEFAULT_VRAM_BUDGET_MB, 4, 2),
+            (4, DEFAULT_VRAM_BUDGET_MB, 1, 1),
+            (4, DEFAULT_VRAM_BUDGET_MB, 2, 2),
+            (4, 100, 4, 1),
+            (4, SESSION_TRANSIENT_MB * 3, 4, 3),
+            (0, DEFAULT_VRAM_BUDGET_MB, 4, 1),
+            (99, DEFAULT_VRAM_BUDGET_MB, 99, 4),
+            (4, 0, 0, 1),
+        ] {
+            assert_eq!(
+                session_count_for(requested, vram_mb, usable),
+                expected,
+                "requested={requested} vram_mb={vram_mb} usable={usable}"
+            );
+        }
     }
 }

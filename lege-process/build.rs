@@ -1,14 +1,7 @@
 use std::env;
 use std::path::Path;
 
-/// Emit `lege_paddle_ocr` when PP-OCR is the active OCR backend.
-///
-/// The condition — "the `paddle-ocr` feature is on *and* this platform uses it"
-/// — was previously spelled out at sixteen `#[cfg]` sites across six files as
-/// `all(any(target_os = "linux", target_os = "macos"), feature = "paddle-ocr")`.
-/// Adding a platform meant editing all sixteen. Deriving it once here keeps
-/// platform knowledge in one place and leaves those sites reading
-/// `#[cfg(lege_paddle_ocr)]`, which is also what they actually mean.
+// The one definition of `cfg(lege_paddle_ocr)`: the `paddle-ocr` feature on a platform that uses it.
 fn emit_paddle_ocr_cfg() {
     println!("cargo::rustc-check-cfg=cfg(lege_paddle_ocr)");
 
@@ -19,9 +12,6 @@ fn emit_paddle_ocr_cfg() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let platform_uses_paddle = match target_os.as_str() {
         "linux" | "macos" => true,
-        // Android has no system OCR service to fall back to, so PP-OCR is the
-        // only backend. Gated on the platform feature to match the rest of the
-        // Android surface.
         "android" => env::var_os("CARGO_FEATURE_ANDROID").is_some(),
         _ => false,
     };
@@ -45,31 +35,22 @@ fn main() {
         );
     }
 
-    // Get external version from the file, with fallback to environment or default
     let external_version = read_external_version_file().unwrap_or_else(|| {
         env::var("LEGE_EXTERNAL_VERSION").unwrap_or_else(|_| "1.20.5.0".to_string())
     });
 
-    // Pass the version to the build script
     println!("cargo:rustc-env=LEGE_EXTERNAL_VERSION={}", external_version);
 
-    // Windows: version metadata for each executable, attached per binary so
-    // the `gui` feature's `lege-gui` gets the application icon and the CLI
-    // does not.
     #[cfg(windows)]
     windows_resources(&external_version);
 
-    // Ensure build recompiles when icon changes
     println!("cargo:rerun-if-changed=../lege-misc/assets/icon.png");
     println!("cargo:rerun-if-changed=../lege-misc/assets/icon.ico");
 
-    // Re-run this build script if environment variables change
     println!("cargo:rerun-if-changed=build.rs");
 }
 
-/// One resource script per binary. A package-wide resource (what `winres`
-/// links) would reach `lege-gui` too, and a second VERSIONINFO there would
-/// collide with the icon script's.
+// Per binary: a package-wide resource would reach `lege-gui`, and its VERSIONINFO would collide.
 #[cfg(windows)]
 fn windows_resources(version: &str) {
     let out_dir = std::path::PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
@@ -95,7 +76,6 @@ fn resource_script(version: &str, description: &str, icon: Option<&Path>) -> Str
     let icon_line = icon
         .filter(|icon| icon.exists())
         .map(|icon| {
-            // rc.exe accepts forward slashes and needs no escaping for them.
             let path = icon.canonicalize().unwrap_or(icon.to_path_buf());
             let path = path.to_string_lossy().replace('\\', "/");
             let path = path.strip_prefix("//?/").unwrap_or(&path).to_owned();
@@ -140,7 +120,6 @@ END
     )
 }
 
-/// Read external version from the file in the project root
 fn read_external_version_file() -> Option<String> {
     let version_file = Path::new("external_version.txt");
     if version_file.exists()

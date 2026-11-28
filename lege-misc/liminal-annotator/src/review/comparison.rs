@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use crate::annotation::commands::Annotation;
 use crate::annotation::geometry::Box2;
 
-/// Geometry within this many image pixels counts as unchanged (float noise
-/// from storage, never a real edit).
+// Image px: storage float noise, never a real edit.
 pub const GEOMETRY_EPS: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +32,7 @@ impl Change {
 
 #[derive(Clone, Debug, Default)]
 pub struct PageDiff {
-    /// Parallel to the current annotations.
     pub changes: Vec<Change>,
-    /// Imported boxes the reviewer deleted.
     pub deleted: Vec<Annotation>,
 }
 
@@ -91,7 +88,6 @@ pub fn diff(current: &[Annotation], imported: &[Annotation]) -> PageDiff {
     PageDiff { changes, deleted }
 }
 
-/// A box to be matched: class, geometry, score (1 for ground truth).
 #[derive(Clone, Copy, Debug)]
 pub struct Det {
     pub class_id: u8,
@@ -101,14 +97,11 @@ pub struct Det {
 
 #[derive(Clone, Debug, Default)]
 pub struct MatchResult {
-    /// (pred index, truth index, iou)
     pub matched: Vec<(usize, usize, f64)>,
     pub unmatched_pred: Vec<usize>,
     pub unmatched_truth: Vec<usize>,
 }
 
-/// Greedy matching by descending score then IoU. `same_class` restricts
-/// matches to equal classes; otherwise `class_ok` decides.
 pub fn match_boxes(
     preds: &[Det],
     truth: &[Det],

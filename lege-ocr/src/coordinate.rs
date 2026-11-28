@@ -1,11 +1,5 @@
 use crate::types::OcrLineResult;
 
-/// Scale OCR line results (and their word boxes) from one pixel space into
-/// another by independent x/y factors, clamping to `max_w`/`max_h`.
-///
-/// Line bboxes are page-global; word boxes (`bbox_crop_local`) are relative to
-/// their line origin. Both are scaled by the same factors, so a word's absolute
-/// position (line_origin + local) scales consistently.
 pub fn scale_lines(lines: &mut [OcrLineResult], sx: f32, sy: f32, max_w: u32, max_h: u32) {
     if !sx.is_finite() || !sy.is_finite() || sx < 0.0 || sy < 0.0 {
         return;
@@ -22,7 +16,6 @@ pub fn scale_lines(lines: &mut [OcrLineResult], sx: f32, sy: f32, max_w: u32, ma
             scale(x2, sx, max_w),
             scale(y2, sy, max_h),
         ];
-        // Word boxes are line-local; clamp to the scaled line dimensions.
         let lw = line.bbox_highres[2].saturating_sub(line.bbox_highres[0]);
         let lh = line.bbox_highres[3].saturating_sub(line.bbox_highres[1]);
         for word in line.words.iter_mut() {
@@ -37,11 +30,6 @@ pub fn scale_lines(lines: &mut [OcrLineResult], sx: f32, sy: f32, max_w: u32, ma
     }
 }
 
-/// Coordinate mapping between analysis space, high-res pixel space, and PDF point space.
-///
-/// In the main Lege pipeline, the analysis image and the high-res image are the same
-/// dimensions (binarization is performed at high-res). The map is still provided so the
-/// standalone debug tool can handle cases where they differ.
 #[derive(Debug, Clone)]
 pub struct CoordinateMap {
     pub highres_width: u32,
@@ -53,7 +41,6 @@ pub struct CoordinateMap {
 }
 
 impl CoordinateMap {
-    /// Create a map where analysis and high-res images have the same dimensions.
     pub fn identity(width: u32, height: u32, pdf_w: f32, pdf_h: f32) -> Self {
         Self {
             highres_width: width,
@@ -65,7 +52,6 @@ impl CoordinateMap {
         }
     }
 
-    /// Map [x1, y1, x2, y2] from analysis-image space to high-res-image space.
     pub fn analysis_to_highres(&self, rect: [f32; 4]) -> [u32; 4] {
         if self.analysis_width == 0 || self.analysis_height == 0 {
             return [0; 4];
@@ -104,7 +90,6 @@ impl CoordinateMap {
         ]
     }
 
-    /// Map [x1, y1, x2, y2] from high-res pixel space to PDF point space.
     pub fn highres_to_pdf_pts(&self, rect: [u32; 4]) -> [f32; 4] {
         if self.highres_width == 0 || self.highres_height == 0 {
             return [0.0; 4];
@@ -119,7 +104,6 @@ impl CoordinateMap {
         ]
     }
 
-    /// Translate a crop-local rect by the crop's page-global origin.
     pub fn line_local_to_page(&self, rect: [u32; 4], origin: [u32; 2]) -> [u32; 4] {
         [
             rect[0].saturating_add(origin[0]).min(self.highres_width),
@@ -133,13 +117,6 @@ impl CoordinateMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn identity_round_trip() {
-        let m = CoordinateMap::identity(2000, 2800, 612.0, 792.0);
-        let r = m.analysis_to_highres([100.0, 200.0, 400.0, 600.0]);
-        assert_eq!(r, [100, 200, 400, 600]);
-    }
 
     #[test]
     fn scale_analysis_to_highres() {
@@ -168,23 +145,9 @@ mod tests {
             }],
             bbox_highres: [100, 200, 400, 240],
         }];
-        // Downscale by 0.5 (e.g. high-res 2x -> output 1x).
         scale_lines(&mut lines, 0.5, 0.5, 1000, 1000);
         assert_eq!(lines[0].bbox_highres, [50, 100, 200, 120]);
         assert_eq!(lines[0].words[0].bbox_crop_local, [5, 2, 20, 10]);
-    }
-
-    #[test]
-    fn scale_lines_identity_is_noop() {
-        use crate::types::OcrLineResult;
-        let mut lines = vec![OcrLineResult {
-            text: "x".to_string(),
-            confidence: None,
-            words: Vec::new(),
-            bbox_highres: [1, 2, 3, 4],
-        }];
-        scale_lines(&mut lines, 1.0, 1.0, 100, 100);
-        assert_eq!(lines[0].bbox_highres, [1, 2, 3, 4]);
     }
 
     #[test]

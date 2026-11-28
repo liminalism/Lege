@@ -20,11 +20,6 @@ pub(crate) struct ShapeReport {
     pub(crate) missing_shapes: Vec<String>,
 }
 
-/// Result of the combined shape-inference + constant-fold pass. `folded` holds
-/// the indices of shape-plumbing nodes that collapsed to constants and must be
-/// dropped from the executable/lowered graph; `folded_values` names the
-/// constants they produced (so float ones consumed by kept ops can be promoted
-/// to GPU initializers).
 pub(crate) struct ShapeInference {
     pub(crate) folded: BTreeSet<usize>,
     pub(crate) folded_values: Vec<String>,
@@ -40,8 +35,6 @@ pub(crate) fn infer_all_shapes(
     let mut folded = BTreeSet::new();
     let mut folded_values = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
-        // Shape-plumbing nodes fold to constants once their inputs are known,
-        // feeding downstream Resize/Reshape and dropping out of the graph.
         if let Some(values) = try_fold(node, known_shapes, tensor_consts).with_context(|| {
             format!(
                 "constant folding failed at node {index} {}",
@@ -177,7 +170,6 @@ fn infer_node_shapes(
             outputs.insert(node.get_output()[0].to_owned(), vec![m, n]);
         }
         "GlobalAveragePool" => {
-            // [N, C, d0, d1, ...] -> [N, C, 1, 1, ...]: spatial dims collapse to 1.
             let mut shape = input_shape(node, known_shapes, 0)?;
             if shape.len() < 2 {
                 bail!("GlobalAveragePool expects rank >= 2");
@@ -197,8 +189,6 @@ fn infer_node_shapes(
         }
         "ReduceSum" | "ReduceMean" | "ReduceMax" => {
             let mut shape = input_shape(node, known_shapes, 0)?;
-            // ReduceSum (opset 13+) and opset-18 reductions take axes as input[1];
-            // ReduceMean (opset 11) and older forms take an `axes` attribute.
             let axes = if node.get_input().len() > 1 && !node.get_input()[1].is_empty() {
                 const_i64(tensor_consts, &node.get_input()[1])
                     .context("reduction axes must be constant")?
@@ -532,8 +522,6 @@ fn infer_concat(node: &NodeProto, known_shapes: &BTreeMap<String, Vec<i64>>) -> 
     Ok(output)
 }
 
-/// Resize output shape from constant `sizes` (input 3) or, failing that,
-/// constant `scales` (input 2).
 fn infer_resize(
     node: &NodeProto,
     known_shapes: &BTreeMap<String, Vec<i64>>,
@@ -553,8 +541,6 @@ fn infer_resize(
     output.context("Resize must have constant sizes or scales")
 }
 
-/// Resize output dims from per-axis `scales`; `None` when a scale or a scaled
-/// dim is unusable.
 fn scaled_dims(inp: &[i64], scales: &[f32]) -> Option<Vec<i64>> {
     if scales.len() != inp.len()
         || scales
@@ -570,7 +556,6 @@ fn scaled_dims(inp: &[i64], scales: &[f32]) -> Option<Vec<i64>> {
             if !scaled.is_finite() || scaled < 1.0 || scaled > i64::MAX as f64 {
                 return None;
             }
-            // ONNX defines scaled output dimensions with floor.
             Some(scaled.floor() as i64)
         })
         .collect::<Option<Vec<_>>>()
@@ -593,7 +578,6 @@ fn normalize_axis_for_insert(axis: i64, rank: usize) -> Result<usize> {
     Ok(axis as usize)
 }
 
-/// Reads a node's `auto_pad` attribute, defaulting to `NOTSET` (use `pads`).
 fn auto_pad_attr(node: &NodeProto) -> String {
     node.get_attribute()
         .iter()
@@ -602,8 +586,6 @@ fn auto_pad_attr(node: &NodeProto) -> String {
         .unwrap_or_else(|| "NOTSET".to_owned())
 }
 
-/// Resolves an `auto_pad` value into explicit ONNX-order pads
-/// `[h_begin, w_begin, h_end, w_end]`. For `NOTSET`, returns `explicit`.
 pub(crate) fn resolve_auto_pad(
     auto_pad: &str,
     input: &[i64],
@@ -828,7 +810,6 @@ fn infer_matmul(lhs: &[i64], rhs: &[i64]) -> Result<Vec<i64>> {
     let mut output = batch;
     output.push(m);
     output.push(n);
-    // Undo the 1-D promotion: ONNX removes the dim it appended/prepended.
     if drop_n {
         output.pop();
     }
@@ -838,10 +819,6 @@ fn infer_matmul(lhs: &[i64], rhs: &[i64]) -> Result<Vec<i64>> {
     Ok(output)
 }
 
-/// ONNX MatMul 1-D operand promotion. A 1-D `lhs` `[k]` becomes `[1,k]`
-/// (its `m` dim is later removed); a 1-D `rhs` `[k]` becomes `[k,1]` (its `n`
-/// dim is later removed). Returns the promoted shapes and which output dims to
-/// drop. Both ranks are >= 2 after promotion.
 pub(crate) fn promote_matmul(lhs: &[i64], rhs: &[i64]) -> Result<(Vec<i64>, Vec<i64>, bool, bool)> {
     if lhs.is_empty() || rhs.is_empty() {
         bail!("MatMul operands must be rank >= 1");

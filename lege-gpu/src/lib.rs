@@ -1,5 +1,3 @@
-// Android's shared fallbacks compile cleanly and then misbehave silently, so
-// the platform feature must not be optional. See `src/android.rs`.
 #[cfg(all(target_os = "android", not(feature = "android")))]
 compile_error!(
     "building lege-gpu for Android requires the `android` feature \

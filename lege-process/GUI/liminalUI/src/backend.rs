@@ -1,6 +1,3 @@
-// GUI backend — subprocess-based processing.
-// All heavy processing is delegated to `lege --gui-worker`.
-
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::{
@@ -21,13 +18,10 @@ pub use crate::settings::{
 };
 use std::collections::{BTreeSet, VecDeque};
 
-/// About-page documents are part of the executable, so installers do not need
-/// to keep a second, potentially stale `docs/` tree beside `lege-gui`.
 pub const DOCUMENTATION_HTML: &str = include_str!("../../../../lege-misc/docs/documentation.html");
 pub const LICENSES_HTML: &str = include_str!("../../../../lege-misc/docs/licenses.html");
 const LEGE_LICENSE: &str = include_str!("../../../LICENSE");
 
-/// Information about a spawned processing task
 #[derive(Clone, Debug)]
 pub struct TrackerInfo {
     pub id: u64,
@@ -35,8 +29,6 @@ pub struct TrackerInfo {
     pub output_path: PathBuf,
 }
 
-/// Check if a PDF file has OCR/text layers using the CLI --probe-json mode.
-/// Returns Ok(Some(true)) if OCR found, Ok(Some(false)) if no OCR, Ok(None) if not a PDF, Err on failure
 pub async fn check_pdf_has_ocr(pdf_path: &PathBuf) -> Result<Option<bool>> {
     if !is_pdf_file(pdf_path) {
         return Ok(None);
@@ -50,7 +42,6 @@ pub async fn check_pdf_has_ocr(pdf_path: &PathBuf) -> Result<Option<bool>> {
     }
 }
 
-/// Estimate the original size for a page range based on file size proportions.
 pub async fn estimate_original_size_for_page_range(
     input_path: &PathBuf,
     page_range: &Option<String>,
@@ -150,7 +141,6 @@ fn selected_page_count(range: &str, total_pages: u32) -> Option<u32> {
     Some(pages.len() as u32)
 }
 
-/// Validate that a path is a ZIP file
 pub fn is_zip_file(path: &PathBuf) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
@@ -158,7 +148,6 @@ pub fn is_zip_file(path: &PathBuf) -> bool {
         .unwrap_or(false)
 }
 
-/// Validate that a path is a PDF file
 pub fn is_pdf_file(path: &PathBuf) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
@@ -166,12 +155,10 @@ pub fn is_pdf_file(path: &PathBuf) -> bool {
         .unwrap_or(false)
 }
 
-/// Supported image extensions for image folder processing
 const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "ppm", "pbm", "pgm", "pnm", "tiff", "tif", "bmp", "jp2",
 ];
 
-/// Check if a file is a supported image file
 pub fn is_image_file(path: &PathBuf) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
@@ -179,7 +166,6 @@ pub fn is_image_file(path: &PathBuf) -> bool {
         .unwrap_or(false)
 }
 
-/// Get all supported image files in a directory
 pub fn get_image_files_in_directory(dir: &PathBuf) -> Result<Vec<PathBuf>> {
     let mut image_files = Vec::new();
 
@@ -200,10 +186,7 @@ pub fn get_image_files_in_directory(dir: &PathBuf) -> Result<Vec<PathBuf>> {
     Ok(image_files)
 }
 
-/// A bounded readability check for admission to the GUI queue. Parsing and
-/// page counting belong to the background probe, after the file tile is shown.
-/// Do not require a header at byte zero: the PDF reader also repairs files
-/// with leading garbage, and ZIPs may have a self-extracting prefix.
+// Admission check only: no header required at byte 0 (PDFs with leading garbage are repaired, ZIPs may have a prefix).
 pub fn check_input_readable(path: &std::path::Path) -> Result<()> {
     use std::io::Read;
 
@@ -214,10 +197,8 @@ pub fn check_input_readable(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Count the number of pages/images for a queue item via `lege --probe-json`.
 pub async fn precheck_page_count(path: PathBuf) -> Option<u32> {
     if path.is_dir() {
-        // Fast local count for image directories — no subprocess needed.
         let n = get_image_files_in_directory(&path).ok()?.len();
         return Some(n as u32);
     }
@@ -227,14 +208,10 @@ pub async fn precheck_page_count(path: PathBuf) -> Option<u32> {
     }
 }
 
-/// Calculate total size of a path - handles both files and directories
-/// For directories (image folders), sums up all supported image file sizes
 pub fn calculate_path_size(path: &PathBuf) -> u64 {
     if path.is_file() {
-        // Regular file - just get its size
         std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
     } else if path.is_dir() {
-        // Directory (image folder) - sum all image file sizes
         get_image_files_in_directory(path)
             .unwrap_or_default()
             .iter()
@@ -246,16 +223,13 @@ pub fn calculate_path_size(path: &PathBuf) -> u64 {
     }
 }
 
-/// Generate an appropriate output filename based on the input and processing options
 pub fn generate_output_filename(
     input_path: &PathBuf,
     output_base: &PathBuf,
     options: &ProcessingOptions,
 ) -> PathBuf {
     let file_stem = input_path.file_stem().unwrap_or_default().to_string_lossy();
-    // Determine container extension and descriptive parts
     let text_fmt = options.effective_text_format();
-    // Unix timestamp
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -265,25 +239,18 @@ pub fn generate_output_filename(
     } else if matches!(options.output_format, OutputFormat::Epub) {
         format!("{}_processed_{}_{}.epub", file_stem, text_fmt, ts)
     } else {
-        // PDF: stem + timestamp only (no jbig2/ccitt4 format suffix)
         format!("{}_processed_{}.pdf", file_stem, ts)
     };
 
     if output_base.is_dir() {
         output_base.join(filename)
     } else if output_base.extension().is_some() {
-        // If output_base has an extension, use it as the full output path
         output_base.clone()
     } else {
-        // If output_base is a directory path without trailing slash
         output_base.join(filename)
     }
 }
 
-/// Start async processing for multiple files using subprocess workers.
-///
-/// Returns (tracker_infos, active_workers, merged_events_receiver).
-/// The caller is responsible for monitoring workers and handling cancellation.
 pub async fn start_async_processing(
     queue: VecDeque<DocumentItem>,
     options: &ProcessingOptions,
@@ -309,9 +276,6 @@ pub async fn start_async_processing(
         next_task_id += 1;
 
         let input_path = document.file_path.clone();
-        // Auto output follows each file's own folder, so a queue mixing inputs
-        // from different folders lands each output next to its source. An
-        // explicitly chosen output folder applies to every file.
         let per_file_base = if options.output_path_is_auto {
             if input_path.is_dir() {
                 Some(input_path.clone())
@@ -361,7 +325,6 @@ pub async fn start_async_processing(
     Ok((tracker_infos, worker_handles, events_rx))
 }
 
-/// Whether a worker event ends the worker's run.
 fn is_terminal_update(update: &WorkerProgressUpdate) -> bool {
     matches!(
         update,
@@ -369,7 +332,6 @@ fn is_terminal_update(update: &WorkerProgressUpdate) -> bool {
     )
 }
 
-/// Discard a killed worker's events up to its terminal one.
 fn wait_for_terminal_event(worker_events_rx: &flume::Receiver<WorkerProgressUpdate>) {
     while let Ok(update) = worker_events_rx.recv() {
         if is_terminal_update(&update) {
@@ -378,15 +340,12 @@ fn wait_for_terminal_event(worker_events_rx: &flume::Receiver<WorkerProgressUpda
     }
 }
 
-/// Drop a finished worker from the supervisor's active list.
 fn forget_worker(active_workers: &Mutex<Vec<WorkerStop>>, handle: &WorkerHandle) {
     if let Ok(mut pids) = active_workers.lock() {
         pids.retain(|pid| pid.pid() != handle.pid());
     }
 }
 
-/// Run one queued file's worker to its end, forwarding its events to the GUI.
-/// `Break` stops the queue: the batch was cancelled.
 fn run_scheduled_worker(
     info: &TrackerInfo,
     options: &ProcessingOptions,
@@ -427,9 +386,6 @@ fn run_scheduled_worker(
         pids.clear();
         pids.push(handle.stop_handle());
     }
-    // Cancellation can race the narrow interval between the scheduler's
-    // loop check and publishing the new worker control. Re-check after publication
-    // so the just-spawned worker cannot escape the supervisor.
     if cancelled.load(Ordering::SeqCst) {
         handle.kill();
         wait_for_terminal_event(&worker_events_rx);
@@ -442,11 +398,7 @@ fn run_scheduled_worker(
         return ControlFlow::Break(());
     }
 
-    // A healthy GUI worker emits its JSON "initializing" event as soon
-    // as argument parsing completes. Do not leave the GUI spinning
-    // forever if Gatekeeper, Rosetta, or process startup stalls before
-    // that first event (the wait-thread in spawn_lege_worker only fires
-    // when the child actually exits, not when it hangs).
+    // A healthy worker emits "initializing" at once; the exit-wait thread cannot see a hang before that (Gatekeeper/Rosetta).
     match worker_events_rx.recv_timeout(std::time::Duration::from_secs(15)) {
         Ok(update) => {
             let terminal = is_terminal_update(&update);
@@ -497,7 +449,6 @@ fn run_scheduled_worker(
     ControlFlow::Continue(())
 }
 
-/// Open a file or URL with the system default handler.
 pub fn open_with_system(target: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
@@ -513,10 +464,8 @@ pub fn open_with_system(target: &str) -> Result<()> {
 
     #[cfg(target_os = "linux")]
     {
-        // A successful spawn is not enough: xdg-open can start and immediately
-        // fail when a desktop has no registered handler. Prefer GIO, inspect
-        // dispatcher exit status, then fall back to common browser launchers.
         let mut errors = Vec::new();
+        // Spawning is not success: xdg-open exits non-zero with no handler registered, so check the exit status and fall back.
         for (program, args) in [("gio", vec!["open", target]), ("xdg-open", vec![target])] {
             match std::process::Command::new(program).args(args).status() {
                 Ok(status) if status.success() => return Ok(()),
@@ -648,7 +597,6 @@ fn embedded_document_url(file_name: &str) -> Result<String> {
     Ok(format!("http://127.0.0.1:{port}/{file_name}"))
 }
 
-/// Open a document embedded in the GUI binary at compile time.
 pub fn open_embedded_document(file_name: &str, contents: &str) -> Result<()> {
     anyhow::ensure!(
         embedded_document_response(&format!("/{file_name}"))
@@ -658,15 +606,12 @@ pub fn open_embedded_document(file_name: &str, contents: &str) -> Result<()> {
     open_with_system(&embedded_document_url(file_name)?)
 }
 
-// A helper function to truncate the path from the beginning.
-// This preserves the file/folder name which is often more useful.
 pub fn truncate_path(path: &std::path::Path, max_len: usize) -> String {
     let path_str = path.to_string_lossy();
     if path_str.len() <= max_len {
         return path_str.to_string();
     }
 
-    // We'll try to preserve the end of the path
     let mut components: Vec<_> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
@@ -681,7 +626,6 @@ pub fn truncate_path(path: &std::path::Path, max_len: usize) -> String {
         };
         let new_result = format!("{}{}{}", part, separator, result);
         if new_result.len() + 4 > max_len {
-            // +4 for "..." and a separator
             break;
         }
         result = new_result;

@@ -1,30 +1,15 @@
-//! WGSL generators for the tiled GEMM family (MatMul, Gemm, FusedMatMul).
-//!
-//! Two kernel kinds share one binding layout and one params block with
-//! `matmul_tiled::MATMUL_TILED_WGSL` (a, b, c = bias, res = residual, out,
-//! params; see that file for the 25-word params layout), so a step can switch
-//! kernels without touching its buffers:
-//!
-//! * [`simt_wgsl`]: f32 register-tiled kernel. Each thread owns `RM×RN` groups
-//!   of 4×4 outputs, spread `4·TR` rows / `4·TC` columns apart so shared-memory
-//!   vec4 reads are conflict-free. The code is emitted fully unrolled: every
-//!   accumulator is a named `vec4<f32>`, never a dynamically indexed array,
-//!   which shader compilers would otherwise spill to local memory.
-//! * [`coop_wgsl`]: tensor-core kernel (`wgpu_cooperative_matrix`, Vulkan): f32
-//!   operands are rounded to f16 while staging into shared memory, multiplied
-//!   as 16×16×16 tiles, and accumulated in f32. Needs subgroups of 32 lanes.
-//!
+//! WGSL generators for the tiled GEMM family; both kernels share the bindings and 25-word params
+//! block of `matmul_tiled::MATMUL_TILED_WGSL`. `simt_wgsl` emits accumulators as named `vec4<f32>`,
+//! never a dynamically indexed array (compilers spill those). `coop_wgsl` needs 32-lane subgroups.
 //! Self-contained (no crate paths) so `bin/bench_gemm.rs` can include it.
 
 use std::fmt::Write;
 
-/// f32 SIMT tile configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SimtCfg {
     pub bm: u32,
     pub bn: u32,
     pub bk: u32,
-    /// Thread rows and columns; the workgroup has `tr·tc` threads.
     pub tr: u32,
     pub tc: u32,
 }
@@ -64,8 +49,6 @@ impl SimtCfg {
     }
 }
 
-/// Tensor-core tile configuration: `wm×wn` subgroups of 32 lanes, each owning
-/// `fm×fn_` 16×16 accumulator tiles; the K step is `bk` (a multiple of 16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CoopCfg {
     pub wm: u32,
@@ -153,7 +136,6 @@ fn emit(out_off: u32, row: u32, col: u32, v: f32) {
 }
 "#;
 
-/// Shared prologue: params, batch offsets (as the original tiled kernel).
 const PROLOGUE: &str = r#"
     let M = params[0];
     let N = params[1];
@@ -463,9 +445,6 @@ pub fn coop_wgsl(cfg: &CoopCfg) -> String {
     s
 }
 
-/// The f32 kernel lege-gpu dispatches when tensor cores are unavailable:
-/// 64x64x16 tiles, 256 threads with 4x4 outputs each (the `matmul_tiled`
-/// blocking with vectorised staging and shared-memory reads).
 pub(crate) fn simt_gemm_wgsl() -> &'static str {
     static WGSL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     WGSL.get_or_init(|| {
@@ -479,9 +458,6 @@ pub(crate) fn simt_gemm_wgsl() -> &'static str {
     })
 }
 
-/// The tensor-core kernel lege-gpu dispatches: 64x64 output tiles (the same
-/// grid as `matmul_tiled`), 2x2 subgroups each owning 2x2 accumulator tiles,
-/// K step 32. Chosen with `bin/bench_gemm.rs` on an RTX 4060 Laptop (Vulkan).
 #[allow(dead_code)]
 pub(crate) fn coop_gemm_wgsl() -> &'static str {
     static WGSL: std::sync::OnceLock<String> = std::sync::OnceLock::new();

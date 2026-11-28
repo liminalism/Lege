@@ -45,8 +45,7 @@ fn strip_file_url_host(rest: &str) -> String {
     strip_windows_drive_slash(path)
 }
 
-/// `file:///C:/x` and the bare `file://C:\x` a Windows shell produces both
-/// arrive here as `/C:...`; a Windows path must not start with that slash.
+// `file:///C:/x` and the shell's `file://C:\x` both arrive as `/C:...`.
 #[cfg(windows)]
 fn strip_windows_drive_slash(path: String) -> String {
     let bytes = path.as_bytes();
@@ -98,8 +97,6 @@ fn hex_digit(value: u8) -> Option<u8> {
     }
 }
 
-/// Split a drag-and-drop or pasted line into paths. Handles quotes, shell
-/// escapes, `file://` URLs, and space-separated groups.
 pub fn parse_path_input(input: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut current = String::new();

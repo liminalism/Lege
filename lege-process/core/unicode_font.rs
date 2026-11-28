@@ -26,12 +26,9 @@ pub struct FontBBox {
     pub y_max: i16,
 }
 
+// The text layer never renders glyphs (Unicode comes from ToUnicode), so a ~1 KB glyphless font replaces a system font.
 static CACHED_FONT: LazyLock<Option<UnicodeFontData>> = LazyLock::new(build_glyphless_font);
 
-/// The invisible OCR/searchable text layer never renders glyphs and carries its
-/// Unicode via a ToUnicode CMap, so we embed a ~1 KB glyphless font instead of
-/// a ~1 MB system font. Everything downstream (Type0/CIDFontType2, Identity-H,
-/// UTF-16 encoding, ToUnicode) is unchanged; only the font program shrinks.
 fn build_glyphless_font() -> Option<UnicodeFontData> {
     use crate::glyphless_font as gf;
     let data = gf::build_glyphless_ttf();

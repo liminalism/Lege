@@ -1,13 +1,10 @@
-//! Resampling for page flattening, ported from the model's standalone tester
-//! (`dewarp-tester/src/imgops.rs`). The model input must be produced by
-//! exactly this antialiasing filter (PyTorch's `interpolate(bilinear,
-//! antialias=True)`): a plain bilinear shrink of a 24 MP photo aliases, and
-//! the gate constants were tuned on these pixels.
+//! Port of the tester's `dewarp-tester/src/imgops.rs`. Model input must use exactly this antialiasing
+//! filter (PyTorch `interpolate(bilinear, antialias=True)`): a plain bilinear shrink aliases, and the
+//! gate constants were tuned on these pixels.
 
 use image::RgbImage;
 use rayon::prelude::*;
 
-/// A borrowed 8-bit RGB image, row-major, interleaved.
 #[derive(Clone, Copy)]
 pub struct RgbRef<'a> {
     pub width: usize,
@@ -30,7 +27,6 @@ impl<'a> RgbRef<'a> {
         [self.data[i], self.data[i + 1], self.data[i + 2]]
     }
 
-    /// The whole-pixel box (left, top, right, bottom), copied.
     pub fn crop(&self, left: usize, top: usize, right: usize, bottom: usize) -> RgbImage {
         let (width, height) = (right - left, bottom - top);
         let mut data = Vec::with_capacity(width * height * 3);
@@ -47,7 +43,7 @@ fn unit(value: u8) -> f32 {
     value as f32 / 255.0
 }
 
-/// Triangle-filter weights of `interpolate(bilinear, antialias=True)` along one axis.
+// Triangle-filter weights of PyTorch `interpolate(bilinear, antialias=True)` along one axis.
 fn antialias_taps(size: usize, count: usize) -> Vec<(usize, Vec<f32>)> {
     let scale = size as f32 / count as f32;
     let support = if scale >= 1.0 { scale } else { 1.0 };
@@ -74,10 +70,8 @@ fn antialias_taps(size: usize, count: usize) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
-/// The whole image squeezed to (height, width) with antialiasing, as a CHW
-/// float tensor clipped to [0, 1]: the model's input.
 pub fn resize_antialias_chw(image: RgbRef<'_>, height: usize, width: usize) -> Vec<f32> {
-    // Along the rows first, then the columns, as PyTorch.
+    // Rows first, then columns, as PyTorch: the order changes the rounding the model was tuned on.
     let columns = antialias_taps(image.width, width);
     let mut wide = vec![0f32; image.height * width * 3];
     wide.par_chunks_mut(width * 3)
@@ -121,9 +115,8 @@ pub fn resize_antialias_chw(image: RgbRef<'_>, height: usize, width: usize) -> V
     chw
 }
 
-/// One bilinear sample at normalized position (x, y) in [-1, 1] (outer pixel
-/// edges), `align_corners=False`, border padding. Values in [0, 1].
 #[inline]
+// Position in [-1, 1] over outer pixel edges, `align_corners=False`, border padding; values in [0, 1].
 fn sample(image: RgbRef<'_>, position: [f32; 2]) -> [f32; 3] {
     let (width, height) = (image.width, image.height);
     let x = (((position[0] + 1.0) as f64 * (width as f64 / 2.0) - 0.5) as f32)
@@ -152,8 +145,6 @@ fn quantize(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8
 }
 
-/// The source sampled once through a dense backward map, bilinear, with
-/// `fill` where the map leaves the photo.
 pub fn render(
     image: RgbRef<'_>,
     map: &[[f32; 2]],

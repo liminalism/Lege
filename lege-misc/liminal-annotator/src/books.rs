@@ -16,40 +16,26 @@ use crate::canvas::draw::outline;
 use crate::dataset::database::{BookStats, Tone};
 use crate::ui::{self, ACCENT, HUD_BG, HUD_DIM, HUD_EDGE, HUD_TEXT, ROW_ALT, ROW_SELECTED, WARN};
 
-/// A table column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Col {
-    /// Import order.
     Order,
     Name,
-    /// Ticked: the book goes into training exports.
     Train,
-    /// Marked as needing significant work.
     NeedsWork,
     Split,
     Pages,
     Reviewed,
-    /// Pages not yet reviewed.
     ToDo,
-    /// Pages with a picture (a figure box or a model figure).
     Pictures,
-    /// Of those, still to do.
     PicturesToDo,
     Attention,
-    /// Paper yellowness (CIE b*).
     Paper,
-    /// Boxes of one class (`ABANDON` included), shown per [`Measure`].
     Class(u8),
-    /// `abandon` boxes covering 4% of the page or more.
     LargeAbandon,
 }
 
-/// Label columns in display order: pictures first, then text, furniture,
-/// the rare classes, and `abandon`.
 const CLASS_ORDER: [u8; 15] = [6, 7, 8, 13, 0, 1, 2, 3, 4, 5, 9, 10, 11, 12, ABANDON];
 
-/// Every column, left to right. The first two stay put when the table
-/// scrolls sideways.
 fn columns() -> Vec<Col> {
     let mut v = vec![
         Col::Order,
@@ -72,15 +58,12 @@ fn columns() -> Vec<Col> {
 
 const FROZEN: usize = 2;
 
-/// Which books the table lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Show {
     All,
-    /// Not excluded from training.
     Training,
     Excluded,
     NeedsWork,
-    /// Many unconverted `abandon` boxes per page.
     AbandonFlagged,
 }
 
@@ -104,19 +87,16 @@ impl Show {
     }
 }
 
-/// A per-book flag the table can toggle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flag {
     Train,
     NeedsWork,
 }
 
-/// What a label column counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Measure {
     Boxes,
     PerPage,
-    /// Share of the book's pages with at least one.
     PagesWith,
 }
 
@@ -152,7 +132,6 @@ impl Col {
         }
     }
 
-    /// Text columns sort A to Z first; numbers largest first.
     fn descending_first(self) -> bool {
         !matches!(self, Col::Order | Col::Name | Col::Split)
     }
@@ -166,13 +145,9 @@ impl Col {
 pub enum BooksAction {
     None,
     Redraw,
-    /// Make this book the queue (`None`: every book).
     Open(Option<String>),
-    /// Store a book's flags.
     SetFlags(String, crate::dataset::database::BookFlags),
-    /// Move a book to another split.
     SetSplit(String, String),
-    /// Give every book of split `new` a split (asked twice).
     AssignSplits,
     OpenFolder,
     Rescan,
@@ -202,37 +177,25 @@ pub struct BooksView {
     pub measure: Measure,
     pub query: String,
     pub show: Show,
-    /// Index into `visible`.
     pub selected: usize,
     scroll: usize,
-    /// First scrolled (non-frozen) column shown.
     hscroll: usize,
-    /// Scrolled columns that fit at the current width.
     hfit: usize,
     rows_on_screen: usize,
     visible: Vec<usize>,
     hits: Vec<(Rect, Hit)>,
     flag_per_page: f64,
     flag_min: i64,
-    /// Whether the editor has a page to go back to.
     pub can_close: bool,
     pub project_label: String,
     pub current_book: Option<String>,
-    /// Paper measurement in progress: (done, total).
     pub paper_progress: Option<(usize, usize)>,
     last_click: Option<(usize, Instant)>,
-    /// Split names offered by F9, in cycle order.
     pub split_names: Vec<String>,
-    /// Books of split `new`, and when Shift+F9 was first pressed (a second
-    /// press within a few seconds assigns them).
     assign_armed: Option<Instant>,
-    /// A message for the footer, in place of the selected book's line.
     pub notice: Option<(String, Instant)>,
-    /// The vertical scroll bar: its hit zone, track and thumb (set by draw).
     vbar: Option<(Rect, Rect, Rect)>,
-    /// The pointer is over the scroll bar: draw it wide.
     vbar_hover: bool,
-    /// Dragging the thumb: where in the thumb it was grabbed.
     vbar_drag: Option<i32>,
 }
 
@@ -281,8 +244,6 @@ impl BooksView {
         v
     }
 
-    /// Replace the counts (after an edit or a bulk conversion), keeping the
-    /// selected book selected.
     pub fn update_stats(&mut self, stats: Vec<BookStats>) {
         let keep = self.selected_book().map(str::to_owned);
         self.stats = stats;
@@ -290,7 +251,6 @@ impl BooksView {
         self.select_book(keep.as_deref());
     }
 
-    /// A paper tone measured in the background.
     pub fn set_tone(&mut self, book: &str, tone: Tone) {
         if let Some(b) = self.stats.iter_mut().find(|b| b.book_id == book) {
             b.tone = Some(tone);
@@ -315,7 +275,6 @@ impl BooksView {
         }
     }
 
-    /// Many `abandon` boxes left: a book worth a bulk conversion.
     pub fn is_flagged(&self, b: &BookStats) -> bool {
         b.abandon_boxes >= self.flag_min.max(1) && b.abandon_per_page() >= self.flag_per_page
     }
@@ -330,7 +289,6 @@ impl BooksView {
             .map(|&i| self.stats[i].book_id.as_str())
     }
 
-    /// Book ids in display order (tests).
     pub fn visible_books(&self) -> Vec<&str> {
         self.visible
             .iter()
@@ -347,7 +305,6 @@ impl BooksView {
         }
     }
 
-    /// The number a numeric column sorts by; `None` sorts last.
     fn value(&self, i: usize, col: Col) -> Option<f64> {
         let b = &self.stats[i];
         Some(match col {
@@ -393,7 +350,6 @@ impl BooksView {
                 Col::Split => s[a].split.cmp(&s[b].split),
                 _ => match (self.value(a, col), self.value(b, col)) {
                     (Some(x), Some(y)) => x.total_cmp(&y),
-                    // Unmeasured values go last whichever way the sort runs.
                     (Some(_), None) => return std::cmp::Ordering::Less,
                     (None, Some(_)) => return std::cmp::Ordering::Greater,
                     (None, None) => std::cmp::Ordering::Equal,
@@ -407,7 +363,6 @@ impl BooksView {
         self.keep_selection_visible();
     }
 
-    /// Sort by `col`; the same column again reverses the order.
     pub fn sort_by(&mut self, col: Col) {
         if self.sort == col {
             self.descending = !self.descending;
@@ -417,13 +372,11 @@ impl BooksView {
         }
         let keep = self.selected_book().map(str::to_owned);
         self.refilter();
-        // The top of the new order is what was asked for.
         self.selected = 0;
         self.scroll = 0;
         if keep.is_none() {
             self.keep_selection_visible();
         }
-        // Bring the sorted column into view.
         let cols = columns();
         if let Some(k) = cols.iter().position(|c| *c == col) {
             if k >= FROZEN {
@@ -595,7 +548,6 @@ impl BooksView {
         BooksAction::Redraw
     }
 
-    /// Flip a flag of the book in row `vi`; the caller stores it.
     pub fn toggle(&mut self, vi: usize, flag: Flag) -> BooksAction {
         let Some(&bi) = self.visible.get(vi) else {
             return BooksAction::None;
@@ -612,19 +564,16 @@ impl BooksView {
                 needs_work: b.needs_work,
             },
         );
-        // Stay on the book, even if the filter or sort now puts it elsewhere.
         self.selected = vi;
         self.refilter();
         self.select_book(Some(&book));
         BooksAction::SetFlags(book, flags)
     }
 
-    /// A footer message for a few seconds.
     pub fn say(&mut self, msg: String) {
         self.notice = Some((msg, Instant::now()));
     }
 
-    /// F9: the next split for the book in row `vi`; the caller stores it.
     pub fn cycle_split(&mut self, vi: usize) -> BooksAction {
         let Some(&bi) = self.visible.get(vi) else {
             return BooksAction::None;
@@ -662,7 +611,6 @@ impl BooksView {
         self.scroll_to(self.scroll as isize + rows);
     }
 
-    /// Show row `first` at the top, keeping the selection on screen.
     fn scroll_to(&mut self, first: isize) {
         let max_scroll = self
             .visible
@@ -677,7 +625,6 @@ impl BooksView {
         }
     }
 
-    /// Scroll so the thumb's top sits at `thumb_y`.
     fn drag_thumb_to(&mut self, thumb_y: i32) {
         let Some((_, track, thumb)) = self.vbar else {
             return;
@@ -691,8 +638,6 @@ impl BooksView {
         self.scroll_to((f * max_scroll).round() as isize);
     }
 
-    /// Pointer motion: hover widens the scroll bar; a drag moves the thumb.
-    /// Returns whether to redraw.
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
         if let Some(grab) = self.vbar_drag {
             let before = self.scroll;
@@ -705,7 +650,6 @@ impl BooksView {
         changed
     }
 
-    /// The button is up: a thumb drag ends. Returns whether to redraw.
     pub fn pointer_up(&mut self, x: i32, y: i32) -> bool {
         if self.vbar_drag.take().is_some() {
             self.vbar_hover = self.vbar.is_some_and(|(zone, _, _)| zone.contains(x, y));
@@ -719,7 +663,6 @@ impl BooksView {
     }
 
     pub fn click(&mut self, x: i32, y: i32) -> BooksAction {
-        // The scroll bar: grab the thumb, or jump to where the track was hit.
         if let Some((zone, _, thumb)) = self.vbar {
             if zone.contains(x, y) {
                 let grab = if y >= thumb.y && y < thumb.bottom() {
@@ -733,7 +676,6 @@ impl BooksView {
                 return BooksAction::Redraw;
             }
         }
-        // A flag cell lies inside its row: it wins.
         let hit = self
             .hits
             .iter()
@@ -745,7 +687,6 @@ impl BooksView {
         };
         match hit {
             Hit::Row(i) => {
-                // A second click on the same row (or a double click) opens it.
                 let again = self
                     .last_click
                     .is_some_and(|(r, t)| r == i && t.elapsed() < Duration::from_millis(600));
@@ -789,7 +730,6 @@ impl BooksView {
         }
     }
 
-    /// The text of a cell, and its colour.
     fn cell_text(&self, i: usize, col: Col) -> (String, u32) {
         let b = &self.stats[i];
         let dim_if_zero = |n: i64, s: String| {
@@ -925,7 +865,6 @@ impl BooksView {
         let pad = s.px(16);
         let mut y = s.px(12);
 
-        // Title and project.
         let tw = text.draw(p, "Books", pad, y, title, HUD_TEXT);
         let tl = text.line_height(title);
         ui::cell(
@@ -942,7 +881,6 @@ impl BooksView {
         );
         y += tl + s.px(8);
 
-        // Actions.
         let mut x = pad;
         let button = |p: &mut Painter<'_>,
                       text: &mut TextCache,
@@ -1020,7 +958,6 @@ impl BooksView {
         );
         y = r.bottom() + s.px(10);
 
-        // Measure, flag filter, paper progress, search box.
         let mut x = pad;
         x += text.draw(p, "Label columns show:", x, y + s.px(5), small, HUD_DIM) + s.px(8);
         for m in Measure::ALL {
@@ -1067,7 +1004,6 @@ impl BooksView {
         let _ = x;
         y = r.bottom() + s.px(10);
 
-        // Totals.
         let pages: i64 = self.stats.iter().map(|b| b.pages).sum();
         let done: i64 = self.stats.iter().map(|b| b.done).sum();
         let figures: i64 = self.stats.iter().map(|b| b.class_boxes[6]).sum();
@@ -1097,7 +1033,6 @@ impl BooksView {
         );
         y += sl + s.px(6);
 
-        // Table geometry: frozen #/Book, then as many columns as fit.
         let footer_h = 2 * sl + s.px(22);
         let table = Rect::new(pad, y, w - 2 * pad, (h - y - footer_h).max(0));
         let row_h = lh + s.px(8);
@@ -1113,7 +1048,6 @@ impl BooksView {
         let scrolled = cols.len() - FROZEN;
         self.hscroll = self.hscroll.min(scrolled.saturating_sub(1));
         let (fit, used) = fit_columns(&widths, self.hscroll, scrolled, avail);
-        // Everything fits from the start: no sideways scroll.
         let all_fit = self.hscroll == 0 && fit == scrolled;
         self.hfit = fit.max(1);
         let name_w =
@@ -1121,7 +1055,7 @@ impl BooksView {
         let shown: Vec<usize> = (0..FROZEN)
             .chain((FROZEN + self.hscroll)..(FROZEN + self.hscroll + fit))
             .collect();
-        let mut xs: Vec<(usize, i32, i32)> = Vec::new(); // (col index, x, width)
+        let mut xs: Vec<(usize, i32, i32)> = Vec::new();
         let mut cx = table.x + swatch;
         for &k in &shown {
             let cw = if cols[k] == Col::Name {
@@ -1133,7 +1067,6 @@ impl BooksView {
             cx += cw;
         }
 
-        // Header.
         let hy = table.y;
         p.fill_rect(Rect::new(table.x, hy, table.w, row_h), ROW_ALT);
         for &(k, x, cw) in &xs {
@@ -1155,7 +1088,6 @@ impl BooksView {
         }
         p.fill_rect(Rect::new(table.x, hy + row_h - 1, table.w, 1), HUD_EDGE);
 
-        // Rows.
         let body_top = hy + row_h;
         self.rows_on_screen = ((table.bottom() - body_top) / row_h).max(1) as usize;
         self.keep_selection_visible();
@@ -1204,7 +1136,6 @@ impl BooksView {
         }
         self.draw_scroll_bar(p, s, table, body_top);
 
-        // Footer: the selected book, then the keys.
         let fy = h - footer_h + s.px(6);
         p.fill_rect(Rect::new(0, h - footer_h, w, 1), HUD_EDGE);
         let notice = self
@@ -1261,7 +1192,6 @@ impl BooksView {
         );
     }
 
-    /// How many books the filter `m` shows.
     fn show_count(&self, m: Show) -> usize {
         match m {
             Show::All => self.stats.len(),
@@ -1272,8 +1202,6 @@ impl BooksView {
         }
     }
 
-    /// One header cell: the column's name, a colour bar under a class, and the
-    /// sort marker on the sort column.
     fn draw_header_cell(
         &mut self,
         p: &mut Painter<'_>,
@@ -1290,7 +1218,6 @@ impl BooksView {
             p.fill_rect(r, ROW_SELECTED);
         }
         if let Col::Class(c) = col {
-            // The label's colour as a bar under its name.
             p.fill_rect(
                 Rect::new(x + s.px(6), hy + row_h - s.px(3), cw - s.px(10), s.px(2)),
                 class(c).color,
@@ -1328,8 +1255,6 @@ impl BooksView {
         self.hits.push((r, Hit::Header(col)));
     }
 
-    /// One cell of the row of visible book `vi`: its text, with the paper's
-    /// swatch in the Paper column; the Train column is a checkbox.
     fn draw_cell(
         &mut self,
         p: &mut Painter<'_>,
@@ -1372,9 +1297,6 @@ impl BooksView {
         ui::cell(p, text, &v, tx, ty, cw - s.px(8), row_h, body, c, align);
     }
 
-    /// Vertical scroll bar: a slim visible thumb at rest; wide, with a
-    /// track, under the pointer or while dragged. The hit zone is wider
-    /// than either, so it is easy to grab.
     fn draw_scroll_bar(&mut self, p: &mut Painter<'_>, s: Scale, table: Rect, body_top: i32) {
         self.vbar = None;
         if self.visible.len() <= self.rows_on_screen {
@@ -1416,7 +1338,6 @@ impl BooksView {
         self.vbar = Some((zone, full, thumb));
     }
 
-    /// One line about a book: the classes it has most of, and its paper.
     fn detail(&self, i: usize) -> String {
         let b = &self.stats[i];
         let mut parts = vec![b.book_id.clone()];
@@ -1474,8 +1395,6 @@ impl BooksView {
     }
 }
 
-/// How many of the scrollable columns `first..scrolled` (after the frozen
-/// ones) fit side by side in `avail`, and their total width.
 fn fit_columns(widths: &[i32], first: usize, scrolled: usize, avail: i32) -> (usize, i32) {
     let mut fit = 0;
     let mut used = 0;
@@ -1489,7 +1408,6 @@ fn fit_columns(widths: &[i32], first: usize, scrolled: usize, avail: i32) -> (us
     (fit, used)
 }
 
-/// The Train column's checkbox, centred in its cell: ticked = goes into training.
 fn draw_train_checkbox(p: &mut Painter<'_>, s: Scale, cell: Rect, excluded: bool) {
     let k = s.px(13);
     let bx = Rect::new(cell.x + (cell.w - k) / 2, cell.y + (cell.h - k) / 2, k, k);
@@ -1536,8 +1454,6 @@ mod tests {
             .filter(|b| v.is_flagged(b))
             .map(|b| b.book_id.as_str())
             .collect();
-        // a: 1.5 per page (running heads and page numbers); c: 3.8 per page
-        // but under 20 in all.
         assert_eq!(flagged, ["b"]);
     }
 
@@ -1553,7 +1469,6 @@ mod tests {
         assert_eq!(v.visible_books(), ["beta", "alpha", "gamma"]);
         v.sort_by(Col::Class(6));
         assert_eq!(v.visible_books(), ["gamma", "alpha", "beta"]);
-        // Per page, alpha's 4 figures a page beat beta's 0.6.
         v.measure = Measure::PerPage;
         v.descending = true;
         v.refilter();
@@ -1640,7 +1555,6 @@ mod tests {
     #[test]
     fn f9_moves_a_book_to_the_next_split_and_shift_f9_asks_twice() {
         let mut v = view(vec![book("a", 10, 0, 0), book("b", 10, 0, 0)]);
-        // new → train → dev → final_test → regression → new.
         let mut seen = Vec::new();
         for _ in 0..5 {
             match press(&mut v, KeyInput::Function(9), false) {
@@ -1670,26 +1584,22 @@ mod tests {
             .collect();
         let mut v = view(books);
         v.rows_on_screen = 10;
-        // As drawn: a zone 18 px wide at the right, track 0..400, thumb 40 px.
         let zone = Rect::new(982, 0, 18, 400);
         let track = Rect::new(986, 0, 12, 400);
         v.vbar = Some((zone, track, Rect::new(986, 0, 12, 40)));
         assert!(v.pointer_move(990, 100), "hover widens it");
         assert!(v.vbar_hover);
         assert!(!v.pointer_move(500, 100) || !v.vbar_hover);
-        // A click low on the track jumps there and keeps dragging.
         assert_eq!(v.click(990, 380), BooksAction::Redraw);
         assert!(v.dragging_scrollbar());
         assert_eq!(v.scroll, 90, "thumb centred on 380 hits the bottom");
         assert!(v.selected >= v.scroll && v.selected < v.scroll + 10);
         v.vbar = Some((zone, track, Rect::new(986, 360, 12, 40)));
-        // Drag to the top, even past the track.
         assert!(v.pointer_move(700, -50));
         assert_eq!(v.scroll, 0);
         assert!(v.pointer_up(700, -50));
         assert!(!v.dragging_scrollbar());
         assert!(!v.vbar_hover, "released away from the bar: narrow again");
-        // Grabbing the thumb itself keeps the grab offset: no jump.
         v.vbar = Some((zone, track, Rect::new(986, 0, 12, 40)));
         v.click(990, 30);
         assert_eq!(v.scroll, 0);

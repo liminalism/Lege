@@ -58,12 +58,7 @@ pub(crate) fn build_epub_from_hocr_pages_cancellable(
     unavailable()
 }
 
-/// Mirrors the OCR build's outline-aware entry point.
-///
-/// `djvu_pipeline` and `pdf_tokio_pipeline` both call this unconditionally, so
-/// its absence here made every `--no-default-features` build without `ocr`
-/// fail to compile rather than degrade to the "EPUB needs OCR" error the rest
-/// of this shim returns.
+// Must mirror the OCR build's signature: the PDF and DjVu pipelines call it unconditionally.
 pub(crate) fn build_epub_from_hocr_pages_with_outline_cancellable(
     _hocr_pages: &[HocrPage],
     _title: &str,

@@ -46,8 +46,6 @@ pub(crate) fn rewrite_winograd_f23(
     Ok(rewritten)
 }
 
-/// Winograd F(2,3) transform of every 3x3 filter of `[cout, cin, 3, 3]`
-/// weights, laid out as `U[16, cout, cin]`.
 fn transformed_weights_f23(source_w: &Tensor, cout: usize, cin: usize) -> Vec<f32> {
     let mut u = vec![0.0f32; 16 * cout * cin];
     for co in 0..cout {

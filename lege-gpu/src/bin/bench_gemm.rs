@@ -1,7 +1,4 @@
-//! GEMM tuning harness: times the current tiled kernels and the generated SIMT
-//! and tensor-core (Vulkan cooperative-matrix) kernels on RF-DETR-S's GEMM
-//! shapes, checks each against an f64 CPU product, and totals the time weighted
-//! by how often each shape occurs in one forward pass.
+//! GEMM tuning harness on RF-DETR-S shapes, checked against an f64 CPU product.
 //! Usage: bench_gemm [iterations]   (WGPU_BACKEND=vulkan for the coop kernels)
 use anyhow::{Context, Result};
 use wgpu::util::DeviceExt;
@@ -10,7 +7,7 @@ use wgpu::util::DeviceExt;
 #[path = "../vision/ops/gemm_gen.rs"]
 mod gemm_gen;
 
-/// The current kernels and their params packing (mirrors `ops::matmul_tiled`).
+// Mirrors ops::matmul_tiled's kernels and params packing; keep in sync.
 mod matmul_tiled {
     pub const MATMUL_TILED_WGSL: &str = include_str!("../vision/ops/matmul_tiled.wgsl");
     pub const MATMUL_TILED_VEC4_WGSL: &str = include_str!("../vision/ops/matmul_tiled_vec4.wgsl");
@@ -24,7 +21,6 @@ mod matmul_tiled {
                 .all(|s| s.is_multiple_of(4))
     }
 
-    /// Contiguous row-major operands: `[batch.., M, K] x [batch.., K, N]`.
     pub fn params(
         m: usize,
         n: usize,
@@ -56,7 +52,7 @@ mod matmul_tiled {
 
 use gemm_gen::{CoopCfg, SimtCfg};
 
-/// (label, batch, M, K, N, rhs batched, occurrences per forward pass)
+// (label, batch, M, K, N, rhs batched, occurrences per forward pass)
 const SHAPES: &[(&str, usize, usize, usize, usize, bool, usize)] = &[
     ("fc1", 1, 1604, 384, 1536, false, 12),
     ("fc2", 1, 1604, 1536, 384, false, 12),
@@ -90,8 +86,6 @@ fn values(n: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
-/// Shader source and dispatch grid of `kernel` for a `[batch, m, k] x [k, n]`
-/// product.
 fn kernel_source(
     kernel: &Kernel,
     (batch, m, k, n): (usize, usize, usize, usize),
@@ -130,7 +124,6 @@ fn kernel_source(
     }
 }
 
-/// Marks a kernel that failed validation, reporting the error the first time.
 fn record_failure(label: &str, error: &wgpu::Error, failed: &mut bool, row: &mut Vec<String>) {
     if !*failed {
         eprintln!("{label}: {error}");
@@ -139,8 +132,6 @@ fn record_failure(label: &str, error: &wgpu::Error, failed: &mut bool, row: &mut
     row.push(format!("{:>9}", "ERR"));
 }
 
-/// Times `count` back-to-back dispatches of `pipeline` recorded in one compute
-/// pass, from submission until the device is idle, in seconds.
 fn time_dispatches(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -281,7 +272,6 @@ fn main() -> Result<()> {
             contents: bytemuck::cast_slice(&p),
             usage: wgpu::BufferUsages::STORAGE,
         });
-        // f64 reference for the first rows of batch 0.
         let check_rows = 8.min(m);
         let want: Vec<f64> = (0..check_rows * n)
             .map(|i| {

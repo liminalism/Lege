@@ -8,88 +8,64 @@ use crate::vision::onnx_pb::{ModelProto, type_proto::Value as TypeValue};
 
 use super::attrs::{DimReport, dim_report, format_shape, tensor_dtype_name};
 
-/// Tensor layout of a model's image input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layout {
     Nchw,
     Nhwc,
 }
 
-/// A supported model input contract. `dims` holds the expected shape in the
-/// declared `layout`; `None` entries accept any value (dynamic dims). The batch
-/// dim is `None` for models that declare it symbolically.
 pub(crate) struct ModelTarget {
     pub(crate) input_name: &'static str,
     pub(crate) dtype: &'static str,
-    // Consumed once NHWC kernels land (Phase 3 / sauvola).
     #[allow(dead_code)]
     pub(crate) layout: Layout,
     pub(crate) dims: [Option<i64>; 4],
 }
 
-/// Registry of model inputs the bridge accepts: the PP-DocLayout layout model
-/// plus the paddle/sauvola models.
 pub(crate) const TARGETS: &[ModelTarget] = &[
-    // PP-DocLayout-M (PicoDet/GFL), static 640×640; raw boxes+scores heads
-    // (NMS stripped, Conv+BN fused). See doclayout-m/onnx-work/provenance.json.
     ModelTarget {
         input_name: "pp_image",
         dtype: "FLOAT",
         layout: Layout::Nchw,
         dims: [Some(1), Some(3), Some(640), Some(640)],
     },
-    // paddle-rotate (MobileNetV3 classifier); batch fixed to 1 in prep.
     ModelTarget {
         input_name: "x",
         dtype: "FLOAT",
         layout: Layout::Nchw,
         dims: [None, Some(3), Some(224), Some(224)],
     },
-    // paddle-deskew (native-resolution warp); H/W dynamic.
     ModelTarget {
         input_name: "image",
         dtype: "FLOAT",
         layout: Layout::Nchw,
         dims: [None, Some(3), None, None],
     },
-    // sauvola binarization; NHWC grayscale, batch + H/W dynamic (stamped at prep).
     ModelTarget {
         input_name: "img01_inp",
         dtype: "FLOAT",
         layout: Layout::Nhwc,
         dims: [None, None, None, Some(1)],
     },
-    // PP-OCR text detection (DBNet). ConvTranspose is rewritten to
-    // Conv1x1+DepthToSpace and BN folded by
-    // `lege-process/scripts/prepare_ppocr_models.py`; stock Paddle exports call
-    // this input `x`, which would collide with the paddle-rotate target above.
-    // Batch + H/W stamped at prep time.
     ModelTarget {
+        // Stock PP-OCR det exports name this input `x`, which collides with the paddle-rotate target.
         input_name: "pp_det_image",
         dtype: "FLOAT",
         layout: Layout::Nchw,
         dims: [None, Some(3), None, None],
     },
-    // PP-OCR text recognition; fixed height 48, width stamped per bucket at
-    // prep time; batch stamped at prep time.
     ModelTarget {
         input_name: "pp_rec_image",
         dtype: "FLOAT",
         layout: Layout::Nchw,
         dims: [None, Some(3), Some(48), None],
     },
-    // raw-autotune scene pack: YuNet / MobileOne / LR-ASPP prepared graphs.
-    // H/W may be static in the artifact or stamped at prep time.
     ModelTarget {
         input_name: "scene_image",
         dtype: "FLOAT",
         layout: Layout::Nchw,
         dims: [Some(1), Some(3), None, None],
     },
-    // raw-autotune C5 illuminant estimator: a 4-plane log-chroma histogram
-    // stack (chroma histogram, edge histogram, u and v coordinate planes), not
-    // an image — the spatial axes are 64 histogram bins, so no resize or
-    // colour preprocessing applies to it.
     ModelTarget {
         input_name: "chroma_histograms",
         dtype: "FLOAT",
@@ -98,7 +74,6 @@ pub(crate) const TARGETS: &[ModelTarget] = &[
     },
 ];
 
-/// Finds the registered target matching a model input by name.
 pub(crate) fn match_target(input_name: &str) -> Option<&'static ModelTarget> {
     TARGETS.iter().find(|t| t.input_name == input_name)
 }
@@ -151,9 +126,6 @@ impl ModelReport {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        // Every graph output must be a tensor; nothing downstream else checks
-        // this, so the validation stays even though the per-output report
-        // (dtype/shape breakdown) is otherwise only needed for `inputs`.
         for value in graph.get_output() {
             match &value.get_field_type().value {
                 Some(TypeValue::TensorType(_)) => {}
@@ -173,7 +145,6 @@ fn validate_target_input(
     inputs: &[ValueReport],
     rejection_reasons: &mut Vec<String>,
 ) -> Option<&'static ModelTarget> {
-    // Find the model's primary input by matching any registered target name.
     let matched = inputs
         .iter()
         .find_map(|input| match_target(&input.name).map(|target| (input, target)));
@@ -206,7 +177,6 @@ fn validate_target_input(
         return Some(target);
     }
 
-    // Each fixed (Some) dim must match exactly; None accepts static or dynamic.
     for (axis, expected) in target.dims.iter().enumerate() {
         if let Some(want) = expected {
             if input.shape[axis] != DimReport::Static(*want) {
@@ -289,7 +259,6 @@ fn validate_op_set(
         let op = op.as_str();
         if !supported.contains(op)
             && ![
-                // Shape-plumbing ops the bridge folds to constants at prep time.
                 "Cast",
                 "ConstantOfShape",
                 "Equal",
@@ -299,8 +268,7 @@ fn validate_op_set(
                 "Shape",
                 "Squeeze",
                 "Unsqueeze",
-                // Hard-rejected above with a clearer message; listed so it
-                // doesn't also trip the generic "unsupported op" path.
+                // Rejected above with a clearer message; listed so it skips the generic unsupported-op path.
                 "Range",
             ]
             .contains(&op)

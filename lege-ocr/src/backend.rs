@@ -1,13 +1,9 @@
-//! Backend-neutral batch contracts. Serialization belongs to document exporters.
-
 use anyhow::Result;
 use image::GrayImage;
 
 use crate::engine::OcrEngine;
 use crate::types::OcrLineResult;
 
-/// Bounded recognition microbatch policy. The scheduler groups line crops from
-/// concurrent documents without allowing an unbounded image queue.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct OcrSchedulerConfig {
     pub max_batch_lines: usize,
@@ -116,9 +112,7 @@ pub trait LineRecognizerBackend: Send + Sync {
     fn recognize_batch(&self, batch: RecognitionBatch<'_>) -> Result<Vec<OcrLineResult>>;
 }
 
-/// Compatibility adapter while callers migrate from the serialization-oriented
-/// `OcrEngine` trait. It deliberately reports no batching even if a concrete
-/// engine happens to batch internally.
+// Deliberately reports no batching, even if the engine batches internally.
 pub struct LegacyPageAdapter {
     engine: Box<dyn OcrEngine>,
 }

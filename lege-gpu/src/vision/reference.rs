@@ -142,7 +142,7 @@ pub(crate) fn run_op(kind: &PlannedOpKind, inputs: &[&Tensor]) -> Result<Vec<Ten
     }
 }
 
-/// Epilogue activation; must match `ops::matmul_tiled`'s `act()` term for term.
+// Must match ops::matmul_tiled's act() term for term.
 pub(crate) fn activation(act: Activation, y: f32) -> f32 {
     match act {
         Activation::None => y,
@@ -211,7 +211,6 @@ fn fused_matmul(
     Tensor::new(out_shape.to_vec(), y.data)
 }
 
-/// LayerNorm over `axis`, two-pass mean/variance in f32 (matches `LAYERNORM_WGSL`).
 fn layer_norm(inputs: &[&Tensor], axis: usize, epsilon: f32) -> Result<Tensor> {
     let x = inputs[0];
     let (gamma, beta) = (inputs[1], inputs[2]);
@@ -245,8 +244,6 @@ fn layer_norm(inputs: &[&Tensor], axis: usize, epsilon: f32) -> Result<Tensor> {
     Tensor::new(x.shape.clone(), out)
 }
 
-/// Tile/Expand on the CPU: output coord c maps to input coord c % in_dim
-/// (input right-aligned to the output rank).
 fn run_index_map(input: &Tensor, out_shape: &[usize]) -> Result<Tensor> {
     let rank = out_shape.len();
     if input.shape.len() > rank {
@@ -332,8 +329,6 @@ fn gather(input: &Tensor, axis: usize, indices: &[usize]) -> Result<Tensor> {
             data.extend_from_slice(&input.data[base..base + inner]);
         }
     }
-    // The planned output shape (scalar index drops the axis) is applied by the
-    // caller's known shape; here the axis holds indices.len() entries.
     let mut shape = input.shape.clone();
     shape[axis] = indices.len();
     Tensor::new(shape, data)
@@ -374,7 +369,7 @@ fn top_k(input: &Tensor, axis: usize, k: usize, largest: bool) -> Result<Vec<Ten
         for n in 0..inner {
             let mut order: Vec<usize> = (0..dim).collect();
             let at = |j: usize| input.data[(o * dim + j) * inner + n];
-            // Stable sort keeps lower indices first among equal values (ONNX rule).
+            // Stable: lower indices first among equal values (ONNX rule).
             order.sort_by(|&a, &b| {
                 let (x, y) = (at(a), at(b));
                 if largest {
@@ -491,7 +486,6 @@ fn gemm(inputs: &[&Tensor], alpha: f32, beta: f32, trans_a: bool, trans_b: bool)
                 let bi = match bias.data.len() {
                     1 => 0,
                     len if len == n && bias.shape.last() == Some(&n) => col,
-                    // [M, 1]: one value per row (ONNX unidirectional broadcast).
                     len if len == m && bias.shape.last() == Some(&1) => row,
                     _ => row * n + col,
                 };
@@ -522,7 +516,6 @@ fn global_avg_pool(input: &Tensor) -> Result<Tensor> {
     Tensor::new(out_shape, data)
 }
 
-/// Splits a flat row-major tensor at `axis` into (outer, axis_dim, inner).
 fn axis_split(shape: &[usize], axis: usize) -> (usize, usize, usize) {
     let outer = shape[..axis].iter().product::<usize>();
     let axis_dim = shape[axis];
@@ -589,7 +582,6 @@ fn space_to_depth(input: &Tensor, b: usize) -> Result<Tensor> {
     let (n, c, h, w) = (s[0], s[1], s[2], s[3]);
     let (oc, oh, ow) = (c * b * b, h / b, w / b);
     let mut data = vec![0.0f32; n * oc * oh * ow];
-    // One output plane (nn, occ) per rayon task.
     data.par_chunks_mut(oh * ow)
         .enumerate()
         .for_each(|(p, dst)| {
@@ -619,7 +611,6 @@ fn depth_to_space(input: &Tensor, b: usize) -> Result<Tensor> {
     let (n, c, h, w) = (s[0], s[1], s[2], s[3]);
     let (oc, oh, ow) = (c / (b * b), h * b, w * b);
     let mut data = vec![0.0f32; n * oc * oh * ow];
-    // One output plane (nn, occ) per rayon task.
     data.par_chunks_mut(oh * ow)
         .enumerate()
         .for_each(|(p, dst)| {
@@ -780,11 +771,7 @@ fn winograd_output_transform(
     Tensor::new(vec![1, cout, h, w], out)
 }
 
-/// Gauss error function, Abramowitz & Stegun 7.1.26 (worst-case absolute error
-/// 1.5e-7). `f32::erf` is still unstable, and this has to match
-/// `ops::activations::ERF_WGSL` term for term anyway — the reference exists to
-/// be compared against the GPU, so an independently more accurate CPU erf would
-/// report parity failures rather than prevent them.
+// Deliberately A&S 7.1.26, not a more accurate erf: it must match ERF_WGSL term for term.
 fn erf(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
     let poly = t
@@ -840,7 +827,6 @@ fn elementwise(kind: &ElementwiseKind, inputs: &[&Tensor]) -> Result<Tensor> {
         ElementwiseKind::Max => lhs.max(rhs),
     };
 
-    // Fast path: both operands already match the output shape (no broadcast).
     if a.shape == shape && b.shape == shape {
         let mut data = vec![0.0f32; len];
         data.par_iter_mut()
@@ -849,7 +835,6 @@ fn elementwise(kind: &ElementwiseKind, inputs: &[&Tensor]) -> Result<Tensor> {
             .for_each(|((out, &lhs), &rhs)| *out = op(lhs, rhs));
         return Tensor::new(shape, data);
     }
-    // Fast path: one operand is a scalar broadcast over the whole output.
     if b.data.len() == 1 && a.shape == shape {
         let rhs = b.data[0];
         let mut data = vec![0.0f32; len];
@@ -867,13 +852,8 @@ fn elementwise(kind: &ElementwiseKind, inputs: &[&Tensor]) -> Result<Tensor> {
         return Tensor::new(shape, data);
     }
 
-    // General broadcast: process one output row (last axis) per rayon task. The
-    // row's base input offsets come from decomposing the row index over the
-    // leading dims with broadcast-aware strides; the inner loop walks the last
-    // axis. No per-element allocation, parallel across rows.
     let rank = shape.len();
     if rank == 0 {
-        // Scalar output (defensive: the equal-shape fast path covers scalars).
         return Tensor::new(shape, vec![op(a.data[0], b.data[0])]);
     }
     let sa = broadcast_strides(&shape, &a.shape);
@@ -899,9 +879,6 @@ fn elementwise(kind: &ElementwiseKind, inputs: &[&Tensor]) -> Result<Tensor> {
     Tensor::new(shape, data)
 }
 
-/// Per-output-axis stride into a contiguous `in_shape` tensor, 0 where the input
-/// broadcasts (size-1 or missing leading axes). Lets a broadcast op advance the
-/// input's flat index without recomputing coordinates per element.
 fn broadcast_strides(out_shape: &[usize], in_shape: &[usize]) -> Vec<usize> {
     let in_strides = strides(in_shape);
     let offset = out_shape.len() - in_shape.len();
@@ -941,8 +918,6 @@ fn concat(inputs: &[&Tensor], axis: usize) -> Result<Tensor> {
         }
     }
 
-    // Copy contiguous `axis_size * inner` blocks per outer index — no per-element
-    // indexing.
     let (outer, out_axis, inner) = axis_split(&shape, axis);
     let mut data = vec![0.0f32; outer * out_axis * inner];
     let mut axis_offset = 0usize;
@@ -1022,8 +997,6 @@ fn slice(
         .iter()
         .map(|(start, end, step)| end.saturating_sub(*start).div_ceil(*step))
         .collect::<Vec<_>>();
-    // Walk the output with a coordinate odometer; per output axis the input flat
-    // index advances by `step * in_stride`, with a base offset from the starts.
     let in_strides = strides(&input.shape);
     let rank = input.rank();
     let base = ranges
@@ -1098,9 +1071,6 @@ fn transpose(input: &Tensor, perm: &[usize]) -> Result<Tensor> {
         .iter()
         .map(|axis| input.shape[*axis])
         .collect::<Vec<_>>();
-    // Stride into the input for each *output* axis. Process one output row (last
-    // axis) per rayon task: compute the row's input base by decomposing the row
-    // index over the leading output dims, then walk the last axis.
     let in_strides = strides(&input.shape);
     let out_in_stride = perm
         .iter()
@@ -1184,11 +1154,6 @@ fn conv2d(plan: &Conv2dPlan, inputs: &[&Tensor]) -> Result<Tensor> {
     let plane = hout * wout;
     let x_batch = cin * hin * win;
 
-    // One output row (b, co, oh) per rayon task for good core utilization even
-    // when cout is small. Each (ci, ky, kx) tap contributes a scaled, shifted
-    // input row to the output row via a contiguous accumulate (`out[ow] += wv *
-    // x[ow*sw + off]`) over the precomputed in-bounds `ow` range — vectorizable,
-    // no per-element bounds checks or allocation.
     let mut out = vec![0.0f32; n * cout * plane];
     out.par_chunks_mut(wout).enumerate().for_each(|(row, dst)| {
         let oh = row % hout;
@@ -1211,7 +1176,6 @@ fn conv2d(plan: &Conv2dPlan, inputs: &[&Tensor]) -> Result<Tensor> {
                 let x_row = &x.data[x_c + ih as usize * win..x_c + (ih as usize + 1) * win];
                 for kx in 0..kw {
                     let wv = w.data[w_c + ky * kw + kx];
-                    // iw = ow*sw + off, valid when 0 <= iw < win.
                     let off = kx as isize * dw - pw;
                     let lo = if off >= 0 {
                         0
@@ -1225,7 +1189,7 @@ fn conv2d(plan: &Conv2dPlan, inputs: &[&Tensor]) -> Result<Tensor> {
                     }
                     .min(wout);
                     if sw == 1 {
-                        let base = off; // iw = ow + off
+                        let base = off;
                         for ow in lo..hi {
                             dst[ow] += wv * x_row[(ow as isize + base) as usize];
                         }
@@ -1340,7 +1304,6 @@ fn avgpool2d(plan: &Pool2dPlan, input: &Tensor) -> Result<Tensor> {
         for ch in 0..c {
             for oh in 0..hout {
                 for ow in 0..wout {
-                    // count_include_pad=0: average over valid (in-bounds) elements.
                     let mut sum = 0.0f32;
                     let mut count = 0u32;
                     for ky in 0..kh {
@@ -1461,9 +1424,6 @@ fn pad(input: &Tensor, pads: &[i64], mode: &PadMode, value: f32) -> Result<Tenso
         .map(|axis| usize::try_from(input.shape[axis] as i64 + pads[axis] + pads[axis + rank]))
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("Pad output dim must be non-negative")?;
-    // Constant mode: fill with `value`, then copy the input block in by walking
-    // the input with a coordinate odometer and advancing the output flat index by
-    // the output strides (contiguous along the last axis). No per-element alloc.
     if matches!(mode, PadMode::Constant) {
         let out_strides = strides(&out_shape);
         let len = out_shape.iter().product::<usize>();
@@ -1488,7 +1448,6 @@ fn pad(input: &Tensor, pads: &[i64], mode: &PadMode, value: f32) -> Result<Tenso
         return Tensor::new(out_shape, data);
     }
 
-    // Reflect mode (deskew; not on the sauvola CPU path): general per-element map.
     let mut output = Tensor::zeros(out_shape.clone());
     for out_index in 0..output.data.len() {
         let out_coords = unravel(out_index, &out_shape);
@@ -1595,9 +1554,6 @@ fn matmul(lhs: &Tensor, rhs: &Tensor) -> Result<Tensor> {
     if lhs.shape.is_empty() || rhs.shape.is_empty() {
         bail!("MatMul operands must be rank >= 1");
     }
-    // ONNX 1-D operand promotion: a 1-D lhs `[k]`->`[1,k]` (drop m afterwards),
-    // a 1-D rhs `[k]`->`[k,1]` (drop n afterwards). Reshape is free — the data
-    // is contiguous, so the added unit dim does not move any element.
     let drop_m = lhs.shape.len() == 1;
     let drop_n = rhs.shape.len() == 1;
     let lhs_shape: Vec<usize> = if drop_m {
@@ -1646,7 +1602,6 @@ fn matmul(lhs: &Tensor, rhs: &Tensor) -> Result<Tensor> {
         output.data[out_index] = sum;
     }
 
-    // Undo the promotion on the output shape (data layout is unchanged).
     if drop_n {
         output.shape.pop();
     }

@@ -1,18 +1,6 @@
-//! File tiles beside the process button: the inputs at the bottom-left, the
-//! finished outputs at the bottom-right, one tile per kind of file.
-//!
-//! Files are grouped by kind: PDFs, then ZIP archives, then image folders
-//! (then any other kind, such as a run's DjVu or EPUB outputs). A group's tile
-//! is the shell icon of its first file (the icon Explorer shows for a `.pdf`,
-//! a `.zip` or a folder), rendered at the tile's physical pixel size, with a
-//! count badge on the icon once the group holds more than one file. Under the
-//! icon is the file's name in at most two lines, or the group's size ("12
-//! PDFs"). Press a tile and move the pointer to drag its files out of the
-//! window, all together — to Explorer, the desktop or any application that
-//! takes files; double-click to open a single file, or the folder holding a
-//! group's first file. The tiles have the status card's bottom row to
-//! themselves (`layout::Actions::inputs` and `outputs`), so a tile never covers
-//! text.
+//! File tiles beside the process button: inputs bottom-left, outputs bottom-right,
+//! one tile per kind of file. The tiles own the status card's bottom row
+//! (`layout::Actions`), so they never cover text.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,30 +13,19 @@ use liminalkit_ui::Ui;
 
 use crate::gui_text::tr;
 
-/// Logical size of a tile's icon, when the tile is wide enough for it.
 pub const ICON: i32 = 56;
-/// Logical width of a tile.
 pub const TILE_W: i32 = 132;
-/// Logical height of a tile: icon, then two lines of name.
 pub const TILE_H: i32 = 104;
-/// Narrowest logical tile width: below it, the last tile becomes a "+N".
-/// Narrow enough that PDFs, ZIPs and folders all fit beside the process
-/// button at the window's minimum width, with a smaller icon.
 const MIN_TILE_W: i32 = 48;
-/// Logical gap between tiles.
 const TILE_GAP: i32 = 6;
-/// Pointer travel, in logical pixels, that turns a press on a tile into a drag.
 const DRAG_THRESHOLD: i32 = 4;
-/// Two presses on one tile within this make a double-click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
-/// What files are grouped by, in the order their tiles appear.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Pdf,
     Zip,
     Folder,
-    /// Any other file, by lower-case extension: a run's `.djvu` or `.epub`.
     Other(String),
 }
 
@@ -58,8 +35,7 @@ impl Kind {
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        // The extension first: it settles every queued file without asking
-        // the file system, which this does for each file every frame.
+        // Extension first: settles every queued file without a filesystem call; this runs per file every frame.
         match extension.as_str() {
             "pdf" => Self::Pdf,
             "zip" => Self::Zip,
@@ -69,14 +45,12 @@ impl Kind {
     }
 }
 
-/// The files of one kind, in the order they were added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub kind: Kind,
     pub paths: Vec<PathBuf>,
 }
 
-/// `paths` grouped by kind, groups in [`Kind`] order.
 pub fn group(paths: &[PathBuf]) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     for path in paths {
@@ -93,7 +67,6 @@ pub fn group(paths: &[PathBuf]) -> Vec<Group> {
     groups
 }
 
-/// The caption of a tile holding more than one file: "12 PDFs".
 pub fn group_label(kind: &Kind, count: usize) -> String {
     let (template, extension) = match kind {
         Kind::Pdf => (tr("tile_pdfs"), String::new()),
@@ -106,25 +79,16 @@ pub fn group_label(kind: &Kind, count: usize) -> String {
         .replace("{ext}", &extension)
 }
 
-/// Where the tiles of one frame go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfLayout {
-    /// The input area (left of the process button) and the output area (right).
     pub left: Rect,
     pub right: Rect,
-    /// One rectangle per shown input tile, from the left edge rightwards.
     pub inputs: Vec<Rect>,
-    /// The "+N" tile when the input tiles do not all fit, and how many tiles
-    /// it stands for (the last ones).
     pub inputs_more: Option<(Rect, usize)>,
-    /// One rectangle per shown output tile, from the right edge leftwards.
     pub outputs: Vec<Rect>,
     pub outputs_more: Option<(Rect, usize)>,
 }
 
-/// Lay out `inputs` tiles in `left`, from its left edge, and `outputs` in
-/// `right`, from its right edge. Tiles narrow, down to [`MIN_TILE_W`], before
-/// any is folded into a "+N" tile.
 pub fn layout(left: Rect, right: Rect, s: Scale, inputs: usize, outputs: usize) -> ShelfLayout {
     let gap = s.px(TILE_GAP);
     let place = |area: Rect, count: usize, from_left: bool| {
@@ -170,15 +134,11 @@ pub fn layout(left: Rect, right: Rect, s: Scale, inputs: usize, outputs: usize) 
     }
 }
 
-/// The icon's square in a tile: [`ICON`], or less in a narrow tile.
 fn icon_rect(ui: &Ui<'_>, tile: Rect) -> Rect {
     let side = ui.px(ICON).min(tile.w - ui.px(4)).max(1);
     Rect::new(tile.x + (tile.w - side) / 2, tile.y + ui.px(6), side, side)
 }
 
-/// A file's name in at most two lines of `width` pixels: the first as wrapped
-/// (at a space when there is one), the second shortened with an ellipsis but
-/// keeping the extension, which is the part that says what the file is.
 pub fn name_lines(
     text: &mut liminalkit_text::TextCache,
     style: TextStyle,
@@ -203,7 +163,6 @@ pub fn name_lines(
     if text.measure(rest, style) <= width {
         return vec![head, rest.to_owned()];
     }
-    // Keep ".pdf" whole; shorten what comes before it.
     let extension = Path::new(rest)
         .extension()
         .and_then(|e| e.to_str())
@@ -220,16 +179,11 @@ pub fn name_lines(
     vec![head, tail]
 }
 
-/// What a click on the shelf asks of the dashboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShelfAction {
-    /// Open the file (or folder) with its default application.
     Open(PathBuf),
 }
 
-/// What the pointer is doing over the shelf after a frame, for the window's
-/// cursor: an open hand over a tile says it can be picked up and dragged out,
-/// a closed hand while a press on one has not yet become the shell's drag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShelfPointer {
     #[default]
@@ -244,39 +198,25 @@ struct Press {
     y: i32,
 }
 
-/// The shelf's state between frames.
 #[derive(Default)]
 pub struct Shelf {
-    /// Shell icons by path and physical size. `None` when the shell has none,
-    /// so it is not asked again every frame.
     icons: HashMap<(PathBuf, u32), Option<PreparedImage>>,
-    /// The icons drawn this frame; the rest leave the cache after it.
     drawn: HashSet<(PathBuf, u32)>,
     press: Option<Press>,
     last_click: Option<(Vec<PathBuf>, Instant)>,
-    /// A drag the window should start once this frame is done: the shell's
-    /// drag loop is modal, and it must not run inside a paint.
     pub pending_drag: Option<Vec<PathBuf>>,
-    /// The last files dragged out, and when: a drop of one of them back onto
-    /// this window is the drag ending where it began, not a new input.
     pub recent_drag: Option<(Vec<PathBuf>, Instant)>,
-    /// The pointer over the shelf as of the last frame drawn.
     pub pointer: ShelfPointer,
-    /// The files of the tile under the pointer in the frame just drawn, for
-    /// the path popup; none while a tile is held.
     pub hovered: Option<Vec<PathBuf>>,
 }
 
 impl Shelf {
-    /// Whether a dropped `path` is one this window just dragged out.
     pub fn is_own_drop(&self, path: &Path) -> bool {
         self.recent_drag.as_ref().is_some_and(|(dragged, at)| {
             dragged.iter().any(|p| p == path) && at.elapsed() < Duration::from_secs(3)
         })
     }
 
-    /// Draw the input tiles in `left` and the output tiles in `right`. An
-    /// empty side draws nothing at all.
     pub fn draw(
         &mut self,
         ui: &mut Ui<'_>,
@@ -339,8 +279,6 @@ impl Shelf {
             let fill = ui.theme.hover;
             ui.fill_rounded(rect, radius, fill);
         }
-        // Recorded whatever the press state: on the frame a press ends, the
-        // tile still draws as pressed, and the hand must not drop to an arrow.
         if ui.input.hovering(rect) {
             self.pointer = ShelfPointer::OverTile;
             self.hovered = Some(group.paths.clone());
@@ -381,7 +319,6 @@ impl Shelf {
             if double {
                 self.last_click = None;
                 self.press = None;
-                // One file opens; a group opens the folder its first file is in.
                 let target = if count == 1 {
                     first.clone()
                 } else {
@@ -399,8 +336,6 @@ impl Shelf {
         None
     }
 
-    /// A press on a tile becomes a drag once the pointer has moved, and is
-    /// forgotten when the button comes up first.
     fn follow_press(&mut self, ui: &mut Ui<'_>) {
         let Some(press) = &self.press else {
             return;
@@ -433,9 +368,6 @@ impl Shelf {
     }
 }
 
-/// How many files a tile holds, as a pill on its icon's top-right corner:
-/// text-coloured with the card's colour for the digits, so it reads on any
-/// icon in either theme, and ringed in the card's colour to stand off it.
 fn count_badge(ui: &mut Ui<'_>, tile: Rect, icon: Rect, count: usize) {
     let mut style = ui.theme.body;
     style.size = crate::theme::crisp_down(style.size * 0.85);
@@ -476,8 +408,6 @@ fn more_tile(ui: &mut Ui<'_>, rect: Rect, count: usize) {
     ui.label_styled(badge, &format!("+{count}"), style, colour, Align::Centre);
 }
 
-/// A page with a folded corner, or a folder, for a file the shell has no icon
-/// for (and on platforms without shell icons).
 fn generic_icon(ui: &mut Ui<'_>, area: Rect, folder: bool) {
     let (x, y, s) = (area.x as f32, area.y as f32, area.w as f32);
     let line = ui.scale.f(1.5);
@@ -513,7 +443,6 @@ fn generic_icon(ui: &mut Ui<'_>, area: Rect, folder: bool) {
     }
     ui.painter
         .fill_path(ui.kernel, &mut shape.clone(), edge, 255);
-    // The same outline, shrunk by the line width, in the fill colour.
     let (cx, cy) = (x + s / 2.0, y + s / 2.0);
     let k = (s / 2.0 - line) / (s / 2.0);
     let mut inner = Outline::new();
@@ -561,9 +490,6 @@ mod tests {
         }
     }
 
-    /// Inputs fill the left side from its left edge and outputs the right
-    /// side from its right edge, without overlap; every file is shown or
-    /// counted.
     fn assert_plan_fills_its_sides(plan: &ShelfLayout, inputs: usize, outputs: usize) {
         assert!(plan.left.right() < plan.right.x, "the sides are apart");
         let shown_in: Vec<Rect> = plan
@@ -631,7 +557,6 @@ mod tests {
                 Kind::Other("djvu".into())
             ]
         );
-        // Within a group, the order the files were added in.
         assert_eq!(groups[0].paths, [p("one.pdf"), p("two.PDF")]);
         assert_eq!(groups[1].paths, [p("b.zip"), p("C.ZIP")]);
         assert_eq!(groups[2].paths, [folder]);
@@ -660,7 +585,6 @@ mod tests {
                     assert!(r.w >= s.px(MIN_TILE_W) && r.w <= s.px(TILE_W));
                 }
                 if w >= 1040 {
-                    // At the default size and up, three full-size icons.
                     assert!(plan.inputs[0].w >= s.px(ICON) + s.px(4), "{w}@{factor}");
                 }
             }
@@ -691,15 +615,12 @@ mod tests {
         };
         let tile = layout(left, right, Scale(1.0), 0, 1).outputs[0];
         let (cx, cy) = (tile.x + tile.w / 2, tile.y + tile.h / 2);
-        // Away from the tiles: no hand.
         input.cursor_moved(10.0, 10.0);
         frame(&mut shelf, &mut input);
         assert_eq!(shelf.pointer, ShelfPointer::Elsewhere);
-        // Over the finished output: an open hand.
         input.cursor_moved(cx as f32, cy as f32);
         frame(&mut shelf, &mut input);
         assert_eq!(shelf.pointer, ShelfPointer::OverTile);
-        // Pressed on it: a closed hand until the drag begins or the button lifts.
         input.mouse(liminalkit_shell::MouseButton::Left, true);
         frame(&mut shelf, &mut input);
         frame(&mut shelf, &mut input);
@@ -743,7 +664,6 @@ mod tests {
         input.cursor_moved(400.0, 10.0);
         frame(&mut shelf, &mut input);
         assert_eq!(shelf.hovered, None);
-        // The two PDFs share one tile: both paths, in the order added.
         let (x, y) = centre(plan.inputs[0]);
         input.cursor_moved(x, y);
         frame(&mut shelf, &mut input);
@@ -752,7 +672,6 @@ mod tests {
         input.cursor_moved(x, y);
         frame(&mut shelf, &mut input);
         assert_eq!(shelf.hovered.as_deref(), Some(&outputs[..]));
-        // Held for a drag: no label in the way.
         input.mouse(liminalkit_shell::MouseButton::Left, true);
         frame(&mut shelf, &mut input);
         frame(&mut shelf, &mut input);

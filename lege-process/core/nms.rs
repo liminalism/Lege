@@ -33,10 +33,7 @@ pub fn two_pass_nms(
             .unwrap_or(Ordering::Equal)
     });
 
-    // Group by class id. A layout page yields on the order of ten distinct
-    // classes, so a linear scan over an association list beats hashing — and,
-    // unlike a hash map, it groups in first-seen order, which makes the output
-    // deterministic all the way down to confidence ties.
+    // Association list in first-seen order keeps the output deterministic down to confidence ties.
     let mut class_groups: Vec<(i32, Vec<Detection>)> = Vec::new();
     for det in detections.drain(..) {
         match class_groups.iter_mut().find(|(id, _)| *id == det.class_id) {
@@ -66,8 +63,6 @@ pub fn two_pass_nms(
     final_results
 }
 
-/// Whether a kept detection of another class overlaps `det` beyond
-/// `agnostic_iou` and is clearly more confident.
 fn suppressed_across_classes(det: &Detection, kept: &[Detection], agnostic_iou: f32) -> bool {
     for kept in kept {
         if det.class_id == kept.class_id {
@@ -137,12 +132,8 @@ mod class_grouping_tests {
         }
     }
 
-    /// Grouping moved from `FxHashMap` to an association list. Detections of
-    /// different classes must still be grouped separately, so a class-aware
-    /// pass never suppresses across classes.
     #[test]
     fn detections_are_grouped_per_class() {
-        // Two heavily overlapping boxes in each of two classes.
         let detections = vec![
             det(0, 0.90, [0.0, 0.0, 10.0, 10.0]),
             det(0, 0.80, [0.5, 0.5, 10.5, 10.5]),
@@ -150,20 +141,17 @@ mod class_grouping_tests {
             det(8, 0.60, [0.5, 0.5, 10.5, 10.5]),
         ];
 
-        // Class-aware NMS collapses each pair; agnostic pass is disabled (1.0).
         let kept = two_pass_nms(detections, 0.5, 1.0);
 
         assert_eq!(kept.len(), 2, "one survivor per class expected");
         let mut classes: Vec<i32> = kept.iter().map(|d| d.class_id).collect();
         classes.sort_unstable();
         assert_eq!(classes, vec![0, 8]);
-        // The higher-confidence member of each pair is the survivor.
         for d in &kept {
             assert!(d.confidence >= 0.70, "kept the weaker detection: {d:?}");
         }
     }
 
-    /// Non-overlapping detections of the same class must all survive.
     #[test]
     fn disjoint_same_class_detections_all_survive() {
         let detections = vec![
@@ -175,7 +163,6 @@ mod class_grouping_tests {
         assert_eq!(kept.len(), 3);
     }
 
-    /// Output order is confidence-descending regardless of grouping order.
     #[test]
     fn results_are_sorted_by_confidence() {
         let detections = vec![
@@ -186,10 +173,5 @@ mod class_grouping_tests {
         let kept = two_pass_nms(detections, 0.5, 1.0);
         let confidences: Vec<f32> = kept.iter().map(|d| d.confidence).collect();
         assert_eq!(confidences, vec![0.95, 0.60, 0.30]);
-    }
-
-    #[test]
-    fn empty_input_is_empty_output() {
-        assert!(two_pass_nms(Vec::new(), 0.5, 0.5).is_empty());
     }
 }

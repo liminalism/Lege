@@ -43,7 +43,6 @@ fn compile_windows_resource(external_version: &str) {
     let version_tuple = version_tuple(external_version);
     let escaped_version = external_version.replace('"', "");
 
-    // Resolve the shared ecosystem icon from lege-misc/assets.
     let icon_line = {
         let current_dir = env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
         let icon = PathBuf::from(&current_dir)
@@ -54,7 +53,6 @@ fn compile_windows_resource(external_version: &str) {
             .join("assets")
             .join("icon.ico");
         if icon.exists() {
-            // Use a forward-slash path inside the .rc (rc.exe accepts both separators).
             let icon_str = icon
                 .canonicalize()
                 .unwrap_or(icon)

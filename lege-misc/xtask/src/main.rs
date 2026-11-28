@@ -65,16 +65,7 @@ fn build_appimage(extra_args: Vec<String>) -> Result<(), String> {
     }
 }
 
-/// Build Lege against the newest code of its git dependencies.
-///
-/// A git dependency names a branch, not a commit, but `Cargo.lock` records the
-/// commit it was last resolved to and a plain `cargo build` keeps using it.
-/// This moves every git dependency in the lockfile (exprim and its codecs,
-/// liminalkit) to the head of its branch and then builds. The sibling
-/// Liminaldoc workspace keeps its own lockfile with the same exprim source; when
-/// `../liminaldoc` is checked out its git dependencies are moved too, so the
-/// reader and Lege link the same exprim commit. Registry (crates.io) versions
-/// are left where the lockfiles have them.
+// The lock pins git commits, so plain builds miss branch updates: cargo update every git dependency here and in ../liminaldoc, then build.
 fn build_latest(build_args: Vec<String>) -> Result<(), String> {
     let root = workspace_root()?;
     refresh_git_dependencies(&root, "Lege-ecosystem")?;
@@ -91,7 +82,6 @@ fn build_latest(build_args: Vec<String>) -> Result<(), String> {
     run_cargo(build, "cargo build")
 }
 
-/// `cargo update` the packages the workspace at `root` resolves from git.
 fn refresh_git_dependencies(root: &Path, label: &str) -> Result<(), String> {
     let lock = std::fs::read_to_string(root.join("Cargo.lock"))
         .map_err(|err| format!("could not read {label}'s Cargo.lock: {err}"))?;
@@ -123,7 +113,6 @@ fn run_cargo(mut command: Command, what: &str) -> Result<(), String> {
     }
 }
 
-/// Names of the packages `Cargo.lock` resolves from a git repository.
 fn git_packages(lock: &str) -> Vec<String> {
     let mut names = Vec::new();
     let mut current: Option<&str> = None;

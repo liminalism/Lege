@@ -18,9 +18,7 @@ pub(crate) fn values(n: usize, seed: u32) -> Vec<f32> {
         .collect()
 }
 
-/// `values` rounded to multiples of 2^-10: exact in f16, so a GEMM on the
-/// tensor-core path (f16 operands, f32 accumulation) matches the f32 reference
-/// up to summation order.
+// Multiples of 2^-10, exact in f16, so the tensor-core GEMM matches the f32 reference.
 pub(crate) fn values_f16(n: usize, seed: u32) -> Vec<f32> {
     values(n, seed)
         .into_iter()
@@ -28,16 +26,12 @@ pub(crate) fn values_f16(n: usize, seed: u32) -> Vec<f32> {
         .collect()
 }
 
-/// Whether the shared test device dispatches the tensor-core GEMM
-/// (Vulkan with cooperative matrices, e.g. `WGPU_BACKEND=vulkan` on NVIDIA).
 pub(crate) fn coop_gemm_active() -> bool {
     pollster::block_on(crate::vision::runtime::device::GpuContext::shared())
         .map(|ctx| ctx.supports_coop_gemm)
         .unwrap_or(false)
 }
 
-/// One-op graph: `input` is the runtime tensor; `consts` are extra constant
-/// inputs (name, shape, data) appended in order.
 pub(crate) fn one_op_graph(
     kind: PlannedOpKind,
     in_shape: &[usize],
@@ -74,7 +68,6 @@ pub(crate) fn one_op_graph(
     }
 }
 
-/// Runs `graph` on the CPU reference and the GPU and asserts they agree.
 pub(crate) fn assert_gpu_matches_cpu_with(graph: &PreparedGraph, input: Tensor, tol: f32) {
     let cpu = graph.run_cpu(&input).expect("cpu reference");
     let compiled = pollster::block_on(CompiledGraph::build(graph)).expect("compile");
@@ -102,7 +95,6 @@ pub(crate) fn assert_gpu_matches_cpu(graph: &PreparedGraph, in_shape: &[usize]) 
     assert_gpu_matches_cpu_with(graph, input, 1e-4);
 }
 
-/// As [`assert_gpu_matches_cpu`] with an f16-exact input (see [`values_f16`]).
 pub(crate) fn assert_gpu_matches_cpu_f16(graph: &PreparedGraph, in_shape: &[usize]) {
     let input = Tensor::new(in_shape.to_vec(), values_f16(in_shape.iter().product(), 3)).unwrap();
     assert_gpu_matches_cpu_with(graph, input, 1e-4);

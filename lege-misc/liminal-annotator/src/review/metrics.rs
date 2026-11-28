@@ -25,18 +25,13 @@ pub struct ClassStats {
 pub struct Report {
     pub model: String,
     pub pages: usize,
-    /// Which pages served as ground truth (the queue description).
     pub truth: String,
     pub score_threshold: f64,
     pub classes: Vec<ClassStats>,
-    /// [truth group][pred group] counts of group-level matches (IoU >= 0.5, class ignored).
     pub group_confusion: Vec<(String, String, usize)>,
     pub figure_recall: f64,
-    /// Matched figures whose prediction covers < 95% of the true figure.
     pub figure_clipped_rate: f64,
-    /// Matched text-like boxes whose prediction covers < 95% of the truth height or width.
     pub text_clipped_rate: f64,
-    /// Truth text regions matched (any class) by a figure prediction, and vice versa.
     pub text_as_figure: usize,
     pub figure_as_text: usize,
 }
@@ -77,8 +72,7 @@ impl Accumulator {
             .filter(|a| a.is_ignore)
             .map(|a| a.bbox)
             .collect();
-        // The `abandon` holding class is not a taxonomy class: it is neither
-        // ground truth nor a prediction to score.
+        // abandon (the holding class) is neither truth nor prediction.
         let t: Vec<Det> = truth
             .iter()
             .filter(|a| !a.is_ignore && is_taxonomy(a.class_id))
@@ -132,7 +126,6 @@ impl Accumulator {
             self.fn_[t[ti].class_id as usize] += 1;
         }
 
-        // Group-level, class-agnostic matching for confusion.
         let g = match_boxes(&p, &t, 0.5, |_, _| true);
         for &(pi, ti, _) in &g.matched {
             let tg = class(t[ti].class_id).group;

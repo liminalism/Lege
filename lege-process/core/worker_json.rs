@@ -1,8 +1,4 @@
-/// JSON-newline event renderer for --gui-worker mode.
-///
-/// Reads ProgressUpdate events from the receiver and writes one JSON object
-/// per line to stdout. All human-readable output must go to stderr before
-/// calling this function. stdout is owned exclusively by the protocol.
+// stdout belongs to the NDJSON protocol: all human-readable output goes to stderr.
 use std::io::Write;
 
 use crate::progress::ProgressUpdate;

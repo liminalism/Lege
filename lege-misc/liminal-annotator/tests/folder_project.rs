@@ -24,15 +24,12 @@ use rusqlite::{Connection, params};
 const W: u32 = 200;
 const H: u32 = 300;
 
-/// One page's teacher row: text, three YOLO `abandon` boxes (top band,
-/// bottom band, large) and PP-DocLayout-L's view of the text.
 fn row(id: &str) -> String {
     format!(
         r#"{{"image_id": "{id}", "width": {W}, "height": {H}, "paddle": [["text", 0.85, 10, 50, 190, 120], ["header", 0.2, 20, 128, 180, 140]], "yolo": [["plain text", 0.9, 10, 50, 190, 120], ["abandon", 0.8, 20, 5, 170, 20], ["abandon", 0.7, 90, 285, 110, 298], ["abandon", 0.5, 40, 150, 160, 250], ["figure", 0.1, 0, 0, 10, 10]], "ms": [1, 1]}}"#
     )
 }
 
-/// `book-a` (3 pages, train) and `book-b` (2 pages), teacher-pool layout.
 fn pool(dir: &Path) {
     for (book, n) in [("book-a", 3), ("book-b", 2)] {
         let d = dir.join("images").join(book);
@@ -65,7 +62,6 @@ fn create(dir: &Path) -> (std::path::PathBuf, Connection) {
     let report = sync_folder(&mut conn, dir, &FolderOptions::default(), &mut |_, _, _| {}).unwrap();
     assert_eq!(report.pages_added, 5, "{report}");
     assert_eq!(report.books_added, 2);
-    // Three abandon boxes a page are pre-filled; the 0.1 figure is not.
     assert_eq!(report.boxes, 5 * 4);
     assert_eq!(report.abandon_boxes, 5 * 3);
     (project, conn)
@@ -90,7 +86,6 @@ fn a_folder_becomes_a_project_inside_it() {
     assert_eq!(project, dir.path().join("annotator.db"));
     assert!(project.is_file());
 
-    // Pages of a book are in page order whatever the file order.
     let keys = database::page_keys(&conn, &book_a()).unwrap();
     assert_eq!(keys, ["book-a_p0000", "book-a_p0001", "book-a_p0002"]);
     let meta = database::page_meta(&conn, "book-a_p0002").unwrap().unwrap();
@@ -103,8 +98,6 @@ fn a_folder_becomes_a_project_inside_it() {
     let b = database::page_meta(&conn, "book-b_p0000").unwrap().unwrap();
     assert_eq!(b.split, "new");
 
-    // The other teacher is a prediction layer (its 0.2 header is below
-    // 0.3); it covers none of the abandon boxes, so they stay abandon.
     assert_eq!(database::models(&conn).unwrap(), [PADDLE_MODEL]);
     assert_eq!(
         database::predictions(&conn, "book-a_p0000", PADDLE_MODEL)
@@ -122,7 +115,6 @@ fn a_folder_becomes_a_project_inside_it() {
             .contains("doclayout-yolo")
     );
 
-    // Book manager counts.
     let stats = book_stats(&conn).unwrap();
     assert_eq!(stats.len(), 2);
     let a = &stats[0];
@@ -137,7 +129,6 @@ fn a_folder_becomes_a_project_inside_it() {
         (9, 3, 3, 9)
     );
     assert!((a.abandon_per_page() - 3.0).abs() < 1e-9);
-    // Every label is counted: one text box a page.
     assert_eq!((a.class_boxes[0], a.class_pages[0]), (3, 3));
     assert_eq!(a.class_boxes[6], 0);
     assert_eq!(a.class_boxes[ABANDON as usize], 9);
@@ -149,7 +140,6 @@ fn a_rescan_imports_only_what_is_new() {
     pool(dir.path());
     let (_, mut conn) = create(dir.path());
     assert!(!needs_sync(&conn));
-    // The teacher pass carries on: one more page, and a half-written line.
     let d = dir.path().join("images").join("book-c");
     std::fs::create_dir_all(&d).unwrap();
     let mut f = std::fs::OpenOptions::new()
@@ -174,7 +164,6 @@ fn a_rescan_imports_only_what_is_new() {
         "the partial line is reported, not imported"
     );
     assert!(!needs_sync(&conn));
-    // Book c sorts after the books imported before it.
     let stats = book_stats(&conn).unwrap();
     assert_eq!(stats.last().unwrap().book_id, "book-c");
 }
@@ -198,7 +187,6 @@ fn bulk_conversion_by_region_and_its_undo() {
     assert_eq!(get(Region::Large), (3, 3));
     assert_eq!(get(Region::Margins), (0, 0));
     assert_eq!(get(Region::Other), (0, 0));
-    // The SQL rule and the in-memory rule agree on every box.
     for r in Region::ALL {
         let mut n = 0;
         for k in database::page_keys(&conn, &book_a()).unwrap() {
@@ -239,7 +227,6 @@ fn bulk_conversion_by_region_and_its_undo() {
     let footer = class_by_name("page_number").unwrap();
     convert_class(&mut conn, &book_a(), Region::Bottom, ABANDON, footer).unwrap();
 
-    // Undo the most recent one; a box edited after it keeps the edit.
     let (op, desc, boxes) = database::last_bulk_op(&conn).unwrap().unwrap();
     assert!(desc.contains("page_number") && boxes == 3, "{desc}");
     let mut anns = database::annotations(&conn, "book-a_p0002").unwrap();
@@ -258,7 +245,6 @@ fn bulk_conversion_by_region_and_its_undo() {
     .unwrap();
     assert_eq!(undo_bulk(&mut conn, op).unwrap(), 2);
     assert_eq!(book_stats(&conn).unwrap()[0].abandon_boxes, 5);
-    // The earlier conversion is now the last one.
     let (_, desc, _) = database::last_bulk_op(&conn).unwrap().unwrap();
     assert!(desc.contains("running_header"), "{desc}");
 }
@@ -268,7 +254,6 @@ fn export_leaves_out_pages_with_unconverted_abandon() {
     let dir = tempfile::tempdir().unwrap();
     pool(dir.path());
     let (_, mut conn) = create(dir.path());
-    // Resolve every abandon box of one page by hand.
     let mut anns = database::annotations(&conn, "book-b_p0001").unwrap();
     anns.retain(|a| a.class_id != ABANDON);
     database::save_page(
@@ -342,7 +327,6 @@ fn a_schema_1_project_is_upgraded_in_place() {
         stats[0].class_boxes[6], 1,
         "class counts filled in on upgrade"
     );
-    // Opening again is a no-op.
     drop(conn);
     database::open(&path).unwrap();
 }
@@ -394,7 +378,6 @@ fn the_editor_converts_abandon_boxes_one_page_and_one_book_at_a_time() {
     .unwrap();
     let mut screen = common::Screen::new(1200, 800, 1.0);
 
-    // The book manager lists both books; choosing one makes it the queue.
     app.show_books();
     assert!(app.books_showing());
     screen.frame(&mut app);
@@ -411,7 +394,6 @@ fn the_editor_converts_abandon_boxes_one_page_and_one_book_at_a_time() {
     assert!(app.wait_for_image(Duration::from_secs(10)));
     screen.frame(&mut app);
 
-    // A selects an abandon box; a class key converts that one box.
     key(
         &mut app,
         KeyInput::Character('a'),
@@ -423,7 +405,6 @@ fn the_editor_converts_abandon_boxes_one_page_and_one_book_at_a_time() {
         .selected
         .clone()
         .expect("an abandon box is selected");
-    // The first abandon box in score order: the top band's.
     let b = app.doc.as_ref().unwrap().get(&sel).unwrap().bbox;
     assert!(Region::Top.contains(&b, W as f64, H as f64));
     let text_key = (KeyInput::Character('1'), "Digit1");
@@ -432,8 +413,6 @@ fn the_editor_converts_abandon_boxes_one_page_and_one_book_at_a_time() {
     assert_eq!(doc.get(&sel).unwrap().class_id, 0);
     assert_eq!(abandon_on_page(&app), 2);
 
-    // Shift+A on a page with abandon boxes starts on this page; digit 7 is
-    // running_header in the default hotkeys. One undo step.
     key(&mut app, KeyInput::Character('A'), "KeyA", shift());
     screen.frame(&mut app);
     key(
@@ -454,7 +433,6 @@ fn the_editor_converts_abandon_boxes_one_page_and_one_book_at_a_time() {
     );
     assert_eq!(abandon_on_page(&app), 2);
 
-    // Book-wide, top band only: Tab to the book, Down to "top band".
     key(&mut app, KeyInput::Character('A'), "KeyA", shift());
     key(&mut app, KeyInput::Tab, "Tab", Modifiers::default());
     key(&mut app, KeyInput::Down, "ArrowDown", Modifiers::default());
@@ -469,8 +447,6 @@ fn the_editor_converts_abandon_boxes_one_page_and_one_book_at_a_time() {
     let header = class_by_name("running_header").unwrap();
     {
         let c = database::open(&project).unwrap();
-        // Page 0's top-band box was converted to text by hand, so the
-        // top band held two abandon boxes: pages 1 and 2.
         let s = book_stats(&c).unwrap();
         assert_eq!(s[0].abandon_boxes, 6, "{s:?}");
         for (k, n) in [
@@ -487,12 +463,10 @@ fn the_editor_converts_abandon_boxes_one_page_and_one_book_at_a_time() {
         }
         assert_eq!(s[1].abandon_boxes, 6, "book-b untouched");
     }
-    // The open page was reloaded from the database, hand edit included.
     let doc = app.doc.as_ref().unwrap();
     assert_eq!(doc.get(&sel).unwrap().class_id, 0);
     assert_eq!(abandon_on_page(&app), 2);
 
-    // Shift+A, U undoes the book-wide conversion.
     key(&mut app, KeyInput::Character('A'), "KeyA", shift());
     key(
         &mut app,
@@ -506,9 +480,6 @@ fn the_editor_converts_abandon_boxes_one_page_and_one_book_at_a_time() {
     app.shutdown();
 }
 
-/// A pool where PP-DocLayout-L boxes two of YOLO's three abandon regions:
-/// a running head (score 0.2, above the 0.15 used for resolving) and a page
-/// number. The large one has no PP box.
 fn pool_with_pp(dir: &Path) {
     let d = dir.join("images").join("book-p");
     std::fs::create_dir_all(&d).unwrap();
@@ -550,11 +521,9 @@ fn abandon_boxes_take_the_other_teachers_label_at_import() {
     assert_eq!(r.abandon_resolved, 4, "{r}");
     let header = class_by_name("running_header").unwrap();
     let number = class_by_name("page_number").unwrap();
-    // text, page number, running head, and the large box left as abandon.
     let mut want = vec![0, header, number, ABANDON];
     want.sort();
     assert_eq!(classes(&conn, "book-p_p0000"), want);
-    // The imported layer is the resolved one, so nothing reads as an edit.
     let imp: Vec<u8> = database::imported_annotations(&conn, "book-p_p0000")
         .unwrap()
         .iter()
@@ -579,7 +548,6 @@ fn an_older_project_gets_the_labels_once_and_can_undo_them() {
     pool_with_pp(dir.path());
     let project = project_for(dir.path());
     let mut conn = database::open(&project).unwrap();
-    // An import as the previous version made it: nothing resolved.
     let old = FolderOptions {
         resolve_min_score: 2.0,
         ..FolderOptions::default()
@@ -587,7 +555,6 @@ fn an_older_project_gets_the_labels_once_and_can_undo_them() {
     sync_folder(&mut conn, dir.path(), &old, &mut |_, _, _| {}).unwrap();
     conn.execute("DELETE FROM meta WHERE key = 'abandon_resolved'", [])
         .unwrap();
-    // A reviewer already converted one abandon box by hand; it stays as it is.
     let mut anns = database::annotations(&conn, "book-p_p0001").unwrap();
     let i = anns
         .iter()
@@ -636,7 +603,6 @@ fn an_older_project_gets_the_labels_once_and_can_undo_them() {
     assert_eq!(stats[0].abandon_boxes, 2);
     assert_eq!(stats[0].class_boxes[number as usize], 2);
 
-    // It is one logged change, and undo restores every box it labelled.
     let (op, desc, boxes) = database::last_bulk_op(&conn).unwrap().unwrap();
     assert!(desc.contains("PP-DocLayout-L") && boxes == 3, "{desc}");
     assert_eq!(undo_bulk(&mut conn, op).unwrap(), 3);
@@ -667,7 +633,6 @@ use liminal_annotator::dataset::database::{Tolerance, is_similar, similar_boxes}
 #[test]
 fn same_place_matching_ignores_side_and_title_length_but_not_shape() {
     let head = Box2::new(20.0, 5.0, 170.0, 20.0);
-    // The facing page's running head: other side, longer title.
     assert!(is_similar(
         &head,
         200.0,
@@ -677,7 +642,6 @@ fn same_place_matching_ignores_side_and_title_length_but_not_shape() {
         300.0,
         Tolerance::Normal
     ));
-    // The same place on a page rendered at another size.
     assert!(is_similar(
         &head,
         200.0,
@@ -687,7 +651,6 @@ fn same_place_matching_ignores_side_and_title_length_but_not_shape() {
         600.0,
         Tolerance::Tight
     ));
-    // A page number beside it: same line, a tenth of the width.
     assert!(!is_similar(
         &head,
         200.0,
@@ -697,7 +660,6 @@ fn same_place_matching_ignores_side_and_title_length_but_not_shape() {
         300.0,
         Tolerance::Normal
     ));
-    // The first line of text further down.
     assert!(!is_similar(
         &head,
         200.0,
@@ -715,9 +677,8 @@ fn a_running_head_labelled_three_ways_becomes_one_class() {
     pool(dir.path());
     let (_, mut conn) = create(dir.path());
     let top = |b: &Box2| b.y0 < 10.0;
-    set_class(&mut conn, "book-a_p0000", top, 1); // heading
-    set_class(&mut conn, "book-a_p0001", top, 2); // running head
-    // page 2 keeps abandon
+    set_class(&mut conn, "book-a_p0000", top, 1);
+    set_class(&mut conn, "book-a_p0001", top, 2);
     let t = Box2::new(20.0, 5.0, 170.0, 20.0);
     let m = similar_boxes(
         &conn,
@@ -789,13 +750,11 @@ fn m_in_the_editor_relabels_the_book_and_u_undoes_it() {
                 "{k}"
             );
         }
-        // Book b is another book: untouched.
         let b = database::annotations(&c, "book-b_p0000").unwrap();
         assert_eq!(b.iter().find(|a| top(&a.bbox)).unwrap().class_id, ABANDON);
         let (_, desc, boxes) = database::last_bulk_op(&c).unwrap().unwrap();
         assert_eq!(boxes, 2, "{desc}");
     }
-    // M, then U: undone.
     let id = app
         .doc
         .as_ref()
@@ -832,12 +791,10 @@ fn excluded_books_stay_out_of_the_export_and_flags_show_in_the_table() {
     let dir = tempfile::tempdir().unwrap();
     pool(dir.path());
     let (_, mut conn) = create(dir.path());
-    // Resolve every abandon box so only the flag decides.
     for k in database::page_keys(&conn, &PageFilter::default()).unwrap() {
         set_class(&mut conn, &k, |_| true, 0);
     }
     let mut v = BooksView::new(book_stats(&conn).unwrap(), 3.0, 20, None, String::new());
-    // F6 on book-a (first row): unticks "train".
     let f6 = KeyEvent {
         key: KeyInput::Function(6),
         text: String::new(),

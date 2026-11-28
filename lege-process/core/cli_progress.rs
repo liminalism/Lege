@@ -28,37 +28,26 @@ fn format_duration(duration: Duration) -> String {
     }
 }
 
-/// Says whether a stage's page count moved enough to be worth a redraw:
-/// a multiple of 10 pages, or any advance.
 fn stage_advanced(count: usize, last: usize) -> bool {
     count != last && (count.is_multiple_of(10) || count > last)
 }
 
-/// Colours of the status and detail labels for `status`.
 fn status_colors(status: &ProcessingStatus) -> (&'static str, &'static str) {
     match status {
-        ProcessingStatus::LayoutProgress { .. } => {
-            ("\x1b[2;34m", "\x1b[96m") // Dim blue status, bright cyan detail
-        }
+        ProcessingStatus::LayoutProgress { .. } => ("\x1b[2;34m", "\x1b[96m"),
         ProcessingStatus::NoLayoutProgress { .. } => ("\x1b[2;34m", "\x1b[96m"),
         ProcessingStatus::MarginProgress { .. } => ("\x1b[2;34m", "\x1b[96m"),
         ProcessingStatus::ReflowProgress { .. } => ("\x1b[2;34m", "\x1b[96m"),
         ProcessingStatus::EpubProgress { .. } => ("\x1b[2;34m", "\x1b[96m"),
         ProcessingStatus::PdfAppend { .. } | ProcessingStatus::PdfAppendMargin { .. } => {
-            ("\x1b[2;34m", "\x1b[92m") // Page complete gets bright green
+            ("\x1b[2;34m", "\x1b[92m")
         }
-        ProcessingStatus::Initializing => {
-            ("\x1b[2;34m", "\x1b[94m") // Soft blue for starting
-        }
-        ProcessingStatus::AssemblingOutput => {
-            ("\x1b[2;34m", "\x1b[95m") // Soft magenta for assembling
-        }
-        _ => ("\x1b[2;34m", "\x1b[2;36m"), // Default dim colors
+        ProcessingStatus::Initializing => ("\x1b[2;34m", "\x1b[94m"),
+        ProcessingStatus::AssemblingOutput => ("\x1b[2;34m", "\x1b[95m"),
+        _ => ("\x1b[2;34m", "\x1b[2;36m"),
     }
 }
 
-/// The 3-line status block: the lines it shows, and the progress counts it
-/// last saw, so that only significant changes are printed.
 #[derive(Default)]
 struct StatusBlock {
     last_lines: (String, String, String),
@@ -69,13 +58,11 @@ struct StatusBlock {
 }
 
 impl StatusBlock {
-    /// Redraws the block in place for `status` when it changed significantly.
     fn show(&mut self, status: &ProcessingStatus) -> io::Result<()> {
         let (l0, l1, l2) = status.to_display_lines();
 
         let is_significant = self.record(status);
 
-        // Only redraw if something significant changed
         let unchanged = (l0.as_str(), l1.as_str(), l2.as_str())
             == (
                 self.last_lines.0.as_str(),
@@ -86,10 +73,8 @@ impl StatusBlock {
             return Ok(());
         }
 
-        // Move cursor up 3 lines, clear the block, rewrite
         print!("\x1b[3F\x1b[0J");
 
-        // Colorize based on status type
         let (status_color, detail_color) = status_colors(status);
 
         println!("{} {}Status\x1b[0m {}", timestamp(), status_color, l0);
@@ -115,8 +100,6 @@ impl StatusBlock {
         Ok(())
     }
 
-    /// Records the progress counts of `status` and says whether it is a
-    /// significant change.
     fn record(&mut self, status: &ProcessingStatus) -> bool {
         let mut is_significant = match status {
             ProcessingStatus::LayoutProgress {
@@ -125,7 +108,6 @@ impl StatusBlock {
                 encoded,
                 ..
             } => {
-                // Only update every 10 pages or when a stage meaningfully advances
                 let significant = stage_advanced(*rendered, self.last_rendered)
                     || stage_advanced(*detected, self.last_detected)
                     || stage_advanced(*encoded, self.last_encoded);
@@ -135,7 +117,6 @@ impl StatusBlock {
                 significant
             }
             ProcessingStatus::NoLayoutProgress { encoded, .. } => {
-                // Update every 10 pages
                 let significant = *encoded % 10 == 0 || *encoded > self.last_encoded;
                 self.last_encoded = *encoded;
                 significant
@@ -145,7 +126,6 @@ impl StatusBlock {
                 pass2_processed,
                 ..
             } => {
-                // Update every 10 pages
                 let significant = *pass1_rendered % 10 == 0
                     || *pass2_processed % 10 == 0
                     || *pass2_processed > self.last_encoded;
@@ -172,7 +152,6 @@ impl StatusBlock {
                 self.last_encoded = *ocr;
                 significant
             }
-            // Always show these status types
             ProcessingStatus::Initializing
             | ProcessingStatus::AssemblingOutput
             | ProcessingStatus::Complete { .. }
@@ -186,7 +165,6 @@ impl StatusBlock {
             | ProcessingStatus::PdfAppendMargin { .. } => true,
         };
 
-        // Force update every 50 status messages to ensure we're not completely stuck
         self.update_counter += 1;
         if self.update_counter >= 50 {
             is_significant = true;
@@ -196,23 +174,19 @@ impl StatusBlock {
     }
 }
 
-/// CLI 3-line renderer that redraws in place without scrolling.
-/// Listens to ProgressUpdate and displays a smooth, compact 3-line status block.
-/// Only prints significant changes to avoid spamming the console.
 pub async fn run_cli_three_line(rx: flume::Receiver<ProgressUpdate>) -> anyhow::Result<()> {
-    // Hide cursor; ensure we unhide on drop
     struct CursorGuard;
     impl Drop for CursorGuard {
         fn drop(&mut self) {
-            print!("\x1b[?25h"); // show cursor
+            print!("\x1b[?25h");
             let _ = io::stdout().flush();
         }
     }
     let _cg = CursorGuard {};
-    print!("\x1b[?25l"); // hide cursor
+    print!("\x1b[?25l");
     println!();
     println!();
-    println!(); // reserve 3 lines
+    println!();
     let mut block = StatusBlock::default();
     let start_time = Instant::now();
     let mut completed_duration: Option<Duration> = None;

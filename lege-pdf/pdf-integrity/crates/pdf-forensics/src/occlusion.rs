@@ -1,39 +1,7 @@
-//! Flattened occlusion candidates: page-content paint covering earlier text.
-//!
-//! Where [`detect_annotation_overlays`](crate::detect_annotation_overlays)
-//! compares annotation-off and annotation-on renders, this module reads a
-//! single flattened page: an opaque rectangle, form, or image painted over
-//! earlier text inside the page content stream itself, optionally with
-//! replacement text on top. For every page this module:
-//!
-//! 1. compiles the page with the audit sidecar
-//!    ([`PageCompiler::compile_semantic_traced`](exprim::content::PageCompiler::compile_semantic_traced))
-//!    and walks the semantic ops in painter order, tracking the graphics
-//!    state (fill/stroke paint and alpha, blend mode, line width, soft
-//!    masks, transparency groups) to find opaque path and image paints;
-//! 2. renders the page's diagnostic attribution map
-//!    (`exprim::render_cpu::attribution`) plus the glyph-stamp mask, and
-//!    intersects both with the extracted glyph boxes to find which earlier
-//!    text each opaque paint covers and how much of its glyph area later
-//!    paint won;
-//! 3. splits the text inside each cover by painter order — runs shown
-//!    before the cover are the covered text, runs shown after it the
-//!    replacement text.
-//!
-//! Each covering paint yields one [`PageOcclusion`]: a
-//! [`PAGE_CONTENT_COVERS_TEXT`] (path or form paint) or
-//! [`RASTER_PATCH_ON_VECTOR_PAGE`] (image patch) finding at
-//! [`EvidenceStrength::ContextualIndicator`] with the page-trace
-//! provenance (operator, source stream object, byte span, paint origin,
-//! nested-object stack), the covered and replacement texts, and the
-//! glyph-area coverage, plus the page render as evidence.
-//!
-//! What is deliberately out of scope: translucent paint, non-normal blend
-//! modes, soft masks, shadings, and pattern fills never yield a finding —
-//! only solid paint at full alpha and normal blend is provably opaque —
-//! and text lowered as outlines or placement boxes (non-fill render modes,
-//! rotated or oversized runs) is invisible to the glyph-pixel
-//! intersection, which bounds recall, never precision.
+//! Flattened occlusion: opaque page-content paint (path, form, image) covering earlier text.
+//! Covered text is what was shown before the cover in painter order; replacement text what came after.
+//! Only solid paint at full alpha and normal blend is provably opaque: translucency, blend modes, soft
+//! masks, shadings and patterns never yield a finding; outline/placement text bounds recall, not precision.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,14 +32,9 @@ pub const PAGE_CONTENT_COVERS_TEXT: FindingCode = FindingCode::new("PAGE_CONTENT
 pub const RASTER_PATCH_ON_VECTOR_PAGE: FindingCode =
     FindingCode::new("RASTER_PATCH_ON_VECTOR_PAGE");
 
-/// Minimum glyph-area coverage for a candidate to report: one glyph pixel in
-/// ten won by later paint. A rule or underline kissing descenders stays
-/// below it; a whiteout box or image patch lands near 1.0.
+// One glyph pixel in ten won by later paint: a rule kissing descenders stays below, a whiteout box or image patch lands near 1.0.
 const MIN_COVERAGE: f64 = 0.1;
 
-/// The shared limitation every occlusion finding carries: geometry and
-/// painter order report no intent, the opacity model is stated, and shared
-/// pixels between overlapping covers are disclosed.
 const LIMITATION: &str = "A covering paint reports geometry and painter order, not intent: \
     flattened form fields and stamps, applied redactions, and design elements cover text \
     legitimately. Only solid paint at full alpha and normal blend without a soft mask is \
@@ -83,9 +46,7 @@ const LIMITATION: &str = "A covering paint reports geometry and painter order, n
 /// Options for [`detect_flattened_occlusion`].
 #[derive(Debug, Clone, Default)]
 pub struct OcclusionOptions {
-    /// Evidence-render options for the per-page image. The scale shapes the
-    /// PNG evidence and the attribution sampling; the `annotations` field is
-    /// ignored — the analysis always compiles page content only.
+    /// Evidence-render options for the per-page image.
     pub evidence: EvidenceOptions,
 }
 
@@ -101,12 +62,7 @@ pub enum OcclusionKind {
 /// One page-content paint covering earlier text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageOcclusion {
-    /// The finding: [`PAGE_CONTENT_COVERS_TEXT`] for path paint or
-    /// [`RASTER_PATCH_ON_VECTOR_PAGE`] for image paint, at
-    /// [`EvidenceStrength::ContextualIndicator`] with a stated limitation,
-    /// needing [`AnalysisMode::Full`]. Its explanation names the page, the
-    /// covering operator and its provenance, the covered text ops, both
-    /// texts, and the coverage, so the finding reads standalone in JSON.
+    /// The finding: [`PAGE_CONTENT_COVERS_TEXT`] for path paint or [`RASTER_PATCH_ON_VECTOR_PAGE`] for image paint, at [`EvidenceStrength::ContextualIndicator`] with a stated limitation, needing [`AnalysisMode::Full`].
     pub finding: Finding,
     /// Zero-based page index carrying the cover.
     pub page: u32,
@@ -114,55 +70,40 @@ pub struct PageOcclusion {
     pub kind: OcclusionKind,
     /// Semantic op index of the covering paint, in painter order.
     pub covering_op: usize,
-    /// The covering operator keyword as written (`f`, `Do`), or
-    /// `(synthesized)` when the paint op carries no source operator.
+    /// The covering operator keyword as written (`f`, `Do`), or `(synthesized)` when the paint op carries no source operator.
     pub operator: String,
-    /// Execution sequence number of the covering content operator:
-    /// 1-based, in execution order across the page and its nested streams.
+    /// Execution sequence number of the covering content operator: 1-based, in execution order across the page and its nested streams.
     pub content_op_index: u64,
-    /// The source stream object as `N G R`, or `None` for a direct stream
-    /// or a synthesized op.
+    /// The source stream object as `N G R`, or `None` for a direct stream or a synthesized op.
     pub stream: Option<String>,
-    /// Byte span of the covering operator within its decoded source
-    /// stream, or `(0, 0)` for a synthesized op.
+    /// Byte span of the covering operator within its decoded source stream, or `(0, 0)` for a synthesized op.
     pub span: (usize, usize),
     /// The paint origin of the cover: `page-content` or `form-xobject`.
     pub origin: String,
-    /// The nested-object stack that produced the cover, outermost first,
-    /// as `form-xobject 61 0 R` entries; empty for page-level paint.
+    /// The nested-object stack that produced the cover, outermost first, as `form-xobject 61 0 R` entries; empty for page-level paint.
     pub stack: Vec<String>,
-    /// The covering paint's user-space bounds in thousandths of a point
-    /// (`[x0, y0, x1, y1]`, normalized).
+    /// The covering paint's user-space bounds in thousandths of a point (`[x0, y0, x1, y1]`, normalized).
     pub rect: [i64; 4],
     /// The earlier text the cover hides, in extraction order.
     pub covered_text: String,
-    /// Text shown after the cover inside its rectangle, in extraction
-    /// order; empty when the cover carries no replacement text.
+    /// Text shown after the cover inside its rectangle, in extraction order; empty when the cover carries no replacement text.
     pub replacement_text: String,
-    /// Glyph-area coverage: the fraction (0.0–1.0) of the covered
-    /// characters' glyph-stamped device pixels whose attribution winner is
-    /// later path or image paint. Always at least one glyph pixel in ten —
-    /// a cover that wins no glyph pixel reports no finding.
+    /// Glyph-area coverage: the fraction (0.0–1.0) of the covered characters' glyph-stamped device pixels whose attribution winner is later path or image paint.
     pub coverage: f64,
     /// The page rendered without annotation appearances.
     pub render: EvidenceRender,
 }
 
-/// A page — or the document itself — the occlusion analysis could not
-/// compare, with why. Skips are reported, never silent: an encrypted
-/// document opened without a password, or a page that does not compile or
-/// render, must read as uncompared rather than uncovered.
+/// A page — or the document itself — the occlusion analysis could not compare, with why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedOcclusionPage {
-    /// The page that could not be compared, or `None` when the document
-    /// itself could not be opened.
+    /// The page that could not be compared, or `None` when the document itself could not be opened.
     pub page: Option<u32>,
     /// Why the comparison did not run.
     pub reason: String,
 }
 
-/// The outcome of [`detect_flattened_occlusion`]: every covering paint, in
-/// page then painter order, plus every comparison that could not run.
+/// The outcome of [`detect_flattened_occlusion`]: every covering paint, in page then painter order, plus every comparison that could not run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcclusionOutcome {
     /// One entry per page-content paint covering earlier text.
@@ -172,16 +113,6 @@ pub struct OcclusionOutcome {
 }
 
 /// Find the page-content paints that cover earlier text.
-///
-/// `parse` is the parse assessment from the same
-/// [`audit_bytes`](crate::intake::audit_bytes) run over `bytes`; `password`
-/// is tried against encrypted documents exactly as the audit tries it.
-/// Every page whose content holds an opaque paint over earlier text is
-/// rendered and attributed; pages without a geometric candidate cost no
-/// rasterization, and every failure becomes a [`SkippedOcclusionPage`]
-/// entry rather than an error.
-///
-/// Never fails and never panics.
 pub fn detect_flattened_occlusion(
     bytes: &[u8],
     parse: &ParseAssessment,
@@ -222,26 +153,18 @@ pub fn detect_flattened_occlusion(
     }
 }
 
-/// The occlusion result for one page.
 enum PageOcclusions {
-    /// No opaque paint covers earlier text on this page.
     None,
-    /// The page's covering paints, in painter order.
     Found(Vec<PageOcclusion>),
-    /// The page could not be compared, with why.
     Skipped(String),
 }
 
-/// Compare one page's painter-ordered content against its attribution map.
 fn detect_page(
     snapshot: &DocumentSnapshot,
     page: u32,
     recovered: bool,
     evidence: &EvidenceOptions,
 ) -> PageOcclusions {
-    // Cheap geometry first: the traced semantic compile plus the opacity
-    // walk gate every page, and only a page with an opaque paint over
-    // earlier text pays for lowering, attribution, and the evidence render.
     let mut traced_ctx = ParseContext::new();
     let (semantic, trace) = match PageCompiler::new().compile_semantic_traced(
         snapshot,
@@ -285,8 +208,6 @@ fn detect_page(
                 ));
             }
         };
-    // The attribution request mirrors the evidence render exactly — same
-    // page, matrix, and dimensions — so every sampled pixel lines up.
     let request = RenderRequest {
         page: Arc::clone(&compiled),
         transform: PageTransform { matrix },
@@ -335,9 +256,6 @@ fn detect_page(
     for (candidate, earlier) in gated {
         let coverage = cover_coverage(&text, &earlier, &matrix, &map, &glyphs, width, height);
         if coverage < MIN_COVERAGE {
-            // The paint meets the text's boxes but wins too few glyph
-            // pixels: a rule kissing descenders, a clipped edge, or a
-            // cover whose winners are text or pattern paint.
             continue;
         }
         let covered_text = chars_text(&text, &earlier);
@@ -395,36 +313,18 @@ fn detect_page(
     }
 }
 
-/// One opaque paint op that could cover text, with its trace provenance.
 struct CoverCandidate {
-    /// Semantic op index of the covering paint, in painter order.
     op_index: usize,
-    /// Whether a path or an image covers the text.
     kind: OcclusionKind,
-    /// User-space bounds of the covering paint.
     bbox: Rect,
-    /// The covering operator keyword as written, or `(synthesized)` when
-    /// the paint op carries no source operator.
     operator: String,
-    /// Execution sequence number of the covering content operator.
     content_op_index: u64,
-    /// The source stream object as `N G R`, or `None` for a direct stream
-    /// or a synthesized op.
     stream: Option<String>,
-    /// Byte span of the covering operator within its decoded source
-    /// stream, or `(0, 0)` for a synthesized op.
     span: (usize, usize),
-    /// The paint origin of the cover: page content or form XObject.
     origin: PaintOrigin,
-    /// The nested-object stack that produced the cover, outermost first.
     stack: Vec<String>,
 }
 
-/// The replayed subset of the graphics state the opacity walk needs: the
-/// CTM for paint bounds, the current paints and alphas, the blend mode,
-/// the line width for stroke bounds, and whether a derived soft mask
-/// modulates paint. Everything here is save/restore-scoped, exactly as the
-/// interpreter scopes it.
 #[derive(Debug, Clone)]
 struct CoverState {
     ctm: Matrix,
@@ -438,8 +338,6 @@ struct CoverState {
 }
 
 impl Default for CoverState {
-    /// The PDF default graphics state: black fills and strokes at full
-    /// alpha and normal blend.
     fn default() -> Self {
         Self {
             ctm: Matrix::IDENTITY,
@@ -454,8 +352,6 @@ impl Default for CoverState {
     }
 }
 
-/// Walk the semantic ops in painter order, collecting the opaque path and
-/// image paints plus the op index behind every shown text run.
 fn collect_candidates(
     page: &SemanticPage,
     trace: &PageTrace,
@@ -504,12 +400,9 @@ fn collect_candidates(
                     push_image_candidate(trace, &mut candidates, index, &state);
                 }
             }
+            // Inside a transparency group alpha and blend reset; the outer values become the group's composite parameters (mirrors the lowering replay).
             SemanticOp::BeginGroup { opacity, blend, .. } => {
                 groups.push((*opacity, *blend));
-                // Inside a transparency group the constant alpha and blend
-                // reset to their defaults; the outer values become the
-                // group's composite parameters, carried on the group stack
-                // above. Mirrors the lowering replay.
                 state.fill_alpha = 1.0;
                 state.stroke_alpha = 1.0;
                 state.blend = BlendMode::Normal;
@@ -522,8 +415,6 @@ fn collect_candidates(
             }
             SemanticOp::EndSoftMask => {
                 soft_content = soft_content.saturating_sub(1);
-                // Past the mask content the derived mask modulates
-                // subsequent paint until the scope ends or clears it.
                 state.soft_mask = true;
             }
             SemanticOp::ClearSoftMask => {
@@ -543,11 +434,6 @@ fn collect_candidates(
     (candidates, run_op)
 }
 
-/// Whether the fill and/or stroke half of a path paint is provably opaque:
-/// normal blend, no soft mask in scope, every enclosing group opaque at
-/// normal blend, and at least one considered half solid at full alpha.
-/// Pattern and shading paints are never solid — a patterned fill may paint
-/// sparsely, so it cannot cover by construction.
 fn paint_is_opaque(
     state: &CoverState,
     groups: &[(f32, BlendMode)],
@@ -563,11 +449,6 @@ fn paint_is_opaque(
     fill || stroke
 }
 
-/// Whether an image draw is provably opaque: the shared conditions, full
-/// fill alpha (lowering paints images at the fill alpha), and no mask of
-/// any kind — soft mask, explicit hard mask, in-codestream alpha, or a
-/// degraded tint pipeline. A stencil mask additionally needs a solid fill,
-/// which is what colors its painted samples.
 fn image_is_opaque(
     page: &SemanticPage,
     state: &CoverState,
@@ -591,9 +472,6 @@ fn image_is_opaque(
     !image.is_mask || is_solid(&state.fill)
 }
 
-/// The opacity conditions every covering paint shares: normal blend, no
-/// derived soft mask in scope, outside any soft-mask content, and every
-/// enclosing transparency group opaque at normal blend.
 fn shared_is_opaque(state: &CoverState, groups: &[(f32, BlendMode)], soft_content: u32) -> bool {
     state.blend == BlendMode::Normal
         && !state.soft_mask
@@ -603,8 +481,7 @@ fn shared_is_opaque(state: &CoverState, groups: &[(f32, BlendMode)], soft_conten
             .all(|(opacity, blend)| *opacity == 1.0 && *blend == BlendMode::Normal)
 }
 
-/// Whether a color paints solidly. Device colors and parameterized spaces
-/// do; pattern and shading paints may paint sparsely and never qualify.
+// Pattern and shading paints are never solid: a patterned fill may paint sparsely.
 fn is_solid(color: &SemColor) -> bool {
     matches!(
         color,
@@ -615,10 +492,6 @@ fn is_solid(color: &SemColor) -> bool {
     )
 }
 
-/// Record a path paint as a candidate when it has finite nonzero bounds
-/// and page-content or form provenance. Strokes expand the path bounds by
-/// half the line width; the attribution intersection below is the exact
-/// test either way.
 fn push_path_candidate(
     page: &SemanticPage,
     trace: &PageTrace,
@@ -655,9 +528,6 @@ fn push_path_candidate(
         return;
     };
     if is_stroke {
-        // `max` drops NaN to zero and negatives to zero; a non-finite
-        // width below still widens generously, which only widens the
-        // gating the attribution intersection then checks exactly.
         let by = state.line_width.max(0.0) / 2.0;
         if by.is_finite() && by > 0.0 {
             bbox = Rect {
@@ -671,8 +541,6 @@ fn push_path_candidate(
     push_candidate(trace, candidates, index, OcclusionKind::Path, bbox);
 }
 
-/// Record an image draw as a candidate when its unit square maps to finite
-/// nonzero bounds with page-content or form provenance.
 fn push_image_candidate(
     trace: &PageTrace,
     candidates: &mut Vec<CoverCandidate>,
@@ -708,11 +576,6 @@ fn push_image_candidate(
     push_candidate(trace, candidates, index, OcclusionKind::Image, bbox);
 }
 
-/// Record a paint op as a candidate: nonzero finite bounds plus a trace
-/// entry under page content or a form XObject. Soft-mask content,
-/// annotation appearances, and glyph procedures never qualify — the first
-/// paints offscreen, the second is compiled off, and the third is glyph
-/// rendering rather than page paint.
 fn push_candidate(
     trace: &PageTrace,
     candidates: &mut Vec<CoverCandidate>,
@@ -765,11 +628,6 @@ fn push_candidate(
     });
 }
 
-/// The characters meeting a cover's rectangle on one painter-order side:
-/// shown before the cover (`later == false`, the covered text) or after it
-/// (`later == true`, the replacement text). Only painted, extractable text
-/// joins either side; generated layout characters carry borrowed run
-/// identity and no paint, so they never join.
 fn chars_on_side(
     text: &TextPage,
     semantic: &SemanticPage,
@@ -795,11 +653,6 @@ fn chars_on_side(
         .collect()
 }
 
-/// Whether a character is painted, extractable text: not a layout
-/// generation, mapped to Unicode, boxed finitely, and shown in a render
-/// mode that paints (fill and/or stroke — modes 0, 1, 2, 4, 5, 6).
-/// Invisible (3) and clip-only (7) runs were never visible, so no paint
-/// can cover them.
 fn is_cover_text(info: &CharInfo, semantic: &SemanticPage) -> bool {
     info.char_type != CharType::NotUnicode
         && info.char_type != CharType::Generated
@@ -808,14 +661,10 @@ fn is_cover_text(info: &CharInfo, semantic: &SemanticPage) -> bool {
         && semantic
             .text_runs
             .get(info.text_object.index())
+            // Painting modes only: invisible (3) and clip-only (7) text was never visible.
             .is_some_and(|run| matches!(run.render_mode, 0 | 1 | 2 | 4 | 5 | 6))
 }
 
-/// The op-index span of the runs behind the covered characters: the
-/// painter-order leg of the finding's justification. Falls back to the
-/// covering op itself when no covered character maps to a run, which the
-/// caller only reaches defensively — every covered character mapped to an
-/// earlier op to be covered at all.
 fn op_range(
     text: &TextPage,
     covered: &[usize],
@@ -837,12 +686,6 @@ fn op_range(
     range.unwrap_or((cover_op, cover_op))
 }
 
-/// The fraction of the covered characters' glyph-stamped device pixels
-/// whose attribution winner is later page-content path or image paint,
-/// measured over the union of the characters' device boxes. The glyph mask
-/// proves the order: the text stamped first, so a path or image winner
-/// painted later. Zero when no covered character maps to a stamped glyph
-/// pixel.
 fn cover_coverage(
     text: &TextPage,
     covered: &[usize],
@@ -883,8 +726,6 @@ fn cover_coverage(
     }
 }
 
-/// Mark the pixels of the device box `(x0, y0, x1, y1)` that are not yet
-/// `visited`, passing each one's index to `visit`, row by row.
 fn visit_new_pixels(
     visited: &mut [bool],
     width: u32,
@@ -907,9 +748,6 @@ fn visit_new_pixels(
     }
 }
 
-/// Whether a pixel's attribution winner is page-content path or image
-/// paint: solid covering paint, as opposed to text, shading or pattern
-/// winners, annotation paint, or nothing.
 fn is_cover_winner(map: &AttributionMap, at: usize) -> bool {
     let leaf = map.leaf.get(at).copied().unwrap_or(0);
     let origin = map.origin.get(at).copied().unwrap_or(0);
@@ -919,9 +757,6 @@ fn is_cover_winner(map: &AttributionMap, at: usize) -> bool {
     solid && content
 }
 
-/// A user-space box mapped into device pixels: the axis-aligned bound of
-/// the mapped corners, clamped to the image. `None` for a non-finite box
-/// or one covering no pixel.
 fn device_bbox(
     matrix: &Matrix,
     rect: Rect,
@@ -977,8 +812,6 @@ fn device_bbox(
     Some((x0, y0, x1, y1))
 }
 
-/// The text of `chars` in ascending (extraction) order, mirroring how
-/// [`TextPage`] joins character unicodes.
 fn chars_text(text: &TextPage, chars: &[usize]) -> String {
     let mut units = Vec::with_capacity(chars.len());
     for char_index in chars {
@@ -989,23 +822,18 @@ fn chars_text(text: &TextPage, chars: &[usize]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// Whether two normalized boxes meet, edges included — the same rule text
-/// extraction uses to gather the characters inside a rectangle.
 fn intersects(a: Rect, b: Rect) -> bool {
     let a = a.normalized();
     let b = b.normalized();
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
-/// Whether a box is finite on every corner.
 fn is_finite_rect(rect: Rect) -> bool {
     [rect.x0, rect.y0, rect.x1, rect.y1]
         .iter()
         .all(|v| v.is_finite())
 }
 
-/// User-space points to thousandths of a point, normalized. `None` for a
-/// non-finite box, which this crate will not bless into a finding.
 fn millipoints(bbox: Rect) -> Option<[i64; 4]> {
     if !is_finite_rect(bbox) {
         return None;
@@ -1019,8 +847,6 @@ fn millipoints(bbox: Rect) -> Option<[i64; 4]> {
     ])
 }
 
-/// The finding's self-contained explanation: page, covering paint and its
-/// provenance, the covered text ops, both texts, and coverage.
 #[allow(clippy::too_many_arguments)]
 fn explain(
     page: u32,

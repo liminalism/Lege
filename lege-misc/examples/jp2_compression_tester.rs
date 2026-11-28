@@ -21,7 +21,6 @@ fn solve_rate_for_target_size(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Parse command line arguments
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 2 {
         eprintln!("Usage: {} <input_image>", args[0]);
@@ -34,15 +33,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    // Create output directory
     let output_dir = Path::new("compression_test_results");
     std::fs::create_dir_all(output_dir)?;
 
-    // Load the input image
     println!("Loading image: {}", input_path.display());
     let img = image::open(input_path)?;
 
-    // Convert to RGB8
     let (width, height) = img.dimensions();
     let img_rgb8 = match img {
         DynamicImage::ImageRgba8(img) => {
@@ -103,20 +99,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    // Get raw pixel data from the converted RGB8 image
     let image_data = img_rgb8.into_raw();
     let (width, height, channels) = (width, height, 3u8);
 
     let mut results = Vec::new();
 
-    // Test JPEG compression
     println!("\nTesting JPEG compression...");
     for quality in (10..=90).step_by(10) {
         let settings = JpegSettings {
             quality,
             baseline: true,
             optimized: true,
-            downsample: true, // Enable 4:2:0 chroma subsampling
+            downsample: true,
         };
 
         let output_path = output_dir.join(format!(
@@ -155,7 +149,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // JP2 target-size search: 10, 15, 30, 45 KB
     println!("\nTesting JP2 at target sizes (approx.): 10, 15, 30, 45 KB...");
     let targets_kb = [10usize, 15, 30, 45];
     for &kb in &targets_kb {
@@ -188,7 +181,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Also test production scaler targets for image and cover
     println!("\nTesting JP2 with production scaler targets (image and cover)...");
     for &(is_cover, label) in &[(false, "image"), (true, "cover")] {
         let target_bytes = jp2_config::calculate_jp2_target_bytes_content_aware(
@@ -227,7 +219,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Generate a summary report
     let report_path = output_dir.join("compression_report.txt");
     let mut report = File::create(&report_path)?;
     let original_size = image_data.len();
@@ -256,7 +247,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "", "", "", "", ""
     )?;
 
-    // Sort results by file size (ascending)
     results.sort_by(|a, b| a.2.cmp(&b.2));
 
     for (format, path, size, ratio, quality) in &results {
@@ -277,13 +267,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("Output directory: {}", output_dir.display());
 
-    Ok(())
-}
-
-#[test]
-fn test_compression() -> Result<(), Box<dyn std::error::Error>> {
-    // This is just a placeholder test to ensure the example compiles
-    // You can run this with: cargo test --example compression_tester -- --nocapture
-    println!("Compression tester example works!");
     Ok(())
 }

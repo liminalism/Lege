@@ -1,10 +1,3 @@
-// policies.rs — Detection/region policies and inference resize context
-//
-// Two logical sections:
-//   §1  Resize context: coordinate mapping between inference tensor space and page space,
-//       PP-DocLayout stretch resize config and image building.
-//   §2  Detection & region policies: pluggable strategies consumed by the processing pipelines.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -18,25 +11,12 @@ use crate::pipeline::config::{InferenceResult, PipelineConfig, RenderedPageData}
 use crate::pipeline::page_analysis::compute_pixel_bounds_for_margin;
 use crate::resize::{ResizeMethod, ResizeParams};
 
-// ════════════════════════════════════════════════════════════════════════════════
-// §1  Resize context
-// ════════════════════════════════════════════════════════════════════════════════
-
-/// Supported inference resize policies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizePolicy {
-    /// Direct stretch to target W×H (bilinear).
     Direct,
-    /// Preserve aspect ratio with letterbox padding.
     Letterbox,
 }
 
-// ── Model-specific resize configs ────────────────────────────────────────────
-
-/// PP-DocLayout resize configuration — direct stretch to `target`×`target`
-/// (`keep_ratio=false`, matching the model's training preprocessing). No
-/// letterbox padding; `LayoutDetector::detect_rgb` applies ImageNet
-/// normalization on top.
 #[derive(Debug, Clone)]
 pub struct PaddleResizeConfig {
     pub target: u32,
@@ -52,14 +32,10 @@ impl Default for PaddleResizeConfig {
     }
 }
 
-// ── Unified spec ─────────────────────────────────────────────────────────────
-
-/// Unified inference-resize specification carried through the pipeline.
 #[derive(Debug, Clone)]
 pub struct InferenceResizeSpec {
     pub target: u32,
     pub policy: ResizePolicy,
-    /// Padding fill value for Letterbox mode (ignored for Direct).
     pub border_value: u8,
 }
 
@@ -73,14 +49,11 @@ impl From<PaddleResizeConfig> for InferenceResizeSpec {
     fn from(c: PaddleResizeConfig) -> Self {
         Self {
             target: c.target,
-            // PP-DocLayout stretches (keep_ratio=false); no letterbox.
             policy: ResizePolicy::Direct,
             border_value: c.border_value,
         }
     }
 }
-
-// ── Letterbox math (private) ─────────────────────────────────────────────────
 
 #[inline]
 fn letterbox_scale(page_w: u32, page_h: u32, target: u32) -> f32 {
@@ -96,9 +69,6 @@ fn letterbox_padding(page_w: u32, page_h: u32, target: u32) -> (f32, f32) {
     ((target as f32 - rw) * 0.5, (target as f32 - rh) * 0.5)
 }
 
-// ── Public coordinate helpers ────────────────────────────────────────────────
-
-/// Compute scale factors (inference → page) given page dimensions and spec.
 #[inline]
 pub fn scale_factors_infer_to_page(
     page_w: u32,
@@ -118,7 +88,6 @@ pub fn scale_factors_infer_to_page(
     }
 }
 
-/// Map bbox from inference (0..target) space to page coordinates.
 pub fn map_bbox_infer_to_page(
     b: [f32; 4],
     page_w: u32,
@@ -154,13 +123,11 @@ pub fn map_bbox_infer_to_page(
     out
 }
 
-/// Heuristic: bbox might still be in square inference tensor space.
 #[inline]
 pub fn is_in_inference_space(b: &[f32; 4], spec: &InferenceResizeSpec) -> bool {
     b[2] <= spec.target as f32 + 1.0 && b[3] <= spec.target as f32 + 1.0
 }
 
-/// Conditionally remap only when the bbox appears to be in inference space.
 #[inline]
 pub fn maybe_remap_bbox_from_infer(
     b: [f32; 4],
@@ -175,11 +142,6 @@ pub fn maybe_remap_bbox_from_infer(
     }
 }
 
-// ── Inference image builder ──────────────────────────────────────────────────
-
-/// Build the inference-sized image from a high-res page render.
-/// `Direct` stretches to target×target.  `Letterbox` preserves aspect ratio
-/// with `spec.border_value` padding.
 pub fn build_inference_image(high_res: &RgbImage, spec: &InferenceResizeSpec) -> Result<RgbImage> {
     let (src_w, src_h) = (high_res.width(), high_res.height());
     let t = spec.target;
@@ -234,10 +196,6 @@ pub fn build_inference_image(high_res: &RgbImage, spec: &InferenceResizeSpec) ->
     }
 }
 
-// ── Page-geometry adjustments ────────────────────────────────────────────────
-
-/// Margin correction: offset + scale for mapping original page space
-/// to the margin-corrected page space.
 #[derive(Debug, Clone, Default)]
 pub struct MarginCorrection {
     pub offset_x: f32,
@@ -257,7 +215,6 @@ impl MarginCorrection {
     }
 }
 
-/// Apply margin corrections to a page-space bbox.
 #[inline]
 pub fn apply_page_adjustments(b: [f32; 4], margin: Option<&MarginCorrection>) -> [f32; 4] {
     let mut r = b;
@@ -270,7 +227,6 @@ pub fn apply_page_adjustments(b: [f32; 4], margin: Option<&MarginCorrection>) ->
     r
 }
 
-/// Full transform pipeline: inference bbox → remap → page adjustments → final page bbox.
 #[inline]
 pub fn full_infer_bbox_to_final_page(
     b: [f32; 4],
@@ -283,24 +239,17 @@ pub fn full_infer_bbox_to_final_page(
     apply_page_adjustments(bb, margin)
 }
 
-// ════════════════════════════════════════════════════════════════════════════════
-// §2  Detection & region policies
-// ════════════════════════════════════════════════════════════════════════════════
-
-// Global standard dimensions for margin processing (typically set from first/cover page)
 static STANDARD_WIDTH: AtomicU32 = AtomicU32::new(0);
 static STANDARD_HEIGHT: AtomicU32 = AtomicU32::new(0);
 static STANDARD_DIMS_INITIALIZED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Reset standard dimensions (called at start of new document processing)
 pub fn reset_standard_dimensions() {
     STANDARD_WIDTH.store(0, Ordering::Relaxed);
     STANDARD_HEIGHT.store(0, Ordering::Relaxed);
     STANDARD_DIMS_INITIALIZED.store(false, Ordering::Relaxed);
 }
 
-/// Set standard dimensions from the first rendered page (thread-safe, only sets once)
 pub fn set_standard_dimensions_once(width: u32, height: u32) {
     if !STANDARD_DIMS_INITIALIZED.load(Ordering::Relaxed) {
         if STANDARD_DIMS_INITIALIZED
@@ -321,20 +270,15 @@ pub fn standard_dimensions() -> (u32, u32) {
     )
 }
 
-/// Neutral unit of work for the processor: what area to render/encode and how.
 #[derive(Debug, Clone)]
 pub struct RegionTask {
     pub page_index: usize,
-    /// Bounding box in rendered pixel space: [x1, y1, x2, y2]
     pub bbox: [f32; 4],
-    /// Whether this region should be binarized for the text base layer
     pub binarize: bool,
-    /// Optional hint to prefer original-quality color encoding (e.g., images/covers)
     pub prefer_original_quality: bool,
 }
 
 impl RegionTask {
-    /// Convenience: full-page region for no-layout flows
     pub fn whole_page(page: &RenderedPageData, _cfg: &PipelineConfig) -> Self {
         RegionTask {
             page_index: page.index,
@@ -352,12 +296,10 @@ impl RegionTask {
 
 #[async_trait::async_trait]
 pub trait DetectionProvider: Send + Sync {
-    /// Process a single page and return its InferenceResult.
     async fn run_detection(&self, page: RenderedPageData) -> InferenceResult;
 }
 
 pub trait RegionPolicy: Send + Sync {
-    /// Transform the page image and detections (e.g., margin crop/center) and return adjusted outputs.
     fn transform(
         &self,
         page: &RenderedPageData,
@@ -374,7 +316,6 @@ pub trait RegionPolicy: Send + Sync {
         ((*inf.high_res_image).clone(), dets)
     }
 
-    /// Map (page + detections + config) into an ordered list of region tasks to process/encode.
     fn to_regions(
         &self,
         page: &RenderedPageData,
@@ -397,7 +338,6 @@ pub trait RegionPolicy: Send + Sync {
     }
 }
 
-/// No-op detection provider for no-layout mode: yields empty detections.
 pub struct NoOpDetectionProvider;
 
 #[async_trait::async_trait]
@@ -417,7 +357,6 @@ impl DetectionProvider for NoOpDetectionProvider {
     }
 }
 
-/// Layout-based regions: uses detections to form regions.
 pub struct LayoutRegions;
 impl RegionPolicy for LayoutRegions {
     fn transform(
@@ -450,11 +389,9 @@ impl RegionPolicy for LayoutRegions {
     }
 }
 
-/// No-layout policy: just one full-page region.
 pub struct NoLayoutFullPage;
 impl RegionPolicy for NoLayoutFullPage {}
 
-/// Margin policy: skeleton; real logic calls into crate::margin helpers.
 pub struct MarginStandardizeAndCenter;
 
 impl RegionPolicy for MarginStandardizeAndCenter {
@@ -484,9 +421,6 @@ impl RegionPolicy for MarginStandardizeAndCenter {
     }
 }
 
-/// The page standardized and centered onto the document's standard page, with
-/// its detections moved along; `None` before there is a standard page or when
-/// the margin processing fails.
 fn standardize_page(
     page: &RenderedPageData,
     dets: &[Detection],
@@ -529,7 +463,6 @@ fn standardize_page(
     Some((img, new_dets))
 }
 
-/// Layout detection provider using the existing InferenceHandle.
 pub struct LayoutDetectionProvider {
     pub config: Arc<PipelineConfig>,
     pub inference_callback: Option<Arc<dyn Fn(usize, usize) + Send + Sync + 'static>>,
@@ -574,8 +507,6 @@ impl DetectionProvider for LayoutDetectionProvider {
     }
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
 pub(crate) fn remap_detections_to_page(
     dets: &mut [Detection],
     page_w: u32,
@@ -590,15 +521,6 @@ pub(crate) fn remap_detections_to_page(
     }
 }
 
-// ════════════════════════════════════════════════════════════════════════════════
-// Binarization
-// ════════════════════════════════════════════════════════════════════════════════
-
-/// Build `BinarizationOptions` from the pipeline config.
-///
-/// When `force_blank_threshold` is set, a fixed high threshold replaces the
-/// binarizer so a blank page comes out all white rather than all noise. Only
-/// the CPU fallback asks for it (see `should_force_blank_page_threshold`).
 pub fn binarize_options_for(
     config: &PipelineConfig,
     force_blank_threshold: bool,
@@ -617,10 +539,6 @@ pub fn binarize_options_for(
         adaptive: config.binarization().fast,
     }
 }
-
-// ════════════════════════════════════════════════════════════════════════════════
-// Tests
-// ════════════════════════════════════════════════════════════════════════════════
 
 #[cfg(test)]
 mod tests {
@@ -650,8 +568,6 @@ mod tests {
 
     #[test]
     fn test_letterbox_mapping() {
-        // Exercises the Letterbox coordinate math directly (the shipped
-        // PP-DocLayout path uses Direct, but the Letterbox helper remains).
         let spec = InferenceResizeSpec {
             target: 1024,
             policy: ResizePolicy::Letterbox,

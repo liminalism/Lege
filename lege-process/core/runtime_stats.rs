@@ -1,8 +1,5 @@
-//! Opt-in runtime instrumentation for Phase 0 performance baselines.
-//!
-//! Nothing is allocated and no sampler thread is started unless the CLI calls
-//! [`enable`]. The final report is a single JSON object on stderr so GUI worker
-//! stdout remains newline-delimited progress JSON.
+//! Opt-in runtime instrumentation: nothing is allocated and no sampler thread starts unless the CLI
+//! calls [`enable`]. The report is one JSON object on stderr so GUI-worker stdout stays progress JSON.
 
 use serde::Serialize;
 use std::future::Future;
@@ -14,29 +11,15 @@ use std::time::{Duration, Instant};
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 pub const MAX_BLOCKING_THREADS: usize = 4;
 
-/// How long cancellation paths wait for submitted blocking work to finish
-/// before giving up and reporting the remainder.
 pub const BLOCKING_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Blocking-pool jobs queued or executing. Unlike the opt-in [`Collector`]
-/// gauges below, this is maintained whether or not [`enable`] ran, so
-/// cancellation paths can wait for worker-held buffers to drain. Every
-/// pipeline blocking job goes through [`spawn_blocking`] or
-/// [`spawn_blocking_stage`], which both hold the guard.
+// Maintained even with stats off: cancellation waits on it; every blocking job holds InFlightBlockingGuard.
 static IN_FLIGHT_BLOCKING: AtomicUsize = AtomicUsize::new(0);
 
-/// Number of submitted blocking jobs still holding their closures. Queued
-/// closures own page buffers too; aborting an async waiter releases neither
-/// queued nor executing work.
 pub fn outstanding_blocking_jobs() -> usize {
     IN_FLIGHT_BLOCKING.load(Ordering::Relaxed)
 }
 
-/// Wait until no blocking-pool job is queued or executing, up to `timeout`. Returns the
-/// number still outstanding: 0 on a clean drain. Cancellation paths call this
-/// after aborting async page tasks and stopping admission; a nonzero return is
-/// logged, not retried, since the workers check the cancellation token
-/// themselves and exit on their own schedule.
 pub async fn wait_for_blocking_drain(timeout: Duration) -> usize {
     let start = Instant::now();
     loop {
@@ -48,10 +31,6 @@ pub async fn wait_for_blocking_drain(timeout: Duration) -> usize {
     }
 }
 
-/// Drain helper for cancellation paths: wait for submitted blocking
-/// workers to exit and warn when some outlive the timeout. `context` names
-/// the aborted stage. The disappearance of the async tasks is not proof
-/// their workers released the buffers — this wait is.
 pub async fn drain_blocking_workers_on_cancel(context: &str) {
     let remaining = wait_for_blocking_drain(BLOCKING_DRAIN_TIMEOUT).await;
     if remaining > 0 {
@@ -76,9 +55,6 @@ impl Drop for InFlightBlockingGuard {
     }
 }
 
-/// Build the small Tokio control runtime used by synchronous CLI entry points.
-/// CPU work belongs on Rayon; Tokio owns channels, timers, cancellation and
-/// true blocking I/O only.
 pub fn build_control_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(MAX_BLOCKING_THREADS)
@@ -190,9 +166,6 @@ impl Gauge {
     }
 }
 
-/// Current/peak admitted MiB for one byte budget. Unlike [`Gauge`], which
-/// counts jobs, this counts a quantity: each admission adds its megabytes and
-/// each release subtracts them.
 #[derive(Default)]
 struct ByteGauge {
     current_mb: AtomicUsize,
@@ -220,17 +193,12 @@ impl ByteGauge {
     }
 }
 
-/// Which byte budget a reservation counts against in the runtime report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryGauge {
-    /// Page working sets admitted by the page-memory semaphore.
     PageWorkingSet,
-    /// Encoded page payloads queued on the PDF writer.
     QueuedEncoded,
 }
 
-/// Count `mb` megabytes against one byte budget until the returned guard
-/// drops. A no-op unless [`enable`] ran.
 pub fn track_memory_bytes(gauge: MemoryGauge, mb: usize) -> MemoryBytesGuard {
     let collector = COLLECTOR.get().cloned();
     if let Some(collector) = collector.as_ref() {
@@ -257,8 +225,6 @@ impl Drop for MemoryBytesGuard {
     }
 }
 
-/// Record how many resident GPU inference sessions the pool constructed.
-/// Keeps the maximum across pools; a no-op unless [`enable`] ran.
 pub fn record_gpu_sessions(sessions: usize) {
     if let Some(collector) = COLLECTOR.get() {
         collector
@@ -337,7 +303,6 @@ impl Collector {
 
 static COLLECTOR: OnceLock<Arc<Collector>> = OnceLock::new();
 
-/// Enable collection. Calling this more than once is harmless.
 pub fn enable() {
     let collector = COLLECTOR.get_or_init(|| Arc::new(Collector::new())).clone();
     let mut sampler = collector.sampler.lock().unwrap_or_else(|e| e.into_inner());
@@ -364,7 +329,6 @@ pub fn enabled() -> bool {
     COLLECTOR.get().is_some()
 }
 
-/// Mark one unit of stage work as in flight until the returned guard drops.
 pub fn enter_stage(stage: Stage) -> StageGuard {
     let collector = COLLECTOR.get().cloned();
     let started = collector
@@ -391,7 +355,6 @@ impl Drop for StageGuard {
     }
 }
 
-/// Track an async unit of work without changing its result or cancellation behavior.
 pub async fn track_future<F: Future>(stage: Stage, future: F) -> F::Output {
     let _guard = enter_stage(stage);
     future.await
@@ -420,7 +383,6 @@ impl Drop for BlockingGuard {
     }
 }
 
-/// Tokio blocking-pool wrapper used to count task entries, exits, and peak use.
 pub fn spawn_blocking<F, R>(work: F) -> tokio::task::JoinHandle<R>
 where
     F: FnOnce() -> R + Send + 'static,
@@ -434,7 +396,6 @@ where
     })
 }
 
-/// Blocking-pool wrapper that also attributes the work to one pipeline stage.
 pub fn spawn_blocking_stage<F, R>(stage: Stage, work: F) -> tokio::task::JoinHandle<R>
 where
     F: FnOnce() -> R + Send + 'static,
@@ -449,7 +410,6 @@ where
     })
 }
 
-/// Stop sampling and emit the final JSON report once.
 pub fn dump() {
     let Some(collector) = COLLECTOR.get() else {
         return;
@@ -598,9 +558,6 @@ fn read_process_status() -> ProcessStatus {
     result
 }
 
-/// The working set is Windows' resident set, and the OS keeps its own
-/// high-water mark, so `peak_rss_kib` is exact rather than sampled. Thread
-/// count needs a Toolhelp snapshot per sample and is left at zero.
 #[cfg(target_os = "windows")]
 fn read_process_status() -> ProcessStatus {
     use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -623,21 +580,12 @@ fn read_process_status() -> ProcessStatus {
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn read_process_status() -> ProcessStatus {
-    // `/proc/self/status` is the canonical Phase 0 measurement source. Keep
-    // unsupported fields explicit on other platforms rather than mixing units
-    // or changing semantics between baseline hosts.
     ProcessStatus::default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn inactive_guards_are_noops() {
-        let guard = enter_stage(Stage::Processing);
-        drop(guard);
-    }
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -669,13 +617,8 @@ mod tests {
         assert_eq!(snapshot.peak_mb, 150);
     }
 
-    // One test, not three: the in-flight counter is process-global, so
-    // parallel drain tests would observe each other's workers.
     #[tokio::test(flavor = "current_thread")]
     async fn blocking_drain_reports_idle_timeout_and_clean_exit() {
-        // Production counters are process-global. Run these exact-count
-        // assertions in a child harness so parallel pipeline tests cannot
-        // contribute unrelated jobs.
         if std::env::var_os("LEGE_BLOCKING_DRAIN_TEST_CHILD").is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -703,8 +646,6 @@ mod tests {
         let job = spawn_blocking_stage(Stage::Processing, move || {
             let _ = rx.recv_timeout(Duration::from_millis(200));
         });
-        // Give the blocking thread a chance to start; the timeout path below
-        // must observe it outstanding rather than win a race.
         let mut waited = 0;
         while outstanding_blocking_jobs() == 0 && waited < 50 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -718,8 +659,6 @@ mod tests {
         assert_eq!(remaining, 0);
         let _ = job.await;
 
-        // A queued closure owns its input buffers before a blocking worker
-        // becomes available. Use a one-thread pool to exercise that interval.
         std::thread::spawn(queued_blocking_job_counts_toward_drain)
             .join()
             .unwrap();

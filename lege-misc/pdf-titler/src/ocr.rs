@@ -14,7 +14,6 @@ pub struct OcrSettings {
     pub backend: BackendChoice,
     pub render_dpi: u32,
     pub layout: bool,
-    /// Use a trustworthy embedded text layer instead of OCR.
     pub use_text_layer: bool,
     pub tensorrt_paddle: Option<lege_document_pipeline::TensorRtPaddleConfig>,
 }
@@ -38,11 +37,10 @@ impl PageReader {
             backend: settings.backend,
             render_dpi: settings.render_dpi,
             force_ocr: !settings.use_text_layer,
-            // Identity text should read as printed; spelling repair belongs to
-            // running text, and with no dictionary it would only add warnings.
+            // Identity text should read as printed; spelling repair has no dictionary here.
             correction_mode: CorrectionMode::Disabled,
             layout_enabled: settings.layout,
-            // A cover is often one big "image" box; its text is what we want.
+            // A cover is often one big image box; its text is what we want.
             keep_figure_text: true,
             tensorrt_paddle: settings.tensorrt_paddle.clone(),
             ..PipelineConfig::default()
@@ -51,7 +49,6 @@ impl PageReader {
         Ok(Self { processor })
     }
 
-    /// Start the OCR backend now so a missing runtime fails before the batch.
     pub fn start(&self) -> Result<&'static str, String> {
         self.processor
             .initialize_backend()

@@ -1,19 +1,6 @@
-//! Versioned dataset export.
-//!
-//! Writes a new directory `<out>/<name>/` (built as `<out>/.<name>.partial`
-//! and renamed when complete, so a crash never leaves a half export under the
-//! final name; an existing export is never overwritten):
-//!
-//! - `original/annotations.json` — COCO at original page resolution
-//! - `s<S>/annotations.json` (+ `s<S>/images/...` with `--images`) — boxes
-//!   and pages stretched to `S × S`
-//! - `review.json` — human corrections only, original coordinates
-//! - `delta.json` — corrections versus the imported layer, by class
-//! - `manifest.json` — what was exported, from where, with file hashes
-//!
-//! Conventions preserved: `category_id = taxonomy_id + 1`, `iscrowd = 1` for
-//! ignore regions, box-polygon `segmentation`, `area = w × h` recomputed in
-//! the output coordinates. Source annotations and JPEGs are only read.
+//! Versioned dataset export, built in `<out>/.<name>.partial` and renamed when complete; an existing
+//! export is never overwritten. Conventions: `category_id = taxonomy_id + 1`, `iscrowd = 1` for ignore
+//! regions, box-polygon `segmentation`, `area = w × h` in output coordinates. Sources are only read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufWriter, Write};
@@ -35,12 +22,10 @@ pub struct ExportOptions {
     pub out_dir: PathBuf,
     pub name: Option<String>,
     pub filter: PageFilter,
-    /// Square training sizes to emit, e.g. `[640]`.
     pub sizes: Vec<u32>,
     pub write_images: bool,
     pub reviewed_only: bool,
     pub jpeg_quality: u8,
-    /// Refuse to export when a book appears in more than one split.
     pub strict_splits: bool,
     pub threads: usize,
 }
@@ -75,10 +60,7 @@ pub struct ExportReport {
     pub images_written: usize,
     pub image_errors: Vec<String>,
     pub split_leaks: Vec<String>,
-    /// Pages left out because they still hold `abandon` boxes, which are not
-    /// a training class: convert them first.
     pub unresolved_abandon_pages: usize,
-    /// Pages of books marked "exclude from training", and those books.
     pub excluded_book_pages: usize,
     pub excluded_books: Vec<String>,
 }
@@ -163,7 +145,6 @@ fn categories_json() -> Value {
     )
 }
 
-/// Streams one COCO file: header, then images and annotations one by one.
 struct CocoWriter {
     out: BufWriter<std::fs::File>,
     images: Vec<String>,
@@ -234,8 +215,6 @@ impl CocoWriter {
     }
 }
 
-/// The annotation JSON for one box at a given output scale, or `None` when
-/// clamping leaves nothing.
 fn annotation_json(
     a: &Annotation,
     change: Change,
@@ -270,7 +249,7 @@ fn annotation_json(
     m.insert("image_id".into(), json!(image_id));
     m.insert("category_id".into(), json!(a.class_id as i64 + 1));
     m.insert("iscrowd".into(), json!(a.is_ignore as i64));
-    // Unedited geometry at original resolution: the source's own numbers.
+    // Unedited geometry at original resolution emits the source's own numbers (byte-identical round trip).
     let verbatim = match (&source, target) {
         (Some(src), None) => src
             .get("bbox")
@@ -295,8 +274,7 @@ fn annotation_json(
             get("segmentation").unwrap_or_else(|| json!([coco_polygon(b)])),
         );
     } else {
-        // Computed geometry, rounded to a micro-pixel: f64 xyxy storage turns
-        // 336.5 + 83.2 - 336.5 into 83.19999999999999.
+        // Rounded to 1e-6: f64 xyxy storage turns 336.5+83.2-336.5 into 83.19999999999999.
         let xywh = coco_xywh(b).map(round6);
         let poly: Vec<f64> = coco_polygon(b).into_iter().map(round6).collect();
         m.insert("bbox".into(), json!(xywh));
@@ -334,7 +312,6 @@ fn export_info(conn: &Connection, opts: &ExportOptions) -> Result<(Value, Value)
             })
         })
         .collect();
-    // A single source keeps its own info block (round-trip); several are merged.
     let base = if rows.len() == 1 {
         rows[0]
             .2
@@ -404,7 +381,6 @@ pub fn export(conn: &Connection, opts: &ExportOptions) -> Result<ExportReport, S
     }
 }
 
-/// Books whose pages lie in more than one split, as `book: split, split`.
 fn split_leaks(conn: &Connection, keys: &[String]) -> Result<Vec<String>, String> {
     let mut splits: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut st = conn
@@ -428,9 +404,6 @@ fn split_leaks(conn: &Connection, keys: &[String]) -> Result<Vec<String>, String
     Ok(leaks)
 }
 
-/// Count one page's corrections into `delta` (class -> [added, deleted,
-/// modified_geometry, reclassified_from, reclassified_to, ignore_toggled])
-/// and its reclassifications into `reclass` (from, to).
 fn tally_corrections(
     page: &ExportPage,
     d: &PageDiff,
@@ -474,8 +447,6 @@ fn tally_corrections(
     }
 }
 
-/// One resize thread: takes source images off `jobs` until none are left and
-/// writes each at every training size.
 fn resize_worker(
     jobs: &std::sync::Mutex<std::slice::Iter<'_, (PathBuf, String)>>,
     errors: &std::sync::Mutex<Vec<String>>,
@@ -499,8 +470,6 @@ fn resize_worker(
     }
 }
 
-/// Write the page's boxes to the original and every resized annotation file,
-/// counting them in `report` and in the page's split (`split_count.1`).
 fn write_page_boxes(
     page: &ExportPage,
     d: &PageDiff,
@@ -548,7 +517,6 @@ fn export_into(
     let mut report = ExportReport::default();
     let keys = load_pages(conn, &opts.filter)?;
 
-    // Split check first: a book in two splits contaminates evaluation.
     report.split_leaks = split_leaks(conn, &keys)?;
     if opts.strict_splits && !report.split_leaks.is_empty() {
         return Err(format!(
@@ -602,7 +570,6 @@ fn export_into(
         image_id += 1;
         report.pages += 1;
 
-        // Corrections bookkeeping.
         tally_corrections(&page, &d, &mut delta, &mut reclass);
         if !d.is_untouched() || page.status != ReviewStatus::Unseen {
             let (u, m, a, del) = d.count();
@@ -628,7 +595,6 @@ fn export_into(
             }));
         }
 
-        // Images.
         let mut img = page.image_json.clone();
         img.insert("id".into(), json!(image_id));
         img.insert("file_name".into(), json!(page.file_name));
@@ -668,7 +634,6 @@ fn export_into(
         w.finish(&info, &licenses)?;
     }
 
-    // Resized images, in parallel. Sources are only read.
     if opts.write_images && !opts.sizes.is_empty() {
         let jobs = std::sync::Mutex::new(image_jobs.iter());
         let errors = std::sync::Mutex::new(Vec::new());
@@ -689,7 +654,6 @@ fn export_into(
         }
     }
 
-    // review.json and delta.json
     let write_json = |path: PathBuf, v: &Value| -> Result<(), String> {
         let f = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         serde_json::to_writer_pretty(BufWriter::new(f), v).map_err(|e| e.to_string())
@@ -709,7 +673,6 @@ fn export_into(
         }),
     )?;
 
-    // Manifest last, with hashes of everything above.
     let mut files = Vec::new();
     for rel in ["original/annotations.json", "review.json", "delta.json"] {
         let p = work.join(rel);

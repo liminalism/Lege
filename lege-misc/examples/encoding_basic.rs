@@ -1,20 +1,17 @@
 use lege::encoding::prelude::*;
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    // Create a simple 8x8 RGB test image (red pixels)
     let width = 8u32;
     let height = 8u32;
     let channels = 3u8;
     let mut input_data = vec![255u8; (width * height * channels as u32) as usize];
 
-    // Make it a simple red square
     for i in 0..(width * height) as usize {
-        input_data[i * 3] = 255; // Red
-        input_data[i * 3 + 1] = 0; // Green
-        input_data[i * 3 + 2] = 0; // Blue
+        input_data[i * 3] = 255;
+        input_data[i * 3 + 1] = 0;
+        input_data[i * 3 + 2] = 0;
     }
 
-    // Test JPEG encoding
     let jpeg_buffer = ImageBuffer {
         data: &input_data,
         width,
@@ -36,7 +33,6 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Err(e) => println!("JPEG encoding failed: {}", e),
     }
 
-    // Test JP2 encoding with jp2lam
     match EncodingManager::encode(&jpeg_buffer, &EncodingSettings::Jp2Lam { quality: 80 }) {
         Ok(jp2_result) => println!(
             "JP2 encoding successful! Output size: {} bytes",
@@ -45,7 +41,6 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Err(e) => println!("JP2 encoding failed: {}", e),
     }
 
-    // Test JBIG2 encoding with binary data - uses byte-per-pixel format (despite README)
     let binary_width = 8u32;
     let binary_height = 8u32;
     let binary_channels = 0u8;
@@ -69,7 +64,6 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Err(e) => println!("JBIG2 encoding failed: {}", e),
     }
 
-    // Test CCITT4 encoding with binary data - uses byte-per-pixel format per README
     let ccitt4_data = vec![0u8; (binary_width * binary_height) as usize];
     let ccitt4_buffer = ImageBuffer {
         data: &ccitt4_data,
@@ -86,7 +80,6 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Err(e) => println!("CCITT4 encoding failed: {}", e),
     }
 
-    // Test JBIG2 with inverted data (all white pixels = 1)
     let inverted_data = vec![1u8; (binary_width * binary_height) as usize];
     let inverted_buffer = ImageBuffer {
         data: &inverted_data,

@@ -1,34 +1,7 @@
-//! Semantic text comparison between consecutive logical revisions.
-//!
-//! Each pair of neighbouring saves is replayed through
-//! [`open_revision`](crate::replay::open_revision) — the ordinary open path
-//! over a [`PrefixSource`](exprim::source::PrefixSource) truncated at the
-//! revision's established end — and every page the two replays share is
-//! compared at the semantic level: extracted words with their glyph
-//! identities and font resources, via
-//! [`PageCompiler::compile_semantic`](exprim::content::PageCompiler::compile_semantic)
-//! and [`TextPage`](exprim::text::TextPage). A page whose word sequence differs
-//! in text, glyphs, or fonts yields one [`RevisionTextChange`]: a
-//! [`TEXT_CHANGED_BETWEEN_REVISIONS`] finding with the exact previous and
-//! current page strings, the union rectangle of the changed words, the
-//! content-stream object ids behind the page, and the before/after
-//! [`EvidenceRender`](crate::evidence::EvidenceRender)s plus their
-//! [`RenderDiff`](crate::evidence::RenderDiff).
-//!
-//! The comparison is semantic, not byte-level: a redefinition that only
-//! re-serializes a content stream keeps its words and reports nothing, while
-//! a single re-typed digit reports exactly the two page strings. Raw-byte
-//! and semantic object hashes already live on the M2 change records; this
-//! module answers what the edit *said*.
-//!
-//! What is deliberately out of scope: annotation appearance streams are not
-//! part of the semantic comparison (the compiler runs with appearances off,
-//! so a text edit inside an appearance reports nothing here — though it
-//! still shows in the before/after renders when the evidence options render
-//! appearances); pages added or removed between revisions have no
-//! counterpart to compare against; and a change that keeps every word,
-//! glyph, and font identical — pure repositioning, or paint outside
-//! extracted text — is not a text change and reports nothing.
+//! Semantic text comparison between consecutive logical revisions, each replayed over a prefix
+//! truncated at its established end. Words, glyph ids and fonts are compared, not bytes: a
+//! re-serialized stream reports nothing. Out of scope: annotation appearances (compiled with
+//! appearances off), pages added or removed, and pure repositioning.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -52,94 +25,60 @@ pub const TEXT_CHANGED_BETWEEN_REVISIONS: FindingCode =
 /// Options for [`diff_revision_text`].
 #[derive(Debug, Clone, Default)]
 pub struct RevisionTextDiffOptions {
-    /// Evidence-render options for the before/after page images carried by
-    /// every change. The semantic comparison itself always runs without
-    /// system fonts and without annotation appearances; this only shapes
-    /// the PNG evidence.
+    /// Evidence-render options for the before/after page images carried by every change.
     pub evidence: EvidenceOptions,
 }
 
 /// One page whose extracted text differs between two consecutive revisions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisionTextChange {
-    /// The finding: [`TEXT_CHANGED_BETWEEN_REVISIONS`] at
-    /// [`EvidenceStrength::StrongDerived`] with a stated limitation, needing
-    /// [`AnalysisMode::Full`]. Its explanation names the page, the revision
-    /// pair, the content objects, the rectangle, and both strings, so the
-    /// finding reads standalone in JSON.
+    /// The finding: [`TEXT_CHANGED_BETWEEN_REVISIONS`] at [`EvidenceStrength::StrongDerived`] with a stated limitation, needing [`AnalysisMode::Full`].
     pub finding: Finding,
     /// Zero-based page index, shared by both revisions.
     pub page: u32,
-    /// Chronological index of the earlier revision: what the page said
-    /// before.
+    /// Chronological index of the earlier revision: what the page said before.
     pub previous_revision: u32,
-    /// Chronological index of the later revision: the save that introduced
-    /// the change.
+    /// Chronological index of the later revision: the save that introduced the change.
     pub revision: u32,
     /// The page's full extracted text under the earlier revision, verbatim.
     pub previous_text: String,
     /// The page's full extracted text under the later revision, verbatim.
     pub current_text: String,
-    /// Union of the changed words' boxes from both sides, in thousandths of
-    /// a point (`[x0, y0, x1, y1]`, normalized), or `None` when no changed
-    /// word carried a finite box — defensive only; extraction always
-    /// produces finite boxes.
+    /// Union of the changed words' boxes from both sides, in thousandths of a point (`[x0, y0, x1, y1]`, normalized), or `None` when no changed word carried a finite box — defensive only; extraction always produces finite boxes.
     pub rect: Option<[i64; 4]>,
-    /// Content-stream object ids behind the page in either revision, as
-    /// `N G R`, ascending and de-duplicated. Empty only when neither
-    /// replayed page dict carried a `/Contents` reference.
+    /// Content-stream object ids behind the page in either revision, as `N G R`, ascending and de-duplicated.
     pub objects: Vec<String>,
     /// The page as the earlier revision rendered it.
     pub before: EvidenceRender,
     /// The page as the later revision renders it.
     pub after: EvidenceRender,
-    /// Pixel diff of the two renders, or `None` when they differ in
-    /// dimensions — the page geometry itself changed, so a pixel diff is
-    /// meaningless while the two images still stand as evidence.
+    /// Pixel diff of the two renders, or `None` when they differ in dimensions — the page geometry itself changed, so a pixel diff is meaningless while the two images still stand as evidence.
     pub diff: Option<RenderDiff>,
 }
 
-/// A revision pair — or one of its pages — the text diff could not compare,
-/// with why. Skips are reported, never silent: an encrypted document
-/// replayed without a password, or a save whose end was never established,
-/// must read as uncompared rather than unchanged.
+/// A revision pair — or one of its pages — the text diff could not compare, with why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedRevisionPair {
     /// Chronological index of the earlier revision.
     pub previous_revision: u32,
     /// Chronological index of the later revision.
     pub revision: u32,
-    /// The page that could not be compared, or `None` when the pair itself
-    /// could not be replayed (or its page counts differ).
+    /// The page that could not be compared, or `None` when the pair itself could not be replayed (or its page counts differ).
     pub page: Option<u32>,
     /// Why the comparison did not run.
     pub reason: String,
 }
 
-/// The outcome of [`diff_revision_text`]: every page that changed, in
-/// revision-pair then page order, plus every comparison that could not run.
+/// The outcome of [`diff_revision_text`]: every page that changed, in revision-pair then page order, plus every comparison that could not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisionTextDiffOutcome {
-    /// One entry per page whose word sequence differs between two
-    /// consecutive revisions.
+    /// One entry per page whose word sequence differs between two consecutive revisions.
     pub changes: Vec<RevisionTextChange>,
     /// Pairs and pages that could not be compared, in the order encountered.
     pub skipped: Vec<SkippedRevisionPair>,
 }
 
 /// Compare the extracted page text of every consecutive revision pair.
-///
-/// `history` is the M2 logical-revision grouping (oldest first) and `parse`
-/// the parse assessment both come from the same [`audit_bytes`](crate::intake::audit_bytes)
-/// run over `bytes`; `password` is tried against encrypted documents exactly
-/// as the audit tries it. Each pair replays both revisions and compares
-/// every page the two replays share; pages past the common prefix, pairs
-/// that refuse replay, and pages that do not compile or render are recorded
-/// in [`RevisionTextDiffOutcome::skipped`].
-///
-/// Never fails and never panics: a document with fewer than two revisions
-/// yields no pairs, and every per-pair or per-page failure becomes a skip
-/// entry rather than an error.
 pub fn diff_revision_text(
     bytes: &[u8],
     history: &RevisionHistoryFacts,
@@ -226,31 +165,20 @@ pub fn diff_revision_text(
     RevisionTextDiffOutcome { changes, skipped }
 }
 
-/// Shared inputs for one page comparison.
 struct DiffContext<'a> {
-    /// Semantic compiler: no system fonts, no annotation appearances.
     compiler: &'a PageCompiler,
-    /// Text extraction options: hidden text participates, so an edit to an
-    /// invisible layer still reads as a text change.
+    // Hidden text participates, so an edit to an invisible layer still reads as a text change.
     text: &'a TextPageOptions,
-    /// Evidence-render options for the before/after images.
     evidence: &'a EvidenceOptions,
-    /// Whether the full-file parse recovered — what the finding's
-    /// `rests_on_recovered_structure` reports.
     recovered: bool,
 }
 
-/// The comparison result for one page.
 enum PageDiff {
-    /// The word sequences match in text, glyphs, and fonts.
     Same,
-    /// The page said something different.
     Changed(Box<RevisionTextChange>),
-    /// The page could not be compared, with why.
     Skipped(String),
 }
 
-/// Compare one page across two replayed revisions.
 fn diff_page(
     context: &DiffContext<'_>,
     before_snapshot: &DocumentSnapshot,
@@ -299,9 +227,6 @@ fn diff_page(
     let previous_text = before_text.all_text();
     let current_text = after_text.all_text();
 
-    // The PNG evidence is part of the change record: a text difference
-    // without its renders is reported as a skip, honestly, rather than as a
-    // render-less change.
     let before = match render_page_evidence(before_snapshot, page, context.evidence) {
         Ok(render) => render,
         Err(err) => {
@@ -318,8 +243,6 @@ fn diff_page(
             ));
         }
     };
-    // A geometry change (crop, rotation, media box) legitimately resizes the
-    // render; the pixel diff is then meaningless, but both images stand.
     let diff = diff_renders(&before, &after).ok();
 
     let mut objects = BTreeSet::new();
@@ -363,22 +286,14 @@ fn diff_page(
     }))
 }
 
-/// One extracted word's comparison identity: what it says, what font said
-/// it, and which glyphs it set. A re-typed run that keeps the same Unicode
-/// but swaps the font — or resolves the same codes to different glyph ids —
-/// still differs.
+// Text plus font identity plus glyph ids: a re-typed run keeping the Unicode but swapping font or glyphs still differs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WordSignature {
-    /// The word's extracted text.
     text: String,
-    /// The backing font dictionary, subtype, and base font of the word's
-    /// first character.
     font: String,
-    /// Glyph ids of the word's characters, in order.
     glyphs: Vec<u32>,
 }
 
-/// The comparison identity of every extracted word on the page.
 fn word_signatures(
     semantic: &SemanticPage,
     text: &TextPage,
@@ -406,7 +321,6 @@ fn word_signatures(
         .collect()
 }
 
-/// The font identity behind one word: backing object, subtype, base font.
 fn font_key(font: &SemFont) -> String {
     let object = font
         .object
@@ -420,10 +334,6 @@ fn font_key(font: &SemFont) -> String {
     )
 }
 
-/// The changed word spans on each side: the middle that remains after
-/// trimming the common prefix and the common suffix. Single-edit saves —
-/// the tamper shape — land exactly; several separated edits on one page
-/// merge into one span covering first to last.
 fn changed_spans(
     before: &[WordSignature],
     after: &[WordSignature],
@@ -446,8 +356,6 @@ fn changed_spans(
     )
 }
 
-/// Union of the changed words' boxes from both sides, in thousandths of a
-/// point. `None` when neither span carries a word with a finite box.
 fn changed_rect(
     before_words: &[TextWord],
     after_words: &[TextWord],
@@ -466,9 +374,6 @@ fn changed_rect(
     rect.and_then(millipoints)
 }
 
-/// User-space points to thousandths of a point, normalized. `None` for a
-/// non-finite box, which extraction never emits but this crate will not
-/// bless into a finding either.
 fn millipoints(bbox: Rect) -> Option<[i64; 4]> {
     let values = [bbox.x0, bbox.y0, bbox.x1, bbox.y1];
     if !values.iter().all(|v| v.is_finite()) {
@@ -483,8 +388,6 @@ fn millipoints(bbox: Rect) -> Option<[i64; 4]> {
     ])
 }
 
-/// The `/Contents` object ids behind one replayed page: a single reference,
-/// or every reference in a contents array.
 fn collect_content_objects(snapshot: &DocumentSnapshot, page: u32, objects: &mut BTreeSet<String>) {
     let page_ref = match snapshot.page(PageIndex(page)) {
         Ok(page_ref) => page_ref,
@@ -505,8 +408,6 @@ fn collect_content_objects(snapshot: &DocumentSnapshot, page: u32, objects: &mut
     }
 }
 
-/// The finding's self-contained explanation: page, revision pair, content
-/// objects, rectangle, and both verbatim strings.
 fn explain(
     page: u32,
     previous_revision: u32,

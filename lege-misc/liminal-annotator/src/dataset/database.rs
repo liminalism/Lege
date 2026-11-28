@@ -1,13 +1,6 @@
-//! SQLite project database: the authoritative annotation store.
-//!
-//! - `pages`: one row per page image, with review status and queue order.
-//! - `annotations`: the editable (human) layer, original-image coordinates.
-//! - `imported_annotations`: the immutable layer as imported, for diffs.
-//! - `predictions`: model outputs keyed by model name.
-//! - `events`: an append-only log of committed page revisions.
-//!
-//! WAL mode; one writer thread commits page snapshots in order and
-//! acknowledges each revision once its transaction is durable.
+//! SQLite project database, the authoritative store. `imported_annotations` is immutable (for diffs);
+//! `events` is append-only. WAL mode; one writer thread commits page snapshots in order and acks each
+//! revision only once its transaction is durable.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -22,8 +15,7 @@ use crate::annotation::labels::{ABANDON, NUM_LABELS};
 
 pub const SCHEMA_VERSION: i64 = 2;
 
-/// The editable layer. Class 14 is the `abandon` holding class
-/// ([`crate::annotation::labels::ABANDON`]); schema 1 allowed 0..=13 only.
+// Class 14 = abandon holding class; the schema-1 CHECK allowed 0..=13 only (see migrate_annotations).
 const ANNOTATIONS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS annotations (
     id TEXT PRIMARY KEY,
@@ -203,7 +195,6 @@ fn e(err: rusqlite::Error) -> String {
     err.to_string()
 }
 
-/// Open (creating if needed) a project database with the schema applied.
 pub fn open(path: &Path) -> DbResult<Connection> {
     let conn = Connection::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
     configure(&conn)?;
@@ -219,9 +210,7 @@ pub fn open(path: &Path) -> DbResult<Connection> {
     Ok(conn)
 }
 
-/// Schema 1 → 2: the editable layer's class CHECK grows to admit the
-/// `abandon` holding class. SQLite cannot alter a CHECK, so the table is
-/// rebuilt, in one transaction, keeping every row.
+// SQLite cannot alter a CHECK: rebuild the table in one transaction, keeping every row.
 fn migrate_annotations(conn: &Connection) -> DbResult<()> {
     let sql: Option<String> = conn
         .query_row(
@@ -249,19 +238,14 @@ fn migrate_annotations(conn: &Connection) -> DbResult<()> {
     })
 }
 
-/// `abandon` boxes in a page's editable layer, and those of them covering
-/// 4% of the page or more (the same rule as [`Region::Large`]).
+// abandon_large = covering >= 4% of the page; same rule as Region::Large.
 pub const PAGE_ABANDON_SET: &str = "abandon = (SELECT COUNT(*) FROM annotations a \
      WHERE a.page_key = pages.page_key AND a.class_id = 14), \
      abandon_large = (SELECT COUNT(*) FROM annotations a \
      WHERE a.page_key = pages.page_key AND a.class_id = 14 \
      AND (a.x1 - a.x0) * (a.y1 - a.y0) >= 0.04 * pages.width * pages.height)";
 
-/// Pictures the comparison model sees: `model_fig` counts its figures of
-/// score 0.3 or more (a page with one, or with a figure box, is a picture
-/// page); `model_only_fig` those of score 0.5 or more that no figure of the
-/// editable layer overlaps (IoU 0.3): pictures the prefill missed. On the
-/// 236,801-page pool that is 5,799 pages.
+// model_fig: score >= 0.3; model_only_fig: score >= 0.5 and no editable figure overlapping at IoU 0.3.
 pub const MODEL_FIG_SET: &str = "model_fig = (SELECT COUNT(*) FROM predictions p \
      WHERE p.page_key = pages.page_key AND p.class_id = 6 AND p.score >= 0.3), \
      model_only_fig = (SELECT COUNT(*) FROM predictions p \
@@ -271,23 +255,14 @@ pub const MODEL_FIG_SET: &str = "model_fig = (SELECT COUNT(*) FROM predictions p
      >= 0.3 * ((a.x1 - a.x0) * (a.y1 - a.y0) + (p.x1 - p.x0) * (p.y1 - p.y0) \
      - max(0, min(a.x1, p.x1) - max(a.x0, p.x0)) * max(0, min(a.y1, p.y1) - max(a.y0, p.y0)))))";
 
-/// The largest figure box of a page's editable layer, as an area in image
-/// pixels (0 when there is none). "A figure covering at least share `s` of
-/// the page" is then `fig_area >= s * width * height`, the same arithmetic
-/// as testing each box, without touching `annotations`: on a 70,502-page
-/// project the large-picture queue lists in 29 ms this way and 120 ms with a
-/// correlated `EXISTS` over the boxes (the Q picker's counts: 65 ms, 230 ms).
+// Largest figure box area (image px²), avoiding a correlated EXISTS (29 ms vs 120 ms on 70k pages).
 pub const FIG_AREA_SET: &str = "fig_area = (SELECT COALESCE(MAX((a.x1 - a.x0) * (a.y1 - a.y0)), 0) \
      FROM annotations a WHERE a.page_key = pages.page_key AND a.class_id = 6)";
 
-/// The share of the page the "large pictures" queue asks of a figure box
-/// unless the settings say otherwise (`large_figure_percent`).
 pub const DEFAULT_LARGE_FIGURE_SHARE: f64 = 0.40;
 
-/// `fig_area` covers at least `share` of the page.
+// The shortest round-trip f64 print reads back in SQLite as the same double, so the bound is exact.
 fn figure_share_sql(share: f64) -> String {
-    // A plain f64 prints as its shortest round-trip form, which SQLite reads
-    // back as the same double, so the bound is exact.
     let share = if share.is_finite() {
         share.max(0.0)
     } else {
@@ -296,17 +271,13 @@ fn figure_share_sql(share: f64) -> String {
     format!("(n6 > 0 AND fig_area >= {share:?} * width * height)")
 }
 
-/// Recompute [`MODEL_FIG_SET`] for every page (after an import adds
-/// predictions): about a second for the 236,801-page pool.
 pub fn recount_model_figures(conn: &Connection) -> DbResult<()> {
     conn.execute(&format!("UPDATE pages SET {MODEL_FIG_SET}"), [])
         .map(|_| ())
         .map_err(e)
 }
 
-/// Every per-page count: `abandon`, `abandon_large`, `n0`..`n13`, the
-/// model's figures and `fig_area`, from the page's editable layer. Used after anything
-/// that changes boxes.
+// Must be re-run after anything that changes boxes.
 pub fn page_counts_set() -> &'static str {
     static SET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SET.get_or_init(|| {
@@ -325,7 +296,6 @@ pub fn page_counts_set() -> &'static str {
     })
 }
 
-/// The `n0, n1, …, n13` column list.
 pub fn class_columns() -> String {
     (0..crate::annotation::labels::NUM_CLASSES)
         .map(|c| format!("n{c}"))
@@ -333,7 +303,6 @@ pub fn class_columns() -> String {
         .join(", ")
 }
 
-/// Recount the boxes of the pages matching `where_sql` (after an import).
 pub fn recount_pages(
     conn: &Connection,
     where_sql: &str,
@@ -357,8 +326,6 @@ fn has_column(conn: &Connection, name: &str) -> DbResult<bool> {
     .map_err(e)
 }
 
-/// Projects made before the per-page counts get the columns and their
-/// values; every project gets the book manager's covering index.
 fn migrate_page_counts(conn: &Connection) -> DbResult<()> {
     if !has_column(conn, "abandon_imported")? {
         conn.execute_batch(&format!(
@@ -377,8 +344,6 @@ fn migrate_page_counts(conn: &Connection) -> DbResult<()> {
         })?;
     }
     if !has_column(conn, "n13")? {
-        // One pass over the boxes into a per-page pivot, then one join: the
-        // 232k-page pool takes a few seconds, once.
         let cols = class_columns();
         let add: String = (0..crate::annotation::labels::NUM_CLASSES)
             .map(|c| format!("ALTER TABLE pages ADD COLUMN n{c} INTEGER NOT NULL DEFAULT 0;\n"))
@@ -419,8 +384,6 @@ fn migrate_page_counts(conn: &Connection) -> DbResult<()> {
         })?;
     }
     if !has_column(conn, "fig_area")? {
-        // Only pages with a figure box have anything to look up: about
-        // 1.4 s for the 70,502-page project, once.
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE;
              ALTER TABLE pages ADD COLUMN fig_area REAL NOT NULL DEFAULT 0;
@@ -445,10 +408,7 @@ fn migrate_page_counts(conn: &Connection) -> DbResult<()> {
     .map_err(e)
 }
 
-/// A build from before `fig_area` (one still running, or started again)
-/// saves pages without updating it. On every open, the pages saved since the
-/// last open and any page whose figure count and area disagree are measured
-/// again: one scan of `pages`, 38 ms for 70,502 pages.
+// Older builds could save pages without updating fig_area: re-measure pages saved since the last open or with a disagreeing count/area.
 fn heal_fig_area(conn: &Connection) -> DbResult<()> {
     let since: i64 = meta_get(conn, "fig_area_checked_at")?
         .and_then(|s| s.parse().ok())
@@ -464,7 +424,6 @@ fn heal_fig_area(conn: &Connection) -> DbResult<()> {
     .map_err(e)
 }
 
-/// A project-level setting (`meta` table).
 pub fn meta_get(conn: &Connection, key: &str) -> DbResult<Option<String>> {
     conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
         r.get(0)
@@ -492,7 +451,6 @@ fn configure(conn: &Connection) -> DbResult<()> {
     Ok(())
 }
 
-/// Page metadata as the editor needs it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageMeta {
     pub page_key: String,
@@ -610,18 +568,15 @@ pub fn models(conn: &Connection) -> DbResult<Vec<String>> {
     rows.collect::<Result<Vec<_>, _>>().map_err(e)
 }
 
-/// One page's complete committed state, as the writer stores it.
 #[derive(Clone, Debug)]
 pub struct PageSave {
     pub page_key: String,
     pub status: ReviewStatus,
     pub annotations: Vec<Annotation>,
-    /// The editor's in-memory revision this snapshot represents.
     pub revision: u64,
     pub kind: &'static str,
 }
 
-/// Replace a page's editable layer and status in one transaction.
 pub fn save_page(conn: &mut Connection, save: &PageSave) -> DbResult<()> {
     let tx = conn.transaction().map_err(e)?;
     {
@@ -688,52 +643,30 @@ pub fn save_page(conn: &mut Connection, save: &PageSave) -> DbResult<()> {
     tx.commit().map_err(e)
 }
 
-/// Filter for the page queue. All fields are optional conjunctions.
 #[derive(Clone, Debug, Default)]
 pub struct PageFilter {
     pub set_name: Option<String>,
     pub split: Option<String>,
     pub book_id: Option<String>,
     pub statuses: Vec<ReviewStatus>,
-    /// Substring of `queue_reason`.
     pub reason: Option<String>,
-    /// Order by priority (descending, book-diversified) instead of import order.
     pub by_priority: bool,
-    /// Only pages whose editable layer has a box of this class.
     pub has_class: Option<u8>,
-    /// One of the review queues (Q).
     pub queue: Option<Queue>,
-    /// Only pages whose editable layer has a figure box covering at least
-    /// this share of the page (0..1; `--figure-min PCT`).
+    // Share 0..1 (--figure-min takes a percent).
     pub figure_min: Option<f64>,
-    /// The share [`Queue::LargePictures`] asks for (settings
-    /// `large_figure_percent`); `None` is [`DEFAULT_LARGE_FIGURE_SHARE`].
     pub large_figure_share: Option<f64>,
 }
 
-/// The review queues the Q picker offers. Each is a condition on the
-/// per-page counts, so a queue is one indexed scan; they order by page.
-///
-/// The imported tiers (A/B/C) are deliberately not among them: they measure
-/// whether the two teachers agreed on pictures, and on the 846 pages
-/// reviewed by 2026-11-09 tier A pages needed edits as often as tier C.
+// Imported tiers A/B/C are deliberately not queues: tier A pages needed edits as often as tier C.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Queue {
-    /// Unseen or opened.
     ToDo,
-    /// To do, with a figure in the editable layer or from the model.
     Pictures,
-    /// To do, with a figure box covering a large share of the page
-    /// ([`PageFilter::large_figure_share`]): page-filling plates whose box
-    /// is cut short or misplaced.
     LargePictures,
-    /// To do, with a confident model figure the editable layer lacks.
     ModelOnlyPictures,
-    /// Any status, with `abandon` boxes left.
     Abandon,
-    /// To do, without a single box.
     Empty,
-    /// To do, plain text (no figure or table from anyone): every 20th page.
     TextSample,
     NeedsAttention,
     Excluded,
@@ -758,7 +691,6 @@ impl Queue {
         Queue::All,
     ];
 
-    /// The command-line name (`--queue`).
     pub fn slug(self) -> &'static str {
         match self {
             Queue::ToDo => "todo",
@@ -795,7 +727,6 @@ impl Queue {
         }
     }
 
-    /// Why one would pick it.
     pub fn help(self) -> &'static str {
         match self {
             Queue::ToDo => "every page not yet reviewed, in book order",
@@ -816,7 +747,6 @@ impl Queue {
         }
     }
 
-    /// The label with the share the large-picture queue uses.
     pub fn title(self, large_share: f64) -> String {
         match self {
             Queue::LargePictures => format!(
@@ -827,7 +757,6 @@ impl Queue {
         }
     }
 
-    /// The condition, with `large_share` for [`Queue::LargePictures`].
     pub fn sql(self, large_share: f64) -> String {
         let empty = format!(
             "abandon = 0 AND {} = 0",
@@ -854,8 +783,6 @@ impl Queue {
     }
 }
 
-/// Pages in each of [`Queue::ALL`], within `scope` (its book or set; its
-/// statuses and queue are ignored). One pass.
 pub fn queue_counts(conn: &Connection, scope: &PageFilter) -> DbResult<Vec<i64>> {
     let mut f = scope.clone();
     f.statuses.clear();
@@ -878,7 +805,6 @@ pub fn queue_counts(conn: &Connection, scope: &PageFilter) -> DbResult<Vec<i64>>
     .map_err(e)
 }
 
-/// A share as a whole percentage where it is one (`0.4` → `40`).
 pub fn percent(share: f64) -> String {
     let p = share * 100.0;
     if (p - p.round()).abs() < 1e-9 {
@@ -889,7 +815,6 @@ pub fn percent(share: f64) -> String {
 }
 
 impl PageFilter {
-    /// The share [`Queue::LargePictures`] uses.
     pub fn large_share(&self) -> f64 {
         self.large_figure_share
             .filter(|s| s.is_finite() && *s >= 0.0)
@@ -923,9 +848,8 @@ impl PageFilter {
             }
             clauses.push(format!("review_status IN ({})", ors.join(", ")));
         }
+        // A number, not user text: inlined so the partial index on abandon boxes can serve it.
         if let Some(c) = self.has_class {
-            // A number, not user text: inlined so the partial index on
-            // abandon boxes can serve it.
             clauses.push(format!(
                 "page_key IN (SELECT page_key FROM annotations WHERE class_id = {c})"
             ));
@@ -987,7 +911,6 @@ impl PageFilter {
     }
 }
 
-/// The queue: page keys in order. Keys only — never images, never boxes.
 pub fn page_keys(conn: &Connection, filter: &PageFilter) -> DbResult<Vec<String>> {
     let (w, args) = filter.where_clause();
     if filter.by_priority {
@@ -1034,63 +957,41 @@ pub fn status_counts(conn: &Connection, filter: &PageFilter) -> DbResult<Vec<(Re
     Ok(out)
 }
 
-// --- books -----------------------------------------------------------------
-
-/// One book (image folder) of the project, as the book manager lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BookStats {
     pub book_id: String,
     pub split: String,
     pub pages: i64,
-    /// Reviewed or excluded.
     pub done: i64,
     pub needs_attention: i64,
-    /// `abandon` boxes still in the editable layer, and the pages carrying them.
     pub abandon_boxes: i64,
     pub abandon_pages: i64,
-    /// Of `abandon_boxes`, those covering 4% of the page or more. Mostly
-    /// footnote blocks: PP-DocLayout-L calls 81% of them footnotes.
     pub abandon_large: i64,
-    /// `abandon` boxes as imported, before any conversion.
     pub abandon_imported: i64,
-    /// Boxes of each class in the editable layer (index = class id; the
-    /// last is `abandon`), and the pages that have at least one.
     pub class_boxes: [i64; NUM_LABELS],
     pub class_pages: [i64; NUM_LABELS],
-    /// Paper colour, once measured.
     pub tone: Option<Tone>,
-    /// Left out of training (every export skips the book).
     pub excluded: bool,
-    /// Marked as needing significant work, to come back to.
     pub needs_work: bool,
-    /// Pages not yet reviewed (unseen or opened).
     pub todo: i64,
-    /// Pages with a picture (a figure box, or a figure from the model), and
-    /// those of them still to do.
     pub picture_pages: i64,
     pub picture_todo: i64,
-    /// Pages where the model sees a picture no figure box covers, to do.
     pub model_only_todo: i64,
 }
 
-/// A book's paper colour (see `dataset::tone`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tone {
     pub rgb: [u8; 3],
-    /// CIE L*, 0 (black) to 100 (white).
     pub lightness: f64,
-    /// CIE b*: about 0 for white or grey paper, 10-25 for yellowed paper.
     pub yellowness: f64,
     pub pages: i64,
 }
 
 impl BookStats {
-    /// Boxes of class `c` per page.
     pub fn per_page(&self, c: usize) -> f64 {
         self.class_boxes[c] as f64 / self.pages.max(1) as f64
     }
 
-    /// Share of pages with at least one box of class `c`, 0..=1.
     pub fn page_share(&self, c: usize) -> f64 {
         self.class_pages[c] as f64 / self.pages.max(1) as f64
     }
@@ -1099,9 +1000,6 @@ impl BookStats {
         self.abandon_pages as f64 / self.pages.max(1) as f64
     }
 
-    /// Unconverted `abandon` boxes per page. A running head and a page
-    /// number on every page make about 1.5; footnotes, marginal notes and
-    /// dictionary-style furniture push a book well above that.
     pub fn abandon_per_page(&self) -> f64 {
         self.abandon_boxes as f64 / self.pages.max(1) as f64
     }
@@ -1111,9 +1009,6 @@ impl BookStats {
     }
 }
 
-/// Per-book counts, in import order: one pass over the `pages_book_stats3`
-/// covering index (the per-page counts are kept on `pages`), and the
-/// measured paper tones.
 pub fn book_stats(conn: &Connection) -> DbResult<Vec<BookStats>> {
     let n = crate::annotation::labels::NUM_CLASSES;
     let sums: String = (0..n)
@@ -1177,7 +1072,6 @@ pub struct BookFlags {
     pub needs_work: bool,
 }
 
-/// Every book with a flag set.
 pub fn book_flags(conn: &Connection) -> DbResult<std::collections::HashMap<String, BookFlags>> {
     let mut st = conn
         .prepare("SELECT book_id, excluded, needs_work FROM book_flags")
@@ -1222,7 +1116,6 @@ pub fn set_book_flags(conn: &Connection, book: &str, f: BookFlags) -> DbResult<(
     .map_err(e)
 }
 
-/// Put every page of `book` in `split`. Returns the pages moved.
 pub fn set_book_split(conn: &Connection, book: &str, split: &str) -> DbResult<usize> {
     if split.trim().is_empty() {
         return Err("a split needs a name".into());
@@ -1234,7 +1127,6 @@ pub fn set_book_split(conn: &Connection, book: &str, split: &str) -> DbResult<us
     .map_err(e)
 }
 
-/// The split names in use, most pages first.
 pub fn split_names(conn: &Connection) -> DbResult<Vec<String>> {
     let mut st = conn
         .prepare("SELECT split FROM pages GROUP BY split ORDER BY COUNT(*) DESC")
@@ -1243,16 +1135,13 @@ pub fn split_names(conn: &Connection) -> DbResult<Vec<String>> {
     rows.collect::<Result<_, _>>().map_err(e)
 }
 
-/// A stable number in 0..1 for a book id (FNV-1a, mixed), so the same books land
-/// in the same split on every machine and every run.
+// Must stay stable across machines and runs (changing it reshuffles splits); the SplitMix64 finish spreads FNV's near-equal high bits.
 pub fn book_fraction(book: &str) -> f64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in book.bytes() {
         h ^= b as u64;
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
-    // FNV's high bits barely change between similar names (book-1,
-    // book-2, …): a SplitMix64 finish spreads them.
     h ^= h >> 30;
     h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     h ^= h >> 27;
@@ -1261,10 +1150,8 @@ pub fn book_fraction(book: &str) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// How [`assign_splits`] divides books.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitPlan {
-    /// Books in this split are reassigned (`new`, by default).
     pub from: String,
     pub dev: (String, f64),
     pub test: (String, f64),
@@ -1282,9 +1169,6 @@ impl Default for SplitPlan {
     }
 }
 
-/// Give every book of split `plan.from` a split by a stable hash of its id
-/// (whole books, so no book straddles two splits). Returns (book, split)
-/// for each book; with `dry_run` nothing is written.
 pub fn assign_splits(
     conn: &mut Connection,
     plan: &SplitPlan,
@@ -1326,8 +1210,6 @@ pub fn assign_splits(
     Ok(out)
 }
 
-/// The status a page had before it was excluded or flagged: the last saved
-/// status other than those two, from the page's event log.
 pub fn status_before_flag(conn: &Connection, key: &str) -> DbResult<Option<ReviewStatus>> {
     let mut st = conn
         .prepare_cached("SELECT payload FROM events WHERE page_key = ?1 ORDER BY id DESC")
@@ -1350,7 +1232,6 @@ pub fn status_before_flag(conn: &Connection, key: &str) -> DbResult<Option<Revie
     Ok(None)
 }
 
-/// Books left out of training.
 pub fn excluded_books(conn: &Connection) -> DbResult<std::collections::HashSet<String>> {
     Ok(book_flags(conn)?
         .into_iter()
@@ -1359,9 +1240,6 @@ pub fn excluded_books(conn: &Connection) -> DbResult<std::collections::HashSet<S
         .collect())
 }
 
-// --- boxes that repeat on every page -------------------------------------------
-
-/// How closely a box must match the selected one in position and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tolerance {
     Tight,
@@ -1378,7 +1256,6 @@ impl Tolerance {
         }
     }
 
-    /// (vertical centre within this many box heights, height ratio, width ratio)
     fn limits(self) -> (f64, f64, f64) {
         match self {
             Tolerance::Tight => (0.5, 1.3, 2.0),
@@ -1388,11 +1265,8 @@ impl Tolerance {
     }
 }
 
-/// The classes a running head or page number gets confused with: heading,
-/// running head, running foot, page number, and `abandon`.
 pub const FURNITURE_FAMILY: [u8; 5] = [1, 2, 3, 4, ABANDON];
 
-/// A box elsewhere in the book that sits where `template` sits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimilarBox {
     pub id: String,
@@ -1400,10 +1274,6 @@ pub struct SimilarBox {
     pub class_id: u8,
 }
 
-/// Whether `b` on a `w`×`h` page matches `t` on a `tw`×`th` page: the same
-/// vertical position (relative to the page) and a similar height, and a width
-/// in the same range. Horizontal position is free: running heads alternate
-/// sides on facing pages, and their titles differ in length.
 pub fn is_similar(t: &Box2, tw: f64, th: f64, b: &Box2, w: f64, h: f64, tol: Tolerance) -> bool {
     let (ky, rh, rw) = tol.limits();
     let (tcy, bcy) = ((t.y0 + t.y1) / 2.0 / th, (b.y0 + b.y1) / 2.0 / h);
@@ -1416,7 +1286,6 @@ pub fn is_similar(t: &Box2, tw: f64, th: f64, b: &Box2, w: f64, h: f64, tol: Tol
     (tcy - bcy).abs() <= ky * tht.max(0.01) && ratio(tht, bh) <= rh && ratio(twd, bw) <= rw
 }
 
-/// Boxes in `book` of `classes` that match `template` (on a `tw`×`th` page).
 pub fn similar_boxes(
     conn: &Connection,
     book: &str,
@@ -1462,7 +1331,6 @@ pub fn similar_boxes(
     Ok(out)
 }
 
-/// Every measured paper tone, by book.
 pub fn book_tones(conn: &Connection) -> DbResult<std::collections::HashMap<String, Tone>> {
     let mut st = conn
         .prepare("SELECT book_id, r, g, b, lightness, yellowness, pages FROM book_tone")
@@ -1502,8 +1370,6 @@ pub fn set_book_tone(conn: &Connection, book: &str, t: &Tone) -> DbResult<()> {
     .map_err(e)
 }
 
-/// Books with no measured tone, each with up to `per_book` page images
-/// spread over the middle of the book (covers and end papers left out).
 pub fn tone_samples(conn: &Connection, per_book: usize) -> DbResult<Vec<(String, Vec<PathBuf>)>> {
     let mut st = conn
         .prepare(
@@ -1524,7 +1390,6 @@ pub fn tone_samples(conn: &Connection, per_book: usize) -> DbResult<Vec<(String,
         let k = per_book.min(n).max(1);
         let picks: Vec<PathBuf> = (0..k)
             .map(|i| {
-                // Evenly over 15%..85% of the book.
                 let f = if k == 1 {
                     0.5
                 } else {
@@ -1549,24 +1414,13 @@ pub fn tone_samples(conn: &Connection, per_book: usize) -> DbResult<Vec<(String,
     Ok(out)
 }
 
-// --- bulk class conversion ---------------------------------------------------
-
-/// Where on the page a box sits. Narrows a bulk conversion to boxes that are
-/// all the same thing: YOLO files running heads, page numbers, footnotes and
-/// marginal notes under the one `abandon` class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
     All,
-    /// Centre in the top 15% of the page (and not large).
     Top,
-    /// Centre in the bottom 15% of the page (and not large).
     Bottom,
-    /// Under a quarter of the page wide, centred in the outer fifth on
-    /// either side, and in neither band.
     Margins,
-    /// At least 4% of the page area: mostly footnote blocks.
     Large,
-    /// None of the above.
     Other,
 }
 
@@ -1591,8 +1445,6 @@ impl Region {
         }
     }
 
-    /// Whether a box on a `w`×`h` page is in this region; the same rule as
-    /// [`Region::sql`].
     pub fn contains(self, b: &Box2, w: f64, h: f64) -> bool {
         let top = b.y0 + b.y1 < 0.30 * h;
         let bottom = b.y0 + b.y1 > 1.70 * h;
@@ -1608,7 +1460,6 @@ impl Region {
         }
     }
 
-    /// The rule over `a` (annotation) and `p` (page).
     fn sql(self) -> String {
         const TOP: &str = "(a.y0 + a.y1 < 0.30 * p.height)";
         const BOTTOM: &str = "(a.y0 + a.y1 > 1.70 * p.height)";
@@ -1627,9 +1478,6 @@ impl Region {
     }
 }
 
-/// The pages a bulk operation may touch: the queue's filter without its
-/// status and class parts (a conversion is about boxes, whatever the page's
-/// review status).
 fn scope_sql(filter: &PageFilter) -> (String, Vec<String>) {
     let mut f = filter.clone();
     f.statuses.clear();
@@ -1638,8 +1486,6 @@ fn scope_sql(filter: &PageFilter) -> (String, Vec<String>) {
     f.where_clause()
 }
 
-/// Boxes of class `from` within the scope: `(region, boxes, pages)` for each
-/// region, `Region::All` first. One pass over the class's boxes.
 pub fn count_by_region(
     conn: &Connection,
     filter: &PageFilter,
@@ -1681,10 +1527,7 @@ pub struct BulkResult {
     pub pages: i64,
 }
 
-/// Convert every `from` box in the scope and region to `to` in one
-/// transaction, logged in `bulk_ops` so [`undo_bulk`] can restore it. Each
-/// page touched gets a new revision and an event. The caller flushes its
-/// writer first and reloads any page it holds in memory afterwards.
+// Caller flushes the writer first and reloads in-memory pages afterwards.
 pub fn convert_class(
     conn: &mut Connection,
     filter: &PageFilter,
@@ -1740,7 +1583,6 @@ pub fn convert_class(
     })
 }
 
-/// One box's class change in a bulk relabel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassChange {
     pub id: String,
@@ -1749,8 +1591,6 @@ pub struct ClassChange {
     pub to: u8,
 }
 
-/// Apply class changes as one logged bulk change (undoable with
-/// [`undo_bulk`]); a box whose class is no longer `from` is skipped.
 pub fn apply_class_changes(
     conn: &mut Connection,
     description: &str,
@@ -1801,7 +1641,6 @@ pub fn apply_class_changes(
     })
 }
 
-/// New revision and an event for every page in a bulk operation.
 fn touch_pages(tx: &rusqlite::Transaction<'_>, op_id: i64, now: i64, kind: &str) -> DbResult<i64> {
     tx.execute(
         &format!(
@@ -1823,7 +1662,6 @@ fn touch_pages(tx: &rusqlite::Transaction<'_>, op_id: i64, now: i64, kind: &str)
     .map(|n| n as i64)
 }
 
-/// The most recent bulk conversion not yet undone: `(id, description, boxes)`.
 pub fn last_bulk_op(conn: &Connection) -> DbResult<Option<(i64, String, i64)>> {
     conn.query_row(
         "SELECT id, description, boxes FROM bulk_ops WHERE undone = 0 ORDER BY id DESC LIMIT 1",
@@ -1834,9 +1672,7 @@ pub fn last_bulk_op(conn: &Connection) -> DbResult<Option<(i64, String, i64)>> {
     .map_err(e)
 }
 
-/// Undo a bulk conversion. Each box it converted that still has the class it
-/// was given goes back to its old class; a box reclassified since keeps the
-/// later edit, and a deleted box stays deleted. Returns the boxes restored.
+// A box reclassified since keeps the later edit; a deleted box stays deleted.
 pub fn undo_bulk(conn: &mut Connection, op_id: i64) -> DbResult<i64> {
     let tx = conn.transaction().map_err(e)?;
     let n = tx
@@ -1859,11 +1695,9 @@ pub fn undo_bulk(conn: &mut Connection, op_id: i64) -> DbResult<i64> {
     Ok(n)
 }
 
-// --- writer thread ---------------------------------------------------------
-
+// Commits in order; queued snapshots of one page coalesce (newest wins); each committed revision is acked; Flush replies once all earlier requests are committed.
 pub enum WriteRequest {
     Save(PageSave),
-    /// Reply once everything before this request is committed.
     Flush(Sender<()>),
 }
 
@@ -1880,9 +1714,6 @@ pub enum WriteAck {
     },
 }
 
-/// The dedicated writer: commits page snapshots in order, coalescing
-/// queued snapshots of the same page (only the newest is written), and
-/// acknowledges each committed revision.
 pub struct Writer {
     tx: Option<Sender<WriteRequest>>,
     pub acks: Receiver<WriteAck>,
@@ -1911,7 +1742,6 @@ impl Writer {
         }
     }
 
-    /// Block until every save sent so far is committed.
     pub fn flush(&self) {
         if let Some(tx) = &self.tx {
             let (reply, wait) = channel();
@@ -1921,7 +1751,6 @@ impl Writer {
         }
     }
 
-    /// Commit everything and stop the thread.
     pub fn shutdown(&mut self) {
         self.tx.take();
         if let Some(h) = self.handle.take() {
@@ -1936,8 +1765,6 @@ impl Drop for Writer {
     }
 }
 
-/// The writer thread's loop: commits each batch of queued requests until the
-/// channel closes.
 fn run_writer(
     conn: &mut Connection,
     rx: &Receiver<WriteRequest>,
@@ -1945,8 +1772,6 @@ fn run_writer(
     wake: &impl Fn(),
 ) {
     while let Ok(first) = rx.recv() {
-        // Gather everything already queued, newest snapshot per page wins,
-        // order of first appearance kept.
         let mut batch: Vec<WriteRequest> = vec![first];
         while let Ok(more) = rx.try_recv() {
             batch.push(more);
@@ -1978,11 +1803,9 @@ fn run_writer(
             let _ = f.send(());
         }
     }
-    // Channel closed: checkpoint so the WAL does not grow unbounded.
     let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
 }
 
-/// Add `s` to the batch, replacing an older snapshot of the same page in place.
 fn keep_newest_save(saves: &mut Vec<PageSave>, s: PageSave) {
     let Some(existing) = saves.iter_mut().find(|x| x.page_key == s.page_key) else {
         saves.push(s);

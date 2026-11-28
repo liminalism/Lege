@@ -10,34 +10,20 @@ use crate::vision::onnx::types::{
 };
 use crate::vision::reference;
 
-/// Wraps `linear_grid` into the `[u32; 3]` shape StepSpec stores.
 fn grid(groups: usize) -> [u32; 3] {
     let (x, y, z) = linear_grid(groups);
     [x, y, z]
 }
 
-/// A single GPU dispatch step: which shader, which buffers, precomputed params.
 pub(crate) struct StepSpec {
     pub wgsl: &'static str,
-    /// Number of read-only input bindings (bindings 0..n_read_inputs).
     pub n_read_inputs: usize,
-    /// Tensor buffer names to bind as read-only inputs (binding order matches).
     pub input_buf_names: Vec<String>,
-    /// Tensor buffer name to bind as the read_write output.
     pub output_buf_name: String,
-    /// Pre-computed params bytes (passed as a storage buffer).
     pub params: Vec<u8>,
-    /// dispatch_workgroups(x, y, z).
     pub dispatch: [u32; 3],
 }
 
-/// Decomposes a PlannedOp into zero or more StepSpecs.
-///
-/// Returns an empty Vec for ops that are purely metadata (Identity, Reshape) —
-/// the caller must record the output as an alias of the input buffer.
-///
-/// `dummy_bias_name` is the name of a pre-allocated 1-element zero buffer used
-/// for Conv ops that have no bias tensor.
 pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<StepSpec>> {
     let in_shapes: Vec<Vec<usize>> = op
         .input_shapes
@@ -51,13 +37,11 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
         .collect();
 
     match &op.kind {
-        // ── No GPU work: caller records alias ─────────────────────────────
         PlannedOpKind::Unary(UnaryKind::Identity)
         | PlannedOpKind::Reshape { .. }
         | PlannedOpKind::Unsqueeze { .. }
         | PlannedOpKind::Squeeze { .. } => Ok(vec![]),
 
-        // ── Winograd F(2,3) input transform ──────────────────────────────
         PlannedOpKind::WinogradInputTransform => {
             let xs = &in_shapes[0];
             let cin = xs[1];
@@ -77,7 +61,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Winograd F(2,3) batched 16-GEMM ──────────────────────────────
         PlannedOpKind::WinogradBatchedGemm => {
             let us = &in_shapes[0];
             let vs = &in_shapes[1];
@@ -95,7 +78,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Winograd F(2,3) output transform ─────────────────────────────
         PlannedOpKind::WinogradOutputTransform { use_bias, .. } => {
             let ms = &in_shapes[0];
             let ys = &out_shapes[0];
@@ -128,11 +110,8 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Sigmoid ───────────────────────────────────────────────────────
         PlannedOpKind::Unary(UnaryKind::Sigmoid) => {
             let len = in_shapes[0].iter().product::<usize>();
-            // Use vec4 when the element count is 4-aligned; the fuse logic in
-            // compiled.rs detects this pointer and picks SILU_VEC4_WGSL instead.
             let (wgsl, p, disp) = if len % 4 == 0 {
                 let len4 = (len / 4) as u32;
                 (
@@ -157,7 +136,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Pointwise activations (Relu / HardSwish / HardSigmoid / Sqrt / Erf / Pow) ─
         PlannedOpKind::Unary(
             kind @ (UnaryKind::Relu
             | UnaryKind::HardSwish
@@ -198,7 +176,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── GlobalAveragePool ─────────────────────────────────────────────
         PlannedOpKind::GlobalAveragePool => {
             let shape = &in_shapes[0];
             if shape.len() < 2 {
@@ -216,7 +193,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Gemm (2D matmul + bias) ───────────────────────────────────────
         PlannedOpKind::Gemm {
             alpha,
             beta,
@@ -232,7 +208,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             dummy_bias_name,
         ),
 
-        // ── Elementwise binary ────────────────────────────────────────────
         PlannedOpKind::Elementwise(k) => {
             let out_shape = reference::broadcast_shape(&in_shapes[0], &in_shapes[1])
                 .map_err(|e| anyhow::anyhow!("elemwise compile: {e}"))?;
@@ -245,7 +220,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
                 ElementwiseKind::Max => 4,
             };
 
-            // vec4 fast path: same-shape (no broadcast), element count 4-aligned.
             if in_shapes[0] == out_shape && in_shapes[1] == out_shape && num_elems % 4 == 0 {
                 let len4 = (num_elems / 4) as u32;
                 return Ok(vec![StepSpec {
@@ -258,7 +232,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
                 }]);
             }
 
-            // General broadcast path (scalar).
             let rank = out_shape.len();
             if rank > 6 {
                 bail!("elemwise compile: rank {rank} > 6");
@@ -283,7 +256,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Transpose ─────────────────────────────────────────────────────
         PlannedOpKind::Transpose { perm } => {
             let shape = &in_shapes[0];
             let rank = shape.len();
@@ -313,7 +285,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Concat: one sub-dispatch per input ────────────────────────────
         PlannedOpKind::Concat { axis } => {
             let axis = *axis;
             let out_shape = &out_shapes[0];
@@ -347,7 +318,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             Ok(steps)
         }
 
-        // ── Split: one sub-dispatch per output ────────────────────────────
         PlannedOpKind::Split { axis, sizes } => {
             let axis = *axis;
             let in_shape = &in_shapes[0];
@@ -382,7 +352,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             Ok(steps)
         }
 
-        // ── Slice ─────────────────────────────────────────────────────────
         PlannedOpKind::Slice {
             axes,
             starts,
@@ -429,10 +398,8 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Conv2d ────────────────────────────────────────────────────────
         PlannedOpKind::Conv2d(plan) => conv2d_steps(op, plan, &in_shapes, dummy_bias_name),
 
-        // ── MaxPool2d / AvgPool2d ─────────────────────────────────────────
         PlannedOpKind::MaxPool2d(plan) | PlannedOpKind::AvgPool2d(plan) => {
             let wgsl = if matches!(op.kind, PlannedOpKind::AvgPool2d(_)) {
                 super::maxpool::AVGPOOL2D_WGSL
@@ -461,9 +428,7 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
                 kw,
                 plan.strides[1],
             )?;
-            // Include N as well as C/H/W. The shader treats N*C as one flat
-            // channel axis, so this also makes the supported batched rec graphs
-            // compute every sample instead of only batch zero.
+            // Include N: the shader treats N*C as one flat channel axis.
             let num_out = s[0] * channels * hout * wout;
             let p = [
                 num_out as u32,
@@ -491,7 +456,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── ResizeNearest ─────────────────────────────────────────────────
         PlannedOpKind::ResizeNearest { scales } => {
             let s = &in_shapes[0];
             let planes = s[0] * s[1];
@@ -520,10 +484,8 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── MatMul ────────────────────────────────────────────────────────
         PlannedOpKind::MatMul => matmul_steps(op, &in_shapes, dummy_bias_name),
 
-        // ── Fused MatMul (onnx::fuse_rewrite) ─────────────────────────────
         PlannedOpKind::FusedMatMul {
             alpha,
             trans_b,
@@ -547,7 +509,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }
         }
 
-        // ── LayerNorm (onnx::fuse_rewrite) ────────────────────────────────
         PlannedOpKind::LayerNorm { axis, epsilon } => {
             let s = &in_shapes[0];
             let outer: usize = s[..*axis].iter().product();
@@ -565,7 +526,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        // ── Softmax ───────────────────────────────────────────────────────
         PlannedOpKind::Softmax { axis } => {
             let s = &in_shapes[0];
             let axis = *axis;
@@ -574,7 +534,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             let inner: usize = s[axis + 1..].iter().product();
             let row_count = outer * inner;
             let p = [row_count as u32, dim as u32, inner as u32, 0u32];
-            // Wide rows get a workgroup each; narrow rows keep one thread per row.
             let (wgsl, dispatch) = if dim >= 128 {
                 (super::softmax::SOFTMAX_ROW_WGSL, grid(row_count))
             } else {
@@ -705,7 +664,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             let inner = shape[*axis + 1..].iter().product::<usize>();
             let num_out = outer * inner;
             let is_mean = u32::from(*mean);
-            // Long reductions get a workgroup each; short ones keep one thread per output.
             let (wgsl, dispatch) = if axis_dim >= 128 {
                 (super::extra::REDUCESUM_ROW_WGSL, grid(num_out))
             } else {
@@ -852,7 +810,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             let dim = s[*axis];
             let inner = s[*axis + 1..].iter().product::<usize>();
             let total = outer * dim * inner;
-            // One step per requested output: values, then indices.
             Ok(op
                 .outputs
                 .iter()
@@ -906,8 +863,6 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
     }
 }
 
-/// Gemm (2D matmul + bias): the tiled kernel when it applies, else the
-/// naive Gemm shader.
 fn gemm_steps(
     op: &PlannedOp,
     in_shapes: &[Vec<usize>],
@@ -998,7 +953,6 @@ fn gemm_steps(
     }])
 }
 
-/// Conv2d: picks the specialized kernel for the convolution's shape.
 fn conv2d_steps(
     op: &PlannedOp,
     plan: &Conv2dPlan,
@@ -1039,8 +993,7 @@ fn conv2d_steps(
         dummy_bias_name.to_owned()
     };
 
-    // Optimized kernels below assume batch 1; route N>1 to the
-    // batch-aware naive convolution.
+    // Optimized conv kernels assume N=1; only the naive CONV2D_WGSL is batch-aware.
     if n > 1 {
         let cout_per_group = cout / group;
         let num_out = n * cout * hout * wout;
@@ -1075,12 +1028,9 @@ fn conv2d_steps(
         }]);
     }
 
-    // 1×1, group=1, no padding, no dilation → tiled GEMM
     if kh == 1 && kw == 1 && group == 1 && plan.pads == [0, 0, 0, 0] && plan.dilations == [1, 1] {
         let s1 = plan.strides == [1, 1] && hin == hout && win == wout;
         let plane = hout * wout;
-        // vec4 path when both contraction (cin) and plane are 4-aligned,
-        // so the buffers can be viewed as array<vec4<f32>>.
         let gemm_wgsl = if cin % 4 == 0 && plane % 4 == 0 {
             super::conv::CONV1X1_GEMM_S1_VEC4_WGSL
         } else {
@@ -1132,7 +1082,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // Depthwise 3×3 → one output element per invocation, no shared barriers.
     if kh == 3
         && kw == 3
         && group == cin
@@ -1164,7 +1113,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // Group=1 3×3 stride-1 dilation-1 → 2×2 spatial × 8-channel register tile.
     if kh == 3 && kw == 3 && group == 1 && plan.strides == [1, 1] && plan.dilations == [1, 1] {
         let p = [
             cout as u32,
@@ -1191,9 +1139,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // 3×3 stride-1, dilation 2..5: 2×2 spatial × 8-channel register tile
-    // (32 accumulators), same arithmetic intensity as the s1d1 tile. Patch
-    // (32+2d)² (d=5→42²=1764) fits the 1764-float smem budget.
     let dil = plan.dilations[0];
     if kh == 3
         && kw == 3
@@ -1203,8 +1148,6 @@ fn conv2d_steps(
         && dil >= 2
         && dil <= super::conv::CONV3X3_DIL_MAX
     {
-        // The shader's workgroup smem is sized for the max routed dilation;
-        // a relaxed ceiling without a matching array resize is silent UB.
         debug_assert!(
             (32 + 2 * dil as usize).pow(2) <= super::conv::CONV3X3_DIL_SMEM,
             "CONV3X3_CO8_SP2X2_DIL smem overflow at dil={dil}"
@@ -1235,7 +1178,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // Group=1 3×3 → shared-memory tiled direct conv, eight output channels per workgroup.
     if kh == 3 && kw == 3 && group == 1 && super::conv::conv3x3_tile_patch_fits(plan) {
         let p = [
             cout as u32,
@@ -1268,8 +1210,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // 5×5 stride-1 dilation-1: 2×2 spatial × 8ch register tile (32 accumulators).
-    // 36×36 smem = 1296 floats (exact same budget as generic 5×5 kernel).
     if kh == 5 && kw == 5 && group == 1 && plan.strides == [1, 1] && plan.dilations == [1, 1] {
         let p = [
             cout as u32,
@@ -1296,9 +1236,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // 5×5 stride-1, dilation 2..3: 2×2 spatial × 8ch (32 accumulators per
-    // thread), same arithmetic intensity as the d1 tile. Patch (32+4d)²
-    // (d=2→40²=1600, d=3→44²=1936) fits the 1936-float smem budget.
     let dil = plan.dilations[0];
     if kh == 5
         && kw == 5
@@ -1308,8 +1245,6 @@ fn conv2d_steps(
         && dil >= 2
         && dil <= super::conv::CONV5X5_DIL_MAX
     {
-        // The shader's workgroup smem is sized for the max routed dilation;
-        // a relaxed ceiling without a matching array resize is silent UB.
         debug_assert!(
             (32 + 4 * dil as usize).pow(2) <= super::conv::CONV5X5_DIL_SMEM,
             "CONV5X5_CO8_SP2X2_DIL smem overflow at dil={dil}"
@@ -1340,7 +1275,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // Group=1 5×5 → shared-memory tiled direct conv, eight output channels per workgroup.
     if kh == 5 && kw == 5 && group == 1 {
         let p = [
             cout as u32,
@@ -1373,7 +1307,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // 3×3 → shared-memory tiled direct conv
     if kh == 3 && kw == 3 && super::conv::conv3x3_tile_patch_fits(plan) {
         let p = [
             cout as u32,
@@ -1407,7 +1340,6 @@ fn conv2d_steps(
         }]);
     }
 
-    // Fallback: naive direct convolution (batch 1 here; N>1 handled above)
     let cout_per_group = cout / group;
     let num_out = cout * hout * wout;
     let p = [
@@ -1441,15 +1373,11 @@ fn conv2d_steps(
     }])
 }
 
-/// MatMul: the tiled kernel when it applies, else the batched naive shader.
 fn matmul_steps(
     op: &PlannedOp,
     in_shapes: &[Vec<usize>],
     dummy_bias_name: &str,
 ) -> Result<Vec<StepSpec>> {
-    // ONNX 1-D operand promotion (lhs [k]->[1,k], rhs [k]->[k,1]). The
-    // squeezed output has the same contiguous element layout as the
-    // promoted [.,m,n], so the kernel writes the right buffer either way.
     let (lhs, rhs) = {
         let l = &in_shapes[0];
         let r = &in_shapes[1];
@@ -1519,7 +1447,7 @@ fn norm_slice(idx: i64, dim: usize) -> usize {
     }
 }
 
-/// Epilogue of a tiled MatMul step: `act(alpha · acc + bias) + residual`.
+// act(alpha * acc + bias) + residual: the residual is added after the activation.
 struct TiledEpilogue {
     alpha: f32,
     trans_b: bool,
@@ -1540,16 +1468,12 @@ impl TiledEpilogue {
     }
 }
 
-/// One tiled-kernel step for a numpy-batched MatMul (`op.inputs[0..2]`), or
-/// `None` when the shape is outside what the tiled kernel dispatches.
 fn tiled_matmul_step(
     op: &PlannedOp,
     in_shapes: &[Vec<usize>],
     epi: TiledEpilogue,
     dummy_bias_name: &str,
 ) -> Result<Option<StepSpec>> {
-    // ONNX 1-D operand promotion (lhs [k]->[1,k], rhs [k]->[k,1]). The squeezed
-    // output has the same contiguous element layout as the promoted [.,m,n].
     let l = &in_shapes[0];
     let r = &in_shapes[1];
     let lhs = if l.len() == 1 {

@@ -90,7 +90,6 @@ fn lower_node(
                 "kernel_shape",
                 [input_shapes[1][2], input_shapes[1][3]],
             )?;
-            // Resolve auto_pad (SAME_*/VALID) into explicit pads for the kernel.
             let pads = super::shape::resolve_auto_pad(
                 attr_string(node, "auto_pad").as_deref().unwrap_or("NOTSET"),
                 &input_shapes[0],
@@ -185,7 +184,6 @@ fn lower_node(
             }
         }
         "Pow" => {
-            // The exponent is a constant scalar (e.g. 2.0) materialized as input[1].
             let exponent = const_f32(tensor_consts, &node.get_input()[1])
                 .and_then(|values| values.first().copied())
                 .context("Pow exponent must be a constant scalar for lowering")?;
@@ -302,8 +300,6 @@ fn lower_node(
             if attr_i64(node, "ceil_mode").unwrap_or(0) != 0 {
                 bail!("AveragePool only supports ceil_mode=0");
             }
-            // count_include_pad=0 (default): divide by the count of valid (in-bounds)
-            // window elements. We only implement that mode.
             if attr_i64(node, "count_include_pad").unwrap_or(0) != 0 {
                 bail!("AveragePool only supports count_include_pad=0");
             }
@@ -420,7 +416,6 @@ fn lower_node(
             }
         }
         "ReduceSum" => {
-            // axes provided as input[1] (opset 13+); single axis supported.
             let axes = const_i64(tensor_consts, &node.get_input()[1])
                 .context("ReduceSum axes must be constant for lowering")?;
             if axes.len() != 1 {
@@ -433,7 +428,6 @@ fn lower_node(
             }
         }
         "ReduceMean" => {
-            // opset-11 form: axes as an attribute; single axis supported.
             let axes = attr_i64s(node, "axes")
                 .context("ReduceMean axes attribute is required for lowering")?;
             if axes.len() != 1 {
@@ -469,7 +463,6 @@ fn lower_node(
         op => bail!("lowering is not implemented for op {op}"),
     };
 
-    // Strip constant-parameter inputs down to just the runtime data tensor.
     let (inputs, input_shapes) = match &kind {
         PlannedOpKind::Split { .. }
         | PlannedOpKind::Reshape { .. }
@@ -513,11 +506,6 @@ fn lower_node(
     })
 }
 
-/// Builds the pooling plan shared by MaxPool and AveragePool, resolving
-/// `auto_pad` against the concrete input shape exactly as Conv does. Paddle
-/// exports lean on `SAME_UPPER` for the stride-1 2x2 windows in PP-OCRv6's stem,
-/// where dropping the padding would silently shrink the feature map by a pixel
-/// and only surface later as a Concat mismatch.
 fn pool_plan(node: &NodeProto, input_shape: &[i64]) -> Result<Pool2dPlan> {
     let kernel_shape = attr_i64_array::<2>(node, "kernel_shape", [1, 1])?;
     let strides = attr_i64_array::<2>(node, "strides", [1, 1])?;

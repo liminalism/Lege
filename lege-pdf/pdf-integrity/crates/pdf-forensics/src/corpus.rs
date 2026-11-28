@@ -26,7 +26,7 @@ pub struct CorpusManifest {
     pub schema_version: u32,
     /// All producer families in scope, including families not yet collected.
     pub producer_families: Vec<String>,
-    /// Collected samples. Paths are relative to the corpus directory.
+    /// Collected samples.
     pub documents: Vec<CorpusDocument>,
 }
 
@@ -44,7 +44,7 @@ pub struct CorpusDocument {
     pub sha256: String,
 }
 
-/// What happened to one sample. Invalid samples remain visible in the report.
+/// What happened to one sample.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SampleMeasurement {
     /// The curator's label and expected identity.
@@ -77,7 +77,6 @@ pub struct ProducerMeasurement {
     /// Every emitted code, including weak signals, counted per document.
     pub documents_by_code: BTreeMap<String, usize>,
     /// Directly measured budget: at most one review document per 200.
-    /// `None` means the sample is too small to assess the budget.
     pub within_review_budget: Option<bool>,
 }
 
@@ -90,14 +89,11 @@ pub struct CorpusSweepReport {
     pub producers: BTreeMap<String, ProducerMeasurement>,
     /// Input outcomes in manifest order.
     pub samples: Vec<SampleMeasurement>,
-    /// Corpus collection gate; requires eight families of 200 usable samples
-    /// and no excluded inputs. It says nothing about heuristic effectiveness.
+    /// Corpus collection gate; requires eight families of 200 usable samples and no excluded inputs.
     pub corpus_ready: bool,
-    /// The M5 heuristic layer evaluated by this build. Empty until heuristics
-    /// are implemented and validated; baseline M1–M4 findings are still counted.
+    /// The M5 heuristic layer evaluated by this build.
     pub evaluated_heuristics: Vec<String>,
-    /// Always false while the heuristic registry is empty. Zero findings from
-    /// an absent detector must never satisfy M5's acceptance check.
+    /// Always false while the heuristic registry is empty: zero findings from an absent detector never satisfy M5.
     pub m5_false_positive_acceptance_satisfied: bool,
     /// Reasons M5 cannot yet be claimed complete.
     pub limitations: Vec<String>,
@@ -154,9 +150,6 @@ pub fn validate_manifest(manifest: &CorpusManifest) -> Result<(), String> {
 }
 
 /// Read `root/manifest.json` and audit every labeled sample, read-only.
-///
-/// Invalid manifests and root I/O errors return errors. Per-file failures are
-/// recorded as exclusions so a failed file cannot silently lower a rate.
 pub fn sweep_corpus(root: &Path) -> Result<CorpusSweepReport, String> {
     let manifest_path = root.join("manifest.json");
     let manifest: CorpusManifest = serde_json::from_slice(

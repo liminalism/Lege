@@ -1,5 +1,3 @@
-/// Document model for EPUB output — stubs, not yet wired into the pipeline.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockKind {
     Title,
@@ -37,7 +35,7 @@ impl BlockKind {
 #[derive(Debug, Clone)]
 pub struct TextWord {
     pub text: String,
-    /// [x1, y1, x2, y2] in page-global high-res pixel space
+    // [x1, y1, x2, y2] in page-global high-res pixel space (all bboxes here).
     pub bbox: [u32; 4],
     pub confidence: Option<f32>,
 }
@@ -45,7 +43,6 @@ pub struct TextWord {
 #[derive(Debug, Clone)]
 pub struct TextLine {
     pub text: String,
-    /// [x1, y1, x2, y2] in page-global high-res pixel space
     pub bbox: [u32; 4],
     pub words: Vec<TextWord>,
 }
@@ -53,7 +50,6 @@ pub struct TextLine {
 #[derive(Debug, Clone)]
 pub struct TextBlock {
     pub kind: BlockKind,
-    /// [x1, y1, x2, y2] in page-global high-res pixel space
     pub bbox: [u32; 4],
     pub lines: Vec<TextLine>,
     pub indent_px: u32,
@@ -62,10 +58,6 @@ pub struct TextBlock {
 }
 
 impl TextBlock {
-    /// Join the block's lines into a single paragraph string. A line ending in a
-    /// hyphen is treated as a soft line-break inside a word and is joined to the
-    /// next line without a space (the hyphen removed); otherwise lines are joined
-    /// with a single space.
     pub fn paragraph_text(&self) -> String {
         let mut out = String::new();
         for line in &self.lines {
@@ -77,9 +69,7 @@ impl TextBlock {
                 out.push_str(trimmed);
                 continue;
             }
-            // De-hyphenate: a trailing hyphen before another line usually splits a
-            // single word. Only repair when the preceding char is alphabetic so we
-            // do not eat intentional dashes (e.g. ranges, em-dash-as-hyphen).
+            // Only after a letter, so ranges and dashes are not joined.
             if should_dehyphenate(&out, line) {
                 out.pop();
                 out.push_str(trimmed);
@@ -91,14 +81,11 @@ impl TextBlock {
         out
     }
 
-    /// True when the block carries no recognizable text.
     pub fn is_empty(&self) -> bool {
         self.lines.iter().all(|l| l.text.trim().is_empty())
     }
 }
 
-/// True when `current` (the paragraph built so far) ends in a soft hyphen that
-/// `next_line` continues, so the two should be joined without a space.
 fn should_dehyphenate(current: &str, next_line: &TextLine) -> bool {
     if !current.ends_with('-') {
         return false;
@@ -124,7 +111,6 @@ fn should_dehyphenate(current: &str, next_line: &TextLine) -> bool {
 pub struct PageText {
     pub page_index: usize,
     pub blocks: Vec<TextBlock>,
-    /// Page dimensions
     pub width_px: u32,
     pub height_px: u32,
 }

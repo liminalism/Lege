@@ -10,12 +10,9 @@ const STATUS_STARTED: &str = "started";
 const STATUS_COMPLETED: &str = "completed";
 const STATUS_FAILED: &str = "failed";
 
-/// How many history entries (and matching per-run log files) are retained.
-/// Pruning happens when a terminal entry is recorded — the end of a run, when
-/// the log is being written anyway — never at startup, so launches stay cheap.
+// Pruned when a terminal entry is recorded, never at startup.
 pub const MAX_LOG_ENTRIES: usize = 30;
 
-/// Output container format.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OutputFormat {
     #[default]
@@ -41,13 +38,11 @@ impl std::fmt::Display for OutputFormat {
     }
 }
 
-/// How the page's text was written (CCITT4/JBIG2/truetyping)
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CompressionType {
     #[default]
     Ccitt4,
     Jbig2,
-    /// An embedded per-book TrueType font, not a raster codec.
     Truetyping,
 }
 
@@ -72,7 +67,6 @@ impl std::fmt::Display for CompressionType {
     }
 }
 
-/// Image format types (JPEG/JPEG2000/None) - applies globally to non-binarized images
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CoverImageType {
     Jpeg,
@@ -102,7 +96,6 @@ impl std::fmt::Display for CoverImageType {
     }
 }
 
-/// Image processing types (Dithered/Original/No Layout Detection)
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ImageProcessingType {
     #[default]
@@ -126,14 +119,12 @@ impl std::fmt::Display for ImageProcessingType {
     }
 }
 
-/// Processing options persisted alongside each log entry.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProcessingOptions {
     pub input_path: Option<PathBuf>,
     pub output_path: Option<PathBuf>,
 
-    // Toggle options (3 groups from top row)
     pub output_format: OutputFormat,
     pub compression_type: CompressionType,
     pub cover_image_type: CoverImageType,
@@ -141,7 +132,6 @@ pub struct ProcessingOptions {
     pub ccitt4_dithered_images: bool,
     pub original_cover: bool,
 
-    // Processing options
     pub target_height: Option<u32>,
     pub target_device: Option<String>,
     pub page_range: Option<String>,
@@ -155,12 +145,10 @@ pub struct ProcessingOptions {
     pub jpeg_compat: bool,
     pub invert_input: bool,
 
-    // Margin processing options
     pub center_margins: bool,
     pub crop_margins: bool,
     pub crop_footnotes: bool,
     pub crop_free_aspect: bool,
-    // Binarization options
 }
 
 impl ProcessingOptions {
@@ -194,7 +182,6 @@ impl ProcessingOptions {
     }
 }
 
-/// Result metadata captured after processing completes.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ProcessingResult {
     pub input_filename: String,
@@ -246,10 +233,10 @@ impl ProcessingResult {
     }
 }
 
-/// Persisted log entry combining processing metadata and options.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct LogEntry {
-    pub timestamp: u64, // Unix timestamp
+    // Unix timestamp
+    pub timestamp: u64,
     #[serde(default = "default_log_status")]
     pub status: String,
     #[serde(default)]
@@ -352,29 +339,22 @@ fn log_directory() -> PathBuf {
     crate::logs_dir()
 }
 
-/// Get the path to the log file in the user data directory.
 pub fn get_log_file_path() -> PathBuf {
     let path = log_directory().join(LOG_FILE_NAME);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    // Earlier versions kept the log in the Windows ROAMING app-data dir;
-    // pull an existing history over the first time the new location is used.
     crate::migrate_legacy_roaming_file(LOG_FILE_NAME, &path);
     path
 }
 
-/// Directory holding one full worker log per run.
 pub fn run_logs_dir() -> PathBuf {
     log_directory().join("run-logs")
 }
 
-/// Path of the full per-run worker log for a run's output path. Keyed by the
-/// output file stem: GUI jobs suffix outputs with a unique id, so this maps one
-/// history entry to one log file without storing extra state in the entry.
+// Keyed by the output file stem: GUI jobs suffix outputs with a unique id.
 pub fn run_log_path_for_output(output_path: &str) -> PathBuf {
-    // Log history can be moved between operating systems. Strip either path
-    // separator before asking the host platform to identify the file stem.
+    // History moves between OSes: strip either path separator.
     let file_name = output_path
         .rsplit(['/', '\\'])
         .next()
@@ -396,8 +376,6 @@ pub fn run_log_path_for_output(output_path: &str) -> PathBuf {
     run_logs_dir().join(format!("{sanitized}.log"))
 }
 
-/// Drop history entries beyond [`MAX_LOG_ENTRIES`], deleting each dropped
-/// entry's per-run log file alongside it.
 fn prune_log_entries(entries: &mut Vec<LogEntry>) {
     if entries.len() <= MAX_LOG_ENTRIES {
         return;
@@ -408,12 +386,10 @@ fn prune_log_entries(entries: &mut Vec<LogEntry>) {
     }
 }
 
-/// Remove every per-run log file (used by the GUI's "clear log" action).
 pub fn clear_run_logs() {
     let _ = fs::remove_dir_all(run_logs_dir());
 }
 
-/// Load existing log entries from the JSON file.
 pub fn load_log_entries() -> Result<Vec<LogEntry>> {
     let log_path = get_log_file_path();
 
@@ -428,7 +404,6 @@ pub fn load_log_entries() -> Result<Vec<LogEntry>> {
     Ok(entries)
 }
 
-/// Save log entries to the JSON file.
 pub fn save_log_entries(entries: &[LogEntry]) -> Result<()> {
     let log_path = get_log_file_path();
     if let Some(parent) = log_path.parent() {
@@ -439,7 +414,6 @@ pub fn save_log_entries(entries: &[LogEntry]) -> Result<()> {
     Ok(())
 }
 
-/// Add a new log entry and save to file.
 pub fn add_log_entry(result: &ProcessingResult, options: &ProcessingOptions) -> Result<LogEntry> {
     let mut entries = load_log_entries().unwrap_or_default();
     let mut entry = LogEntry::new(result, options);
@@ -584,7 +558,6 @@ fn classify_error(error: &str) -> &'static str {
     }
 }
 
-/// Get recent log entries (up to specified count).
 pub fn get_recent_entries(count: usize) -> Vec<LogEntry> {
     load_log_entries()
         .unwrap_or_default()

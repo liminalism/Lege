@@ -1,13 +1,5 @@
-// reflow_pipeline.rs
-//
-// Raster reflow: whole-document batch pipeline.
-//
-// This is split out from `pdf_tokio_pipeline.rs` because reflow is a
-// fundamentally different execution shape (whole-document batch, single fixed
-// output canvas) from the streaming per-page pipeline. Keeping it separate
-// makes it possible to tell, by inspection, which logic belongs to the
-// streaming path vs. the reflow path — useful while tracking down why layout
-// detection behaves differently in reflow mode.
+// Raster reflow is a whole-document batch onto one fixed canvas, unlike the
+// streaming per-page pipeline in pdf_tokio_pipeline.rs.
 
 use crate::pipeline::config::PipelineConfig;
 use crate::pipeline::helper_functions::{
@@ -27,17 +19,7 @@ use image::RgbImage;
 use std::path::Path;
 use std::sync::Arc;
 
-//==============================================================================
-// Raster reflow: whole-document batch pipeline
-//==============================================================================
-
-/// Build a [`crate::reflow::RasterReflowConfig`] sized to the configured output
-/// device. Reflow re-paginates the whole document onto one fixed canvas (unlike
-/// the streaming pipeline's per-page proportional sizing), so it needs a single
-/// concrete `(width, height)` up front: a missing `target_width` falls back to
-/// the reference page's aspect ratio. `margin`/`target_text_height` are scaled
-/// from the tuned defaults — which assume a ~1072px-tall canvas — so they stay
-/// proportionate at other output resolutions.
+// Margin and text-height defaults are tuned for a ~1072 px tall canvas and scale from it.
 fn build_raster_reflow_config(
     config: &PipelineConfig,
     reference_page: &crate::reflow::SourcePageImage,
@@ -55,17 +37,12 @@ fn build_raster_reflow_config(
         }
     });
     let scale = page_height as f32 / defaults.page_height as f32;
-    // Optional tuning override: `LEGE_REFLOW_MAGNIFICATION` sets how much larger
-    // body text appears relative to the source (1.0 ≈ original relative size;
-    // higher = more dramatic, more pages). Lets the drama be tuned without a
-    // rebuild. `0` disables adaptive sizing and uses the fixed target instead.
+    // Tuning env vars (also LEGE_REFLOW_WORDGAP/MINWORDGAP): 1.0 = source-relative size, higher = bigger text, 0 = fixed target.
     let text_magnification = std::env::var("LEGE_REFLOW_MAGNIFICATION")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|m| m.is_finite() && *m >= 0.0)
         .unwrap_or(defaults.text_magnification);
-    // Tuning overrides for word segmentation (find the word-gap sweet spot
-    // without a rebuild).
     let word_gap_factor = std::env::var("LEGE_REFLOW_WORDGAP")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
@@ -90,9 +67,6 @@ fn build_raster_reflow_config(
     }
 }
 
-/// Composite one [`crate::reflow::ReflowPage`]'s placements into an RGB raster
-/// by cropping each [`crate::reflow::PlacedItem::src`] rectangle out of the
-/// original rendered source page and resizing it onto a white canvas.
 fn compose_reflow_page_raster(
     page: &crate::reflow::ReflowPage,
     sources: &crate::reflow::SourcePageSet,
@@ -126,8 +100,6 @@ fn compose_reflow_page_raster(
                     continue;
                 }
                 let crop = image::imageops::crop_imm(src_rgb, r.x, r.y, r.w, r.h).to_image();
-                // `resize_rgb_cpu` already short-circuits when the dimensions
-                // already match, so the explicit equality check is redundant.
                 crate::resize::resize_rgb_cpu(
                     &crop,
                     item.out_rect.w,
@@ -154,13 +126,9 @@ fn binarized_reflow_text_crop(
     reflow_cfg: &crate::reflow::RasterReflowConfig,
 ) -> RgbImage {
     let crop = image::imageops::crop_imm(&source.gray, rect.x, rect.y, rect.w, rect.h).to_image();
-    // `resize_gray_cpu` returns the source unchanged when it is already the
-    // requested size, so the previous equality branch is folded in.
     let resized =
         crate::resize::resize_gray_cpu(&crop, out_w, out_h, crate::resize::ResizeMethod::Bilinear);
     let threshold = if reflow_cfg.adaptive_threshold {
-        // Clamp to `ink_threshold` so faint / low-contrast crops are not flooded
-        // with false ink by Otsu (see build_ink_mask).
         crate::reflow::analyze::otsu_threshold(
             &resized,
             crate::reflow::PxRect::new(0, 0, resized.width(), resized.height()),
@@ -183,30 +151,19 @@ fn binarized_reflow_text_crop(
     rgb
 }
 
-/// How many source pages the compose pass may hold at one time. An output page
-/// normally draws from one or two source pages, so a small window keeps every
-/// page it needs resident and still bounds memory to a constant.
 const SOURCE_PAGE_WINDOW: usize = 4;
 
-/// Number of pages the body-height calibration samples across the document.
 const BODY_HEIGHT_SAMPLES: usize = 24;
 
-/// One analyzed source page: the grayscale render plus the layout hints. This
-/// is what the analysis passes keep; the RGB render is dropped at once because
-/// only the compose pass reads color.
 struct AnalyzedPage {
     page: crate::reflow::SourcePageImage,
     hints: Vec<crate::engine::Detection>,
 }
 
-/// The reflow plan: the calibrated config and the paginated document. It holds
-/// rectangles only, never pixels, so it is small for any document size.
 struct ReflowPlan {
     cfg: crate::reflow::RasterReflowConfig,
     doc: crate::reflow::ReflowDocument,
     total_source_pages: usize,
-    /// Source-space title/content boxes retained only long enough to project
-    /// them onto the repaginated output pages.
     toc_hints: Vec<(usize, crate::engine::Detection)>,
 }
 
@@ -278,8 +235,6 @@ async fn await_reflow_step<T>(
         result = future => result,
         signal = crate::pipeline::helper_functions::shutdown_signal(shutdown_rx) => {
             cancellation.cancel();
-            // Dropping the step future cannot stop a started blocking
-            // worker; wait for it to release its buffers first.
             crate::runtime_stats::drain_blocking_workers_on_cancel(stage).await;
             let message = signal.message
                 .unwrap_or_else(|| "User requested cancellation".to_string());
@@ -288,9 +243,6 @@ async fn await_reflow_step<T>(
     }
 }
 
-/// Render one source page, run layout detection on it, and map the detections
-/// into page space. `want_rgb` keeps the color render for the compose pass;
-/// the analysis passes set it to `false` and keep the grayscale plane only.
 async fn analyze_source_page(
     source: &Arc<dyn PageSource>,
     inference: Option<(
@@ -344,8 +296,6 @@ async fn analyze_source_page(
     }
 
     let gray = image::imageops::grayscale(high_res.as_ref());
-    // The page Arc is uniquely held here, so reclaim the RGB buffer instead of a
-    // whole-page deep clone (Phase 8 reflow memory reduction).
     let rgb = if want_rgb {
         Some(match Arc::try_unwrap(high_res) {
             Ok(image) => image,
@@ -368,20 +318,11 @@ async fn analyze_source_page(
     })
 }
 
-/// A bounded window of loaded source pages for the compose pass.
-///
-/// Output pages are produced in reading order, so consecutive output pages ask
-/// for the same or the next source page. Keeping the last few pages therefore
-/// re-renders each source page about one time while the resident set stays at
-/// `capacity` pages instead of the whole document.
 struct SourcePageWindow {
     source: Arc<dyn PageSource>,
     page_start: usize,
-    /// Source pages that carry a figure or table placement somewhere in the
-    /// document. Only these need their color render kept.
     color_pages: std::collections::HashSet<usize>,
     capacity: usize,
-    /// Least-recently-used order; the front is the next eviction candidate.
     order: std::collections::VecDeque<usize>,
     pages: std::collections::HashMap<usize, Arc<crate::reflow::SourcePageImage>>,
     renders: usize,
@@ -422,8 +363,6 @@ impl SourcePageWindow {
         self.order.push_back(local_index);
     }
 
-    /// Drop least-recently-used pages until the window fits, never dropping a
-    /// page the current output page still needs.
     fn evict_down_to(&mut self, keep: &std::collections::BTreeSet<usize>) {
         let limit = self.capacity.max(keep.len());
         let mut retained: std::collections::VecDeque<usize> =
@@ -443,7 +382,6 @@ impl SourcePageWindow {
         }
     }
 
-    /// Make every page in `needed` resident and return them as a set.
     async fn load(
         &mut self,
         needed: &std::collections::BTreeSet<usize>,
@@ -477,23 +415,10 @@ impl SourcePageWindow {
     }
 }
 
-/// Source pages one output page draws from, in ascending order.
 fn source_pages_for(page: &crate::reflow::ReflowPage) -> std::collections::BTreeSet<usize> {
     page.items.iter().map(|item| item.src.page_index).collect()
 }
 
-/// Shared analysis+plan setup used by both the PDF and DJVU reflow variants.
-///
-/// This is the analysis half of the two-pass reflow design. It never holds more
-/// than one source page at a time:
-///
-/// 1. Calibration pass — render the sampled pages, measure the document body
-///    text height, and build the calibrated config.
-/// 2. Flow pass — render every page once more, extract its reading-order flow,
-///    and drop the pixels. The flow holds rectangles only.
-///
-/// Composition is the second half and streams the source pages again through a
-/// bounded window (see [`SourcePageWindow`]).
 async fn analyze_and_plan(
     source: &Arc<dyn PageSource>,
     config: &Arc<PipelineConfig>,
@@ -528,11 +453,9 @@ async fn analyze_and_plan(
     let sample_step =
         crate::reflow::body_height_sample_step(total_source_pages, BODY_HEIGHT_SAMPLES);
     let sample_indices: Vec<usize> = (0..total_source_pages).step_by(sample_step).collect();
-    // The analysis passes report one progress unit per rendered page.
     let analysis_units = sample_indices.len() + total_source_pages;
     let mut analysis_done = 0usize;
 
-    // Pass 1: calibration samples.
     let mut reflow_cfg: Option<crate::reflow::RasterReflowConfig> = None;
     let mut body_samples: Vec<u32> = Vec::with_capacity(sample_indices.len());
     let mut sampled_heights: Vec<u32> = Vec::with_capacity(sample_indices.len());
@@ -572,7 +495,6 @@ async fn analyze_and_plan(
     let mut reflow_cfg =
         reflow_cfg.ok_or_else(|| anyhow!("Raster reflow: no source page could be analyzed"))?;
 
-    // Adaptive target text height calibration
     if reflow_cfg.text_magnification > 0.0 {
         if let Some(body_src) = crate::reflow::combine_body_height_samples(body_samples) {
             sampled_heights.sort_unstable();
@@ -606,7 +528,6 @@ async fn analyze_and_plan(
         .validate()
         .map_err(|e| anyhow!("Raster reflow configuration is invalid: {}", e))?;
 
-    // Pass 2: per-page reading-order flow. Only the flow survives each page.
     let mut full_flow: Vec<crate::reflow::FlowItem> = Vec::new();
     let mut confidence: Vec<crate::reflow::ReflowConfidence> =
         Vec::with_capacity(total_source_pages);
@@ -635,7 +556,6 @@ async fn analyze_and_plan(
                 .then(|| (local_index, hint.clone()))
         }));
         full_flow.extend(flow);
-        // Source-page boundary is a safe break between flows.
         full_flow.push(crate::reflow::FlowItem::RegionBreak);
         confidence.push(conf);
 
@@ -677,16 +597,6 @@ async fn analyze_and_plan(
     })
 }
 
-/// Whole-document batch path used when [`PipelineConfig::enable_reflow`] is set.
-///
-/// Reflow re-composes the *entire* document into new pages before any of it can
-/// be written, so it cannot stream page-by-page like
-/// [`crate::pipeline::pdf_tokio_pipeline::create_and_run_pdf_source_pipeline`].
-/// This renders every source page and runs layout detection up front
-/// (concurrently, bounded by the PDF source's advertised source concurrency,
-/// anyway), builds the reflow plan via [`crate::reflow::reflow_document`], then
-/// rasterizes, encodes and writes each output page through the same RGB-capable
-/// encoder / writer-actor path the streaming pipeline uses.
 pub(crate) async fn run_raster_reflow_pipeline(
     source: Arc<dyn PageSource>,
     config: Arc<PipelineConfig>,
@@ -745,7 +655,6 @@ pub(crate) async fn run_raster_reflow_pipeline(
             ));
         }
 
-        // Load only the source pages this output page draws from, then compose.
         let source_pages = await_reflow_step(
             window.load(&source_pages_for(reflow_page), cancellation.clone()),
             &mut shutdown_rx,
@@ -759,11 +668,6 @@ pub(crate) async fn run_raster_reflow_pipeline(
             &reflow_cfg,
         ));
 
-        // Overlay a searchable text layer onto the reflowed page, reusing the
-        // text rows / words reflow already detected. Slow OCR recognizes the
-        // source crops and re-projects each word; fast OCR recognizes the
-        // composed reflow raster block-by-block. Either way the hOCR lands in
-        // output-page coordinates so the text overlays the reflowed bitmaps.
         let hocr_text = if config.enable_ocr() {
             let result = await_reflow_step(
                 recognize_reflow_page(reflow_page, &source_pages, &canvas, &config),
@@ -821,9 +725,8 @@ pub(crate) async fn run_raster_reflow_pipeline(
             binarized: None,
             quarter_turns: 0,
         };
-        // Sequential sender: at most the channel capacity is ever queued, so
-        // no encoded-byte reservation is needed here.
         pdf_writer_handle
+            // Sequential sender: at most the channel capacity is queued, so no encoded-byte reservation.
             .send_page(page, reflow_page.index, None)
             .await?;
 
@@ -839,8 +742,6 @@ pub(crate) async fn run_raster_reflow_pipeline(
         SOURCE_PAGE_WINDOW
     );
 
-    // After all pages are composed, extract bookmarks and send them before finalize.
-    // Reflow re-paginates, so we build source-page → first-output-page mapping from SourceMap.
     let source_metadata = match source.document_session() {
         Some(session) => {
             forward_reflow_outline(
@@ -895,10 +796,6 @@ pub(crate) async fn run_raster_reflow_pipeline(
     Ok(())
 }
 
-/// Extract the source's outline and metadata, send the outline to the writer
-/// with each source page mapped to the first output page drawing from it, and
-/// return the metadata. A shutdown signal meanwhile cancels the job and
-/// aborts the writer.
 async fn forward_reflow_outline(
     session: Arc<exprim::RenderSession>,
     source_map: &crate::reflow::SourceMap,
@@ -943,8 +840,6 @@ async fn forward_reflow_outline(
     Ok(metadata)
 }
 
-/// Recognize a reflowed page's text: slow OCR recognizes the source crops,
-/// fast OCR the composed page.
 async fn recognize_reflow_page(
     reflow_page: &crate::reflow::ReflowPage,
     source_pages: &crate::reflow::SourcePageSet,
@@ -959,7 +854,6 @@ async fn recognize_reflow_page(
     }
 }
 
-/// Binarize a composed reflow page for the DjVu mask, unless cancelled.
 fn binarize_reflow_canvas(
     canvas: RgbImage,
     config: &PipelineConfig,
@@ -975,7 +869,6 @@ fn binarize_reflow_canvas(
     Ok((canvas, binarized))
 }
 
-/// Compose and compress one reflowed DjVu page, unless cancelled.
 fn compose_reflow_djvu_page(
     orchestrator: &crate::djvu::DjvuOrchestrator,
     djvu_document: &djvu_encoder::doc::DjvuDocument,
@@ -994,12 +887,6 @@ fn compose_reflow_djvu_page(
     Ok(encoded)
 }
 
-/// DJVU variant of the raster reflow pipeline.
-///
-/// Shares the render+detect+reflow setup with the PDF variant. For each output
-/// page the composed RGB canvas is binarized and figure placements are mapped to
-/// `ContentCategory::Image` detections so the DJVU orchestrator can route them
-/// to the IW44 color background layer while text stays in the JB2 foreground.
 pub(crate) async fn run_raster_reflow_djvu_pipeline(
     source: Arc<dyn PageSource>,
     config: Arc<PipelineConfig>,
@@ -1049,7 +936,7 @@ pub(crate) async fn run_raster_reflow_djvu_pipeline(
         total_out_pages,
         dpi,
         iw44_quality,
-        3, // reflow output is bilevel text over figures; c44's default subsample
+        3,
         progress_tracker.clone(),
         runtime_limits.channel_capacity,
         cancellation.clone(),
@@ -1068,7 +955,6 @@ pub(crate) async fn run_raster_reflow_djvu_pipeline(
             ));
         }
 
-        // Load only the source pages this output page draws from, then compose.
         let source_pages = await_reflow_step(
             window.load(&source_pages_for(reflow_page), cancellation.clone()),
             &mut shutdown_rx,
@@ -1122,8 +1008,6 @@ pub(crate) async fn run_raster_reflow_djvu_pipeline(
         )
         .await?;
 
-        // Map figure placements to image-category detections so the DJVU
-        // orchestrator routes them to the IW44 color background layer.
         let detections: Vec<crate::engine::Detection> = reflow_page
             .items
             .iter()
@@ -1251,8 +1135,6 @@ mod tests {
     use crate::reflow::{PlacedItem, PlacedKind, PxRect, ReflowPage, SourceRef};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A page source that counts renders, so a test can prove the compose pass
-    /// loads each source page about one time.
     struct CountingSource {
         pages: usize,
         loads: Arc<AtomicUsize>,
@@ -1290,7 +1172,6 @@ mod tests {
         }
     }
 
-    /// One output page per source page, `n` of them.
     fn document(source_pages: &[Vec<usize>], kind: PlacedKind) -> crate::reflow::ReflowDocument {
         let mut doc = crate::reflow::ReflowDocument::default();
         for (index, sources) in source_pages.iter().enumerate() {

@@ -13,18 +13,14 @@ impl Bands {
     pub fn new(width: i32, height: i32, s: Scale) -> Self {
         let p = s.px(8);
         let gap = s.px(8);
-        // Between the rows of cards; the columns keep the narrower `gap`.
         let row_gap = s.px(10);
         let w = (width - p * 2).max(1);
         let files = Rect::new(p, p, w, s.px(48));
-        // Two equal settings columns expand with the window. No aspect-ratio
-        // lock or maximum size; surplus height goes to status/queue information.
         let y = files.bottom() + row_gap;
         let settings_h = s.px(252);
         let col = (w - gap) / 2;
         let left = Rect::new(p, y, col, settings_h);
         let right = Rect::new(p + col + gap, y, w - col - gap, settings_h);
-        // The process button sits inside the status card's bottom edge.
         let status_y = left.bottom() + row_gap;
         let status = Rect::new(p, status_y, w, (height - status_y - p).max(1));
         Self {
@@ -36,27 +32,20 @@ impl Bands {
     }
 }
 
-/// The page card, on the right band: page range, resolution and the
-/// Flatten page toggle in one row, the margin buttons under them, then the
-/// checkbox grid and the OCR slot.
 pub struct PageCard {
     pub range_label: Rect,
     pub range: Rect,
     pub resolution_label: Rect,
     pub resolution: Rect,
-    /// Beside the resolution field, as tall as it.
     pub flatten: Rect,
-    /// Center margins / Crop margins / Reflow.
     pub geometry: Rect,
     pub checks: Rect,
-    /// Height of one checkbox row in `checks`; two rows fit.
     pub check_row: i32,
     pub ocr: Rect,
 }
 
 impl PageCard {
     pub fn new(a: Rect, s: Scale) -> Self {
-        // Wide enough for a range like "1-12, 40-9999", and no wider.
         let range_w = s.px(140).min(a.w / 2);
         let resolution_w = s.px(80);
         let resolution_x = a.x + range_w + s.px(12);
@@ -81,17 +70,11 @@ impl PageCard {
     }
 }
 
-/// The processing card's caption column: fits "Kodierung" and "Modus" at
-/// the body size.
 const LABEL_W: i32 = 84;
 
-/// Setting rows of the processing card: mode, format, text, layout, images
-/// and text encoding. Below the last, in the control column, a JBIG2
-/// sub-option (symbol mode) of `SUB_OPTION_H`.
 pub const SETTING_ROWS: i32 = 6;
 const SUB_OPTION_H: i32 = 24;
 
-/// The processing card, on the left band.
 pub struct ProcessingCard {
     pub rows: Rect,
     scale: Scale,
@@ -117,8 +100,6 @@ impl ProcessingCard {
             ),
         )
     }
-    /// The symbol-mode checkbox: under the text-encoding row, in its control
-    /// column.
     pub fn sub_option(&self) -> Rect {
         let (_, control) = self.setting(SETTING_ROWS - 1);
         Rect::new(
@@ -141,23 +122,15 @@ pub struct Actions {
     pub primary: Rect,
     pub utilities: Vec<Rect>,
     pub queue: Rect,
-    /// Left of the process button: the input files' tiles.
     pub inputs: Rect,
-    /// Right of the process button: the output files' tiles.
     pub outputs: Rect,
-    /// The row above the tiles: the one progress bar while running, with
-    /// the progress mode and the percentage drawn on it.
     pub meter: Rect,
-    /// Between the header row and the queue: a control's tooltip while idle.
     pub tooltip: Rect,
 }
 impl Actions {
-    /// `status` is the status section's content area.
     pub fn new(status: Rect, s: Scale) -> Self {
         let primary_w = s.px(320).min(status.w);
         let primary_h = s.px(44);
-        // The bottom row is as tall as a file tile: inputs at its left, the
-        // process button centred in it, outputs at its right.
         let tiles_h = s.px(crate::file_tiles::TILE_H).max(primary_h);
         let tiles_y = status.bottom() - tiles_h;
         let primary = Rect::new(
@@ -187,8 +160,6 @@ impl Actions {
             3,
             s.px(6),
         );
-        // Above the queue: the header row and the tooltip band. Below it:
-        // the progress bar, then the tiles and the button.
         let queue_y = status.y + s.px(78);
         let queue = Rect::new(
             status.x,
@@ -234,7 +205,6 @@ mod tests {
             let s = Scale(1.0);
             let bands = Bands::new(width, 700, s);
             let page = PageCard::new(bands.right.inset(8), s);
-            // Range, resolution and Flatten page share one row.
             assert!(page.range.right() < page.resolution.x);
             assert!(page.resolution.right() < page.flatten.x);
             assert_eq!(page.flatten.y, page.resolution.y);
@@ -244,7 +214,6 @@ mod tests {
                 "flatten {} at {width}",
                 page.flatten.w
             );
-            // Then the margin buttons, the checkboxes and the OCR slot.
             assert!(page.resolution.bottom() <= page.geometry.y);
             assert!(page.geometry.bottom() <= page.checks.y);
             assert_eq!(page.checks.h, page.check_row * 2);
@@ -273,14 +242,12 @@ mod tests {
                 let bands = Bands::new(s.px(w), s.px(h), s);
                 let status = bands.status.inset(s.px(8));
                 let a = Actions::new(status, s);
-                // Inputs left of the button, outputs right of it, on its row.
                 assert!(a.inputs.right() < a.primary.x && a.primary.right() < a.outputs.x);
                 assert_eq!(a.inputs.x, status.x);
                 assert_eq!(a.outputs.right(), status.right());
                 assert_eq!(a.inputs.bottom(), status.bottom());
                 assert_eq!(a.outputs.bottom(), status.bottom());
                 assert!(a.primary.y >= a.inputs.y && a.primary.bottom() <= a.inputs.bottom());
-                // Room for at least one tile on each side.
                 assert!(
                     a.inputs.w >= s.px(crate::file_tiles::TILE_W),
                     "{w}x{h}@{factor}"
@@ -289,7 +256,6 @@ mod tests {
                     a.outputs.w >= s.px(crate::file_tiles::TILE_W),
                     "{w}x{h}@{factor}"
                 );
-                // No text row reaches the tiles.
                 for text in [a.queue, a.meter, a.utilities[0], a.utilities[2]] {
                     assert!(
                         !overlaps(text, a.inputs) && !overlaps(text, a.outputs),
@@ -297,7 +263,6 @@ mod tests {
                     );
                 }
                 assert!(a.queue.bottom() <= a.meter.y && a.meter.bottom() <= a.inputs.y);
-                // The queue keeps at least the four rows it had at the old minimum.
                 if (w, h) == (720, 660) {
                     assert!(a.queue.h >= s.px(20) * 4, "queue {} at minimum", a.queue.h);
                 }

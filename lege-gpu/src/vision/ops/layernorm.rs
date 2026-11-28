@@ -1,9 +1,5 @@
-//! LayerNorm over one axis (produced by `onnx::fuse_rewrite` from the nine-op
-//! ReduceMean/Sub/Pow/ReduceMean/Add/Sqrt/Div/Mul/Add chain that PyTorch exports).
-//!
-//! One 64-thread workgroup per normalised row; two-pass mean then variance, both
-//! reduced in f32 shared memory, matching `reference::layer_norm`.
-//! params: [0] row_count [1] dim [2] inner [3] epsilon bits
+//! LayerNorm (from `onnx::fuse_rewrite`): two-pass mean then variance in f32, matching
+//! `reference::layer_norm`. params: [0] row_count [1] dim [2] inner [3] epsilon bits
 pub(crate) const LAYERNORM_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read>       gamma  : array<f32>;
@@ -83,6 +79,6 @@ mod tests {
     fn layernorm_matches_reference_on_last_and_inner_axes() {
         ln(&[1, 37, 384], 2);
         ln(&[3, 5, 70], 2);
-        ln(&[1, 32, 6, 7], 1); // channel LayerNorm (NCHW)
+        ln(&[1, 32, 6, 7], 1);
     }
 }

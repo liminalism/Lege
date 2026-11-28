@@ -1,12 +1,5 @@
-//! Background page decoding with prefetch and generation ids.
-//!
-//! The app replaces the whole wanted list on every navigation (current page
-//! first, then neighbours). Workers take jobs from the front; queued jobs for
-//! pages no longer wanted are simply gone, so rapid arrow-key navigation
-//! never decodes every page it passed. Every result carries the generation
-//! it was requested in, and the app only *displays* a result for the page
-//! that is current — a slow decode of page 12 cannot replace page 15.
-//! (It is still cached: the pixels are valid.)
+//! Background decoding: each navigation replaces the whole wanted list (dropped jobs vanish), and a
+//! result is displayed only for the current page's generation (a slow decode is still cached).
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -77,7 +70,6 @@ impl Loader {
         }
     }
 
-    /// Replace the wanted list. `skip` are pages already cached.
     pub fn want(&self, jobs: Vec<Job>) {
         let Ok(mut q) = self.shared.queue.lock() else {
             return;
@@ -100,14 +92,11 @@ impl Loader {
             .unwrap_or(false)
     }
 
-    /// Block until a result arrives (tests, benchmarks).
     pub fn wait(&self, timeout: Duration) -> Option<Loaded> {
         self.results.recv_timeout(timeout).ok()
     }
 }
 
-/// Wait for the next job and mark it in flight. `None` once the loader stops
-/// (or its queue lock is poisoned).
 fn next_job(shared: &Shared) -> Option<Job> {
     let Ok(mut q) = shared.queue.lock() else {
         return None;

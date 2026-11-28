@@ -1,11 +1,6 @@
-//! Grid geometry of page flattening, ported from the model's standalone
-//! tester (`dewarp-tester/src/geom.rs`). Every constant of the passes was
-//! tuned with these exact functions; change them only against the tester.
-//!
-//! Conventions: values are normalized image positions, where -1 and +1 are
-//! the outer pixel edges. A grid is (rows, cols) nodes holding the source
-//! position each node of the flat page comes from; the corner nodes are the
-//! page corners. Sizes are (height, width).
+//! Port of the tester's `dewarp-tester/src/geom.rs`; change constants only against the tester.
+//! Values are normalized positions, -1 and +1 at the outer pixel edges. A grid is (rows, cols) nodes
+//! holding the source position of each flat-page node; corner nodes are page corners. Sizes are (h, w).
 
 use rayon::prelude::*;
 
@@ -29,7 +24,7 @@ impl Grid {
             .all(|p| p[0].is_finite() && p[1].is_finite())
     }
 
-    /// Nodes as source pixel-edge points (0 and W are the outer edges).
+    // Pixel-edge convention: 0 and W are the outer edges, not pixel centres.
     pub fn pixels(&self, size: (usize, usize)) -> Vec<P2> {
         let (height, width) = (size.0 as f64, size.1 as f64);
         self.nodes
@@ -39,12 +34,11 @@ impl Grid {
     }
 }
 
-/// Normalized positions of `count` pixel centers.
+// Normalized position of a pixel centre (cf. the edge convention of Grid::pixels).
 pub fn center_position(index: usize, count: usize) -> f64 {
     (2.0 * index as f64 + 1.0) / count as f64 - 1.0
 }
 
-/// Boundary nodes of a grid as source pixel-edge points.
 pub fn outline_points(grid: &Grid, size: (usize, usize)) -> Vec<P2> {
     let points = grid.pixels(size);
     let at = |row: usize, col: usize| points[row * grid.cols + col];
@@ -76,7 +70,6 @@ pub fn bounds_of(points: &[P2]) -> (P2, P2) {
     (low, high)
 }
 
-/// Median node distance between two grids over the second grid's page diagonal.
 pub fn median_drift(first: &Grid, second: &Grid, size: (usize, usize)) -> f64 {
     let scale = [size.1 as f64 / 2.0, size.0 as f64 / 2.0];
     let mut distance: Vec<f64> = first
@@ -101,7 +94,6 @@ pub fn median_drift(first: &Grid, second: &Grid, size: (usize, usize)) -> f64 {
     }
 }
 
-/// Node-by-node distance between two grids in source pixels: (mean, max).
 pub fn node_distance_px(first: &Grid, second: &Grid, size: (usize, usize)) -> (f64, f64) {
     let scale = [size.1 as f64 / 2.0, size.0 as f64 / 2.0];
     let mut total = 0.0;
@@ -114,15 +106,13 @@ pub fn node_distance_px(first: &Grid, second: &Grid, size: (usize, usize)) -> (f
     (total / first.nodes.len() as f64, worst)
 }
 
-/// 1-D linear interpolation taps at a fractional node index, the end value held.
 fn taps(index: f64, n: usize) -> (usize, f64) {
     let t = index.clamp(0.0, (n - 1) as f64);
     let left = (t.floor() as usize).min(n - 2);
     (left, t - left as f64)
 }
 
-/// Dense backward map (row-major, height x width) of an edge-aligned grid:
-/// output pixel centers looked up bilinearly between the nodes.
+// Row-major backward map: output pixel centres looked up bilinearly between nodes.
 pub fn dense_map(grid: &Grid, height: usize, width: usize) -> Vec<[f32; 2]> {
     let columns: Vec<(usize, f64)> = (0..width)
         .map(|x| {
@@ -152,8 +142,6 @@ pub fn dense_map(grid: &Grid, height: usize, width: usize) -> Vec<[f32; 2]> {
     map
 }
 
-/// The part of a grid between column positions `low` and `high` (-1 to 1),
-/// resampled linearly onto as many columns: one page of a spread.
 pub fn split_grid(grid: &Grid, low: f64, high: f64) -> Grid {
     let mut nodes = Vec::with_capacity(grid.nodes.len());
     for row in 0..grid.rows {
@@ -175,8 +163,6 @@ pub fn split_grid(grid: &Grid, low: f64, high: f64) -> Grid {
         nodes,
     }
 }
-
-// ---------------------------------------------------------------- output size
 
 const SNAP_TOLERANCE: f64 = 0.015;
 const MAX_SIDE: f64 = 8192.0;
@@ -217,7 +203,6 @@ fn arc_ratio(points: &[P2], rows: usize, cols: usize) -> Option<f64> {
     (r > 0.0 && c > 0.0).then_some(r / c)
 }
 
-/// Solves an 8x8 linear system by Gaussian elimination with partial pivoting.
 fn solve8(mut a: [[f64; 9]; 8]) -> Option<[f64; 8]> {
     for col in 0..8 {
         let pivot = (col..8).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
@@ -242,9 +227,6 @@ fn solve8(mut a: [[f64; 9]; 8]) -> Option<[f64; 8]> {
     Some(x)
 }
 
-/// Page aspect (width / height) with the perspective of a pinhole camera
-/// removed: the rectangle behind the corner quad, times the curl the arc
-/// lengths show.
 fn perspective_aspect(grid: &Grid, size: (usize, usize), focal_px: f64) -> Option<f64> {
     let (height, width) = (size.0 as f64, size.1 as f64);
     let camera: Vec<P2> = grid
@@ -323,14 +305,8 @@ pub fn focal_px_from_35mm(focal_35mm: f64, size: (usize, usize)) -> f64 {
     focal_35mm * (size.1 as f64).hypot(size.0 as f64) / 36f64.hypot(24.0)
 }
 
-/// The estimate snapped to a common paper aspect when it is within tolerance.
 fn snap_aspect(aspect: f64) -> Option<f64> {
-    let standards = [
-        1.0 / 2f64.sqrt(), // ISO
-        152.0 / 225.0,     // singukpan
-        128.0 / 188.0,     // 4x6
-        8.5 / 11.0,        // letter
-    ];
+    let standards = [1.0 / 2f64.sqrt(), 152.0 / 225.0, 128.0 / 188.0, 8.5 / 11.0];
     let mut best: Option<(f64, f64)> = None;
     for ratio in standards {
         for candidate in [ratio, 1.0 / ratio] {
@@ -347,16 +323,12 @@ fn round_half_up(value: f64) -> f64 {
     (value + 0.5).floor()
 }
 
-/// Output size of one flattened page, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutputPlan {
     pub height: usize,
     pub width: usize,
 }
 
-/// Output size for a grid: as wide as its longest row in source pixels, with
-/// the page aspect from the grid's arc lengths, or from perspective when the
-/// focal length is known, snapped to common paper sizes when close.
 pub fn plan_output(grid: &Grid, size: (usize, usize), focal_px: Option<f64>) -> Option<OutputPlan> {
     let points = grid.pixels(size);
     let (row_lengths, col_lengths) = arc_lengths_of(&points, grid.rows, grid.cols);
@@ -386,8 +358,6 @@ pub fn plan_output(grid: &Grid, size: (usize, usize), focal_px: Option<f64>) -> 
     Some(OutputPlan { height, width })
 }
 
-/// Share of grid cells whose orientation is flipped against the page's (a
-/// folded map).
 pub fn folded_cell_fraction(grid: &Grid) -> f64 {
     let mut signs = Vec::with_capacity((grid.rows - 1) * (grid.cols - 1));
     for row in 1..grid.rows {
@@ -405,16 +375,9 @@ pub fn folded_cell_fraction(grid: &Grid) -> f64 {
     minority as f64 / signs.len() as f64
 }
 
-// ---------------------------------------------------------------- distance from "do nothing"
-
-/// How far a grid is from the identity map of an image of `size`.
 #[derive(Clone, Copy, Debug)]
 pub struct Displacement {
-    /// 99th percentile of the move, in pixels.
     pub p99_px: f64,
-    /// Largest move left after the best affine map (shift, zoom, turn, shear)
-    /// is taken out: the part that bends the page. Infinite when no affine
-    /// map fits.
     pub bend_max_px: f64,
     pub zoom: f64,
     pub rotation_deg: f64,
@@ -424,7 +387,6 @@ fn percentile(sorted: &[f64], share: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * share).round() as usize]
 }
 
-/// Least-squares affine map from `ideal` to `got`: (matrix, offset, centroid).
 fn affine_fit(ideal: &[P2], got: &[P2]) -> Option<([[f64; 2]; 2], P2, P2)> {
     let n = ideal.len() as f64;
     let center = [
@@ -457,7 +419,6 @@ fn affine_fit(ideal: &[P2], got: &[P2]) -> Option<([[f64; 2]; 2], P2, P2)> {
     Some((matrix, mean, center))
 }
 
-/// Displacement of an edge-aligned grid from the identity.
 pub fn grid_displacement(grid: &Grid, size: (usize, usize)) -> Displacement {
     let (height, width) = (size.0 as f64, size.1 as f64);
     let got = grid.pixels(size);

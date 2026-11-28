@@ -1,10 +1,5 @@
-//! Typed image XObject writers, one per codec: DCTDecode (rgb/gray),
-//! JPXDecode, JBIG2Decode (+globals, +ImageMask stencil), CCITTFaxDecode
-//! (K -1, BlackIs1, Decode [1 0]), Indexed8 palette. write-PLAN.md §4.3 fidelity table.
-//!
-//! Each writer emits the exact dictionary the current `accumulator.rs` produces
-//! for that codec, so output is a parity port validated differentially. The
-//! writer never re-encodes: the stream body is the encoder's bytes verbatim.
+//! Each writer emits the dictionary the old `accumulator.rs` produced for its codec (a parity port,
+//! validated differentially; write-PLAN.md §4.3). Stream bodies are the encoder's bytes verbatim.
 
 use std::io::Write;
 
@@ -14,9 +9,6 @@ use crate::serialize::{write_i64, write_name, write_ref};
 use crate::sink::{PdfSink, StreamBody};
 use crate::types::{ObjectId, Result};
 
-/// Write the image XObject (and, for indexed images, its palette stream) and
-/// return the image object id to be referenced from the page's `/XObject`
-/// resources.
 pub fn write_image_xobject<W: Write>(
     sink: &mut PdfSink<W>,
     registry: &mut ResourceRegistry,
@@ -67,7 +59,7 @@ pub fn write_image_xobject<W: Write>(
             image_mask,
             image_mask_paints_one,
         } => {
-            // Resolve globals first so the object exists before the image dict.
+            // Globals first, so the object exists before the image dict.
             let globals_obj = match globals {
                 Some(id) => Some(registry.ensure_written(sink, *id)?),
                 None => None,
@@ -163,7 +155,6 @@ pub fn write_image_xobject<W: Write>(
             width,
             height,
         } => {
-            // Palette gets its own stream object referenced by the colorspace.
             let palette_obj = sink.alloc_id();
             let mut pdict = Vec::new();
             pdict.extend_from_slice(b"<</Length ");
@@ -191,8 +182,6 @@ pub fn write_image_xobject<W: Write>(
     }
 }
 
-/// Open an image dictionary with the entries common to every codec, including
-/// the `/Length` the sink's stream framing requires.
 fn begin_image(dict: &mut Vec<u8>, width: u32, height: u32, body_len: usize) {
     dict.extend_from_slice(b"<<");
     key(dict, b"Type");
@@ -219,8 +208,6 @@ fn colorspace_name(dict: &mut Vec<u8>, color: ColorModel) {
     }
 }
 
-/// Write `/Key ` (name plus a separating space so the following value token is
-/// not glued onto the key name).
 fn key(dict: &mut Vec<u8>, k: &[u8]) {
     write_name(dict, k);
     dict.push(b' ');

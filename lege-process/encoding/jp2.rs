@@ -1,19 +1,11 @@
-//! JPEG 2000 encoder facade backed by jp2lam.
-
 use crate::encoding::{EncodingError, Result};
 
-/// OpenJPEG-style JPEG 2000 parameters, translated field by field onto
-/// jp2lam's `RateControl`, `CodingOptions` and `TilePolicy` by [`encode`].
-///
-/// `rates` is OpenJPEG's layer list: compression ratios, most compressed
-/// first, one quality layer each, the last being the final stream. jp2lam has
-/// no PSNR target, so `psnrs` is rejected rather than guessed at. A `rate` of
-/// 1 or less, or `irreversible: Some(false)`, means lossless.
 #[derive(Debug, Clone, Default)]
 pub struct Jp2Settings {
     pub num_resolutions: Option<i32>,
     pub prog_order: Option<i32>,
     pub rate: Option<f32>,
+    // OpenJPEG semantics: most compressed first, the last is the final stream; rate <= 1 is lossless.
     pub rates: Option<Vec<f32>>,
     pub psnrs: Option<Vec<f32>>,
     pub irreversible: Option<bool>,
@@ -236,9 +228,6 @@ pub mod jp2_config {
     }
 }
 
-/// jp2lam display profile for `settings`: a 1-channel source is scored as
-/// e-ink display luminance, a 3-channel one as a colour panel, and the source
-/// is resampled down into the box before encoding.
 pub fn display_profile(
     settings: &crate::encoding::Jp2DisplaySettings,
     channels: u8,
@@ -253,11 +242,7 @@ pub fn display_profile(
     .resampling_source()
 }
 
-/// Encode at a verified SSIMULACRA2 floor measured at the reader's display
-/// size, pre-resizing the source into that box.
-///
-/// **The emitted stream can be smaller than `width` x `height`** — read the
-/// real dimensions back with [`jp2_dimensions`] before placing it.
+// The stream can be smaller than width x height: read its dimensions with jp2_dimensions.
 pub fn encode_display(
     input: &[u8],
     width: u32,
@@ -273,7 +258,6 @@ pub fn encode_display(
     .map_err(|e| EncodingError::InvalidInput(e.to_string()))?;
 
     let profile = display_profile(settings, channels);
-    // A degenerate display box has no verified encode to try.
     let Ok(options) =
         jp2lam::EncodeOptions::display_photo(f64::from(settings.floor.min(99)), profile)
     else {
@@ -281,19 +265,13 @@ pub fn encode_display(
     };
     match jp2lam::encode(&image, &options) {
         Ok(data) => Ok(data),
-        // The verified search can refuse: no stream it tried cleared the floor,
-        // or the source is outside what the metric scores. (A source below the
-        // metric's 8x8 minimum is not a refusal: jp2lam encodes it lossless.)
-        // The legacy preset keeps the page; it emits at source size, which
-        // `jp2_dimensions` reports correctly.
         Err(error)
+            // A refusal keeps the page via the legacy preset; sources under 8x8 encode lossless, not a refusal.
             if error.is_perceptual_target_missed()
                 || matches!(error, jp2lam::Jp2LamError::InvalidInput(_)) =>
         {
             encode_image(&image, settings.fallback_quality)
         }
-        // Anything else is an encoder fault, not a refusal. Keep the page, but
-        // say so instead of hiding it behind the fallback.
         Err(error) => {
             crate::error_log!(
                 "verified JP2 display encode failed ({error}); using the preset fallback"
@@ -303,8 +281,6 @@ pub fn encode_display(
     }
 }
 
-/// Pixel dimensions of an encoded JP2 — what the PDF XObject's `/Width` and
-/// `/Height` must be. Header-only, no image reconstruction.
 pub fn jp2_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
     let meta = jp2lam::inspect_jp2(bytes)
         .map_err(|e| EncodingError::EncoderError(format!("JP2 inspect: {e}")))?;
@@ -323,15 +299,6 @@ pub fn encode_gray(data: &[u8], width: u32, height: u32, quality: u8) -> Result<
     encode_image(&image, quality)
 }
 
-/// Encode with OpenJPEG-style [`Jp2Settings`]. Every field reaches jp2lam: a
-/// `rate` is an exact compression ratio, `num_resolutions`, `prog_order`,
-/// `codeblock` and `tile_size` set the codestream's coding parameters, and
-/// `irreversible: Some(false)` selects lossless. Settings jp2lam cannot honour
-/// (PSNR targets, lossy reversible coding) are an error, not a guess.
-///
-/// An explicit rate is the caller's decision and is honoured exactly, even
-/// where it lands below the [`JP2_MIN_QUALITY`] preset; production paths that
-/// must respect that floor use [`encode_to_target_size`] or the presets.
 pub fn encode(
     input: &[u8],
     width: u32,
@@ -341,13 +308,11 @@ pub fn encode(
 ) -> Result<Vec<u8>> {
     validate_input(input, width, height, channels)?;
     let image = image_from_bytes(input, width, height, channels)?;
+    // An explicit rate is honoured exactly, even below JP2_MIN_QUALITY.
     let options = options_from_settings(settings)?;
     jp2lam::encode(&image, &options).map_err(|e| EncodingError::EncoderError(e.to_string()))
 }
 
-/// Translate [`Jp2Settings`] into jp2lam options. The last entry of `rates`
-/// is the stream's compression ratio; the entries before it become
-/// intermediate quality layers at those ratios.
 fn options_from_settings(settings: &Jp2Settings) -> Result<jp2lam::EncodeOptions> {
     let invalid = |message: String| EncodingError::InvalidInput(message);
     if settings.psnrs.is_some() {
@@ -361,9 +326,6 @@ fn options_from_settings(settings: &Jp2Settings) -> Result<jp2lam::EncodeOptions
             .as_ref()
             .and_then(|rates| rates.last().copied())
     });
-    // OpenJPEG's `-r` list runs from the most compressed layer to the final
-    // one; jp2lam validates the intermediate entries, the final one is checked
-    // against them here.
     if let Some(rates) = settings.rates.as_deref()
         && let Some(pair) = rates.windows(2).find(|pair| pair[1] >= pair[0])
     {
@@ -388,7 +350,6 @@ fn options_from_settings(settings: &Jp2Settings) -> Result<jp2lam::EncodeOptions
             return Err(invalid(format!("JP2 rate {ratio} is not finite")));
         }
         (_, Some(ratio)) if ratio > 1.0 => jp2lam::RateControl::CompressionRatio(ratio),
-        // OpenJPEG's convention: a rate of 1 (or none) is a lossless layer.
         _ => jp2lam::RateControl::Lossless,
     };
 
@@ -475,15 +436,6 @@ pub fn encode_with_quality(
     }
 }
 
-/// Encode to `target_bytes` with jp2lam's exact byte-target rate control, and
-/// return the achieved compression ratio (source bytes / output bytes) with
-/// the stream.
-///
-/// The program-wide quality floor still wins over the budget: when even the
-/// [`JP2_MIN_QUALITY`] preset does not fit, that preset's stream is returned
-/// and the target is missed, as the old quality ladder did. Otherwise the
-/// output is the best stream jp2lam can fit in `target_bytes`, instead of the
-/// first rung of a fixed ladder that happened to fit.
 pub fn encode_to_target_size(
     input: &[u8],
     width: u32,
@@ -498,6 +450,7 @@ pub fn encode_to_target_size(
         ));
     }
     let image = image_from_bytes(input, width, height, channels)?;
+    // The quality floor wins over the byte budget.
     let floor = encode_image(&image, JP2_MIN_QUALITY)?;
     let data = if floor.len() > target_bytes {
         floor
@@ -518,8 +471,7 @@ fn encode_image(image: &jp2lam::Image, quality: u8) -> Result<Vec<u8>> {
     encode_image_with_profile(image, quality, jp2lam::ContentProfile::General)
 }
 
-/// Quality floor for every jp2lam encode in Lege: output below 50 is visibly
-/// artifacted and unacceptable anywhere in the program.
+// Below 50 the output is visibly artifacted: unacceptable anywhere in the program.
 pub const JP2_MIN_QUALITY: u8 = 50;
 
 fn encode_image_with_profile(
@@ -531,14 +483,7 @@ fn encode_image_with_profile(
         .map_err(|e| EncodingError::EncoderError(e.to_string()))
 }
 
-/// jp2lam options for Lege's quality presets, with the rate control spelled
-/// out rather than left to `EncodeOptions::quality`'s compatibility default:
-/// 100 is lossless and anything else is jp2lam's open-loop
-/// `ApproxQuality` preset, floored at [`JP2_MIN_QUALITY`]. That preset is not
-/// jp2lam's verified SSIMULACRA2 scale (`RateControl::Quality`) - its
-/// perceptual result drifts with resolution - which is why page and region
-/// images go through [`encode_display`] and only MRC background layers, whose
-/// presets were tuned on this scale, stay here.
+// ApproxQuality is open-loop and drifts with resolution: only MRC backgrounds use presets; pages use encode_display.
 fn preset_options(quality: u8, profile: jp2lam::ContentProfile) -> jp2lam::EncodeOptions {
     let quality = quality.clamp(JP2_MIN_QUALITY, 100);
     jp2lam::EncodeOptions {
@@ -554,11 +499,7 @@ fn preset_options(quality: u8, profile: jp2lam::ContentProfile) -> jp2lam::Encod
     }
 }
 
-/// Encode a full cleaned document page (text/line art on a flat background)
-/// as grayscale JP2 using jp2lam's document profile: quantization-driven rate
-/// control with a light measured-ΔMSE PCRD trim. ~30–35% smaller than
-/// [`encode_gray`] at equal quality on cleaned text pages. Do NOT use for
-/// continuous-tone (photo/figure) regions — use [`encode_gray`] for those.
+// Cleaned text/line-art pages only (~30-35% smaller); not for continuous tone (use encode_gray).
 pub fn encode_gray_document(data: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>> {
     let image = jp2lam::Image::from_gray_bytes(width, height, data)
         .map_err(|e| EncodingError::InvalidInput(e.to_string()))?;
@@ -635,8 +576,6 @@ fn validate_decoded_component(
     Ok(())
 }
 
-/// Convert a decoded `jp2lam::Image` to an interleaved RGB byte buffer.
-/// Grayscale is expanded to RGB. High-precision samples are scaled to 8-bit.
 fn jp2_image_to_rgb(img: jp2lam::Image) -> crate::encoding::Result<(u32, u32, Vec<u8>)> {
     let width = img.width;
     let height = img.height;
@@ -711,14 +650,6 @@ fn jp2_image_to_rgb(img: jp2lam::Image) -> crate::encoding::Result<(u32, u32, Ve
     }
 }
 
-/// Decode a JP2 file from in-memory bytes to an interleaved RGB byte buffer.
-///
-/// Returns `(width, height, rgb_bytes)` where `rgb_bytes` has length `width * height * 3`.
-/// Grayscale JP2 images are expanded to RGB by repeating the luma channel.
-/// High-precision (>8-bit) samples are scaled down to 8-bit range.
-///
-/// Uses the jp2lam batch API internally. For processing many images from the same
-/// source use [`Jp2BatchDecoder`] to benefit from profile consistency validation.
 pub fn decode_jp2_bytes(bytes: &[u8]) -> crate::encoding::Result<(u32, u32, Vec<u8>)> {
     let img = jp2lam::BatchDecoder::new()
         .decode_one(bytes)
@@ -726,9 +657,6 @@ pub fn decode_jp2_bytes(bytes: &[u8]) -> crate::encoding::Result<(u32, u32, Vec<
     jp2_image_to_rgb(img)
 }
 
-/// Stateful encoder that validates all images share the same profile.
-/// Create one instance per processing job and call [`encode_one`](Jp2BatchEncoder::encode_one)
-/// for each image from that source. Enforces consistent dimensions and colour space.
 pub struct Jp2BatchEncoder {
     inner: jp2lam::BatchEncoder,
 }
@@ -743,7 +671,6 @@ impl Jp2BatchEncoder {
         }
     }
 
-    /// Encode one image and validate it matches the profile of previously encoded images.
     pub fn encode_one(
         &mut self,
         input: &[u8],
@@ -765,9 +692,6 @@ impl Jp2BatchEncoder {
     }
 }
 
-/// Stateful decoder that validates all images share the same profile.
-/// Create one instance per processing job and call [`decode_one`](Jp2BatchDecoder::decode_one)
-/// for each image from that source. Enforces consistent dimensions and colour space.
 pub struct Jp2BatchDecoder {
     inner: jp2lam::BatchDecoder,
 }
@@ -779,8 +703,6 @@ impl Jp2BatchDecoder {
         }
     }
 
-    /// Decode one JP2 image and validate it matches the profile of previously decoded images.
-    /// Returns `(width, height, rgb_bytes)`.
     pub fn decode_one(&mut self, bytes: &[u8]) -> crate::encoding::Result<(u32, u32, Vec<u8>)> {
         let img = self.inner.decode_one(bytes).map_err(|e| {
             crate::encoding::EncodingError::EncoderError(format!("JP2 batch decode: {e}"))
@@ -861,9 +783,6 @@ mod tests {
             .collect()
     }
 
-    /// Every `Jp2Settings` field used to be dropped except `rate`, which went
-    /// through a made-up rate-to-quality curve and always landed on the q50
-    /// floor. Each field now reaches the codestream.
     #[test]
     fn jp2_settings_reach_the_codestream() {
         let (w, h) = (160u32, 120u32);
@@ -908,7 +827,6 @@ mod tests {
         assert_eq!(meta.codestream.cod.layers, 3);
         let ratio = rgb.len() as f64 / data.len() as f64;
         assert!((ratio - 10.0).abs() < 0.6, "ratio {ratio}");
-        // Ascending ratios are not a layer ladder.
         assert!(
             encode(
                 &rgb,
@@ -969,8 +887,6 @@ mod tests {
         }
     }
 
-    /// The old ladder stepped through seven encodes and returned whichever
-    /// fixed quality landed nearest; the byte target is now jp2lam's own.
     #[test]
     fn target_size_is_met_by_one_exact_encode() {
         let (w, h) = (200u32, 150u32);
@@ -984,7 +900,6 @@ mod tests {
         );
         assert!((ratio - rgb.len() as f32 / data.len() as f32).abs() < 1e-3);
 
-        // Below what the q50 floor needs, the floor wins and the target is missed.
         let floor = encode_with_quality(&rgb, w, h, 3, JP2_MIN_QUALITY).expect("floor");
         let (_, starved) = encode_to_target_size(&rgb, w, h, 3, 200).expect("starved");
         assert_eq!(starved, floor);
@@ -1014,8 +929,6 @@ mod tests {
 mod display_tests {
     use crate::encoding::Jp2DisplaySettings;
 
-    /// The emitted JP2 must carry the box dimensions, not the source ones —
-    /// the PDF XObject is sized from them.
     #[test]
     fn display_encode_emits_the_box_size_and_reports_it() {
         let (w, h) = (320u32, 240u32);
@@ -1033,7 +946,6 @@ mod display_tests {
         let data = super::encode_display(&rgb, w, h, 3, &settings).expect("display encode");
         assert_eq!(super::jp2_dimensions(&data).expect("dims"), (80, 60));
 
-        // A box the source already fits must not resample or upscale.
         let same = Jp2DisplaySettings {
             max_width: w,
             max_height: h,

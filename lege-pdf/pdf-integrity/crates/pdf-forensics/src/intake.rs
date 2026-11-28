@@ -1,9 +1,5 @@
-//! Turning a file into a report.
-//!
-//! This is the seam between the renderer's neutral fact layer and this crate's
-//! interpretation. `pdf-read` is asked what the document says; everything here
-//! is translation, plus the one judgement that cannot be deferred: how much of
-//! the document this run could actually see.
+//! Turning a file into a report: translation of `pdf-read` facts, plus how much of the document
+//! this run could see.
 
 use std::sync::Arc;
 
@@ -23,37 +19,13 @@ use crate::findings::AuditEvidence;
 use crate::report::{AnalysisMode, AuditReport, Availability, UnavailableReason};
 use crate::representation;
 
-/// Audit the bytes of a PDF.
-///
-/// Never fails and never panics: a file that is not a PDF at all still yields a
-/// report, one whose parse assessment says so. That is a requirement rather
-/// than politeness — a forensic tool that refuses its most damaged inputs is
-/// useless on exactly the documents that warrant a look.
-///
-/// `password` is tried against an encrypted document. Without one, an encrypted
-/// document is still audited, structurally, and the report says which happened.
-///
-/// A full audit runs the findings engine over the translated facts:
-/// signature byte ranges, CMS digests, post-signature DocMDP/FieldMDP policy,
-/// revision text diffs, annotation overlays, and flattened occlusion become
-/// findings, and the disposition follows from them (see
-/// [`decide_disposition`](crate::findings::decide_disposition)).
-/// A structure-only run collects no findings — every detector finding
-/// needs full evidence — and the verdict follows from the pending
-/// inventory.
+/// Audit the bytes of a PDF; never fails or panics, even on non-PDFs, and audits encrypted input structurally without a password.
 #[must_use]
 pub fn audit_bytes(bytes: &[u8], password: Option<&str>) -> AuditReport {
     audit_bytes_with_evidence(bytes, password).0
 }
 
 /// Audit the bytes of a PDF, plus the evidence behind the findings.
-///
-/// The same report [`audit_bytes`] returns, with the
-/// [`AuditEvidence`] bundle the findings were drawn from: the detector
-/// outcomes and their renders, for PNG export via
-/// [`write_evidence_pngs`](crate::findings::write_evidence_pngs).
-///
-/// Like [`audit_bytes`], never fails and never panics.
 #[must_use]
 pub fn audit_bytes_with_evidence(
     bytes: &[u8],
@@ -83,13 +55,6 @@ pub fn audit_bytes_with_evidence(
     )
 }
 
-/// How much of the document this run could see.
-///
-/// A document that opened was fully readable. One that did not is
-/// structure-only — whether because it is encrypted and no usable password was
-/// supplied, or because it is too damaged to open. The distinction between
-/// those two causes is carried per-section by [`UnavailableReason`]; the mode
-/// records only how far the run got.
 fn analysis_mode(facts: &DocumentFacts) -> AnalysisMode {
     match facts.parse.state {
         OpenState::Clean | OpenState::Recovered => AnalysisMode::Full,
@@ -131,9 +96,6 @@ fn translate(
         user_password_empty: e.user_password_empty,
     });
 
-    // Why this run could not read the rest. An encrypted document that failed
-    // to open failed *because* of the encryption; anything else that failed to
-    // open is simply unparseable.
     let blocked_by = if encryption.is_some() {
         UnavailableReason::Encrypted
     } else {
@@ -144,21 +106,13 @@ fn translate(
         _ => String::new(),
     };
 
+    // Unopened with no /Encrypt read means unreadable structure: "not encrypted" would be a claim this run cannot make.
     let encryption = if opened || encryption.is_some() {
-        // Either the document opened, or the structural retry read /Encrypt —
-        // both are determined answers.
         Availability::available(encryption)
     } else {
-        // The document did not open and no /Encrypt was read, which means the
-        // structural layer itself was unreadable. "Not encrypted" would be a
-        // claim this run cannot make.
         Availability::unavailable(UnavailableReason::Unparseable, blocked_detail.clone())
     };
 
-    // The remaining sections need an open document. Note that the fact layer
-    // does fill in `uses_object_streams` on the failed path, but a FeatureFacts
-    // with one real flag and five defaulted ones would read as five determined
-    // negatives, so the section is reported unavailable as a whole.
     let (features, annotations, pages, fonts, images, edit_markers) = if opened {
         (
             Availability::available(FeatureFacts {
@@ -195,8 +149,6 @@ fn translate(
         )
     };
 
-    // The header needs no decryption, so it survives a failed open. Its
-    // absence is not a gap in the audit — it is why the document failed.
     let header = match &report.header {
         Some(h) => Availability::available(HeaderFacts {
             major: h.major,
@@ -209,9 +161,6 @@ fn translate(
         ),
     };
 
-    // Linearization needs only the structural layer — the first object's
-    // offset and body — so it is determined whenever the structure loaded,
-    // which is exactly when the header is present.
     let linearization = if report.header.is_some() {
         Availability::available(LinearizationFacts {
             linearized: report.linearized,
@@ -220,13 +169,9 @@ fn translate(
         Availability::unavailable(UnavailableReason::Unparseable, blocked_detail.clone())
     };
 
-    // Revision grouping needs the walked sections plus the raw bytes for
-    // `startxref`/`%%EOF` boundary pairing. A rebuilt xref is the honest
-    // gap: a full object scan has no section structure, so original revision
-    // membership cannot be established — and a zero-revision claim would be
-    // a fabrication.
     let revisions = if report.xref.sections.is_empty() {
         Availability::unavailable(blocked_by.clone(), blocked_detail.clone())
+    // A rebuilt xref has no section structure: a revision claim would be a fabrication, so report a gap.
     } else if report.xref.rebuilt {
         Availability::unavailable(
             UnavailableReason::Ambiguous,
@@ -236,11 +181,6 @@ fn translate(
     } else {
         let mut history =
             crate::revisions::group_revisions(&report.xref.sections, bytes, report.linearized);
-        // Object-change classification over the same grouping: structural
-        // in every mode, with roles from the resolved document when the
-        // run opened one. The snapshot is opened here — rather than
-        // reused from the fact layer, which does not hand its own out —
-        // and only when the fact layer's identical open succeeded.
         let snapshot = if opened {
             DocumentSnapshot::open_with_password(
                 Arc::clone(source),
@@ -266,7 +206,6 @@ fn translate(
         Availability::available(history)
     };
 
-    // The trailer /ID pair is never encrypted; /Info is.
     let lineage = LineageFacts {
         id_permanent: report.identity.id_permanent.clone(),
         id_changing: report.identity.id_changing.clone(),
@@ -483,10 +422,6 @@ fn translate_image(image: &exprim::doctor::ImageRecord) -> ImageFacts {
     }
 }
 
-/// The fact layer reports every marked-content tag neutrally; this is the
-/// interpretation step that decides which of them count as edit markers:
-/// the `/TouchUp_*` family. Sparse: only pages carrying at least one
-/// appear.
 fn translate_edit_markers(pages: &[exprim::doctor::PageStatus]) -> Vec<PageEditMarkers> {
     pages
         .iter()
@@ -514,9 +449,6 @@ fn translate_edit_markers(pages: &[exprim::doctor::PageStatus]) -> Vec<PageEditM
         .collect()
 }
 
-/// User-space points to thousandths of a point. `None` for a non-finite
-/// box, which the fact layer never emits but this crate will not bless
-/// into the report either.
 fn millipoints(bbox: [f64; 4]) -> Option<[i64; 4]> {
     if !bbox.iter().all(|v| v.is_finite()) {
         return None;
@@ -529,12 +461,7 @@ fn millipoints(bbox: [f64; 4]) -> Option<[i64; 4]> {
     ])
 }
 
-/// The inventory this build does not reach yet.
-///
-/// Every entry is a section the milestones name that no layer computes.
-/// Keeping the list in the report — rather than in a comment — means a
-/// consumer can tell a partial audit from a complete one, and means the list
-/// has to be shortened rather than quietly forgotten.
+// Listed in the report so a partial audit never reads as complete: shorten the list, never drop it.
 fn pending_sections() -> Vec<PendingSection> {
     vec![PendingSection::new(
         "signature_cryptography",

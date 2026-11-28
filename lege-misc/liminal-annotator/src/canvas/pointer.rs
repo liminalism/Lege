@@ -1,14 +1,6 @@
-//! An ordered pointer-event stream with explicit capture.
-//!
-//! LiminalKit's high-level `Input` keeps the held state and one unclaimed
-//! press, which cannot reconstruct a press and release that both happen
-//! between two frames. The host's `PixelApp` callbacks *do* arrive in order,
-//! so this module turns them into a queue of `Down / Move / Up / Cancel`
-//! events that the application drains once per frame. Nothing is coalesced
-//! except consecutive moves with no button transition between them.
-//!
-//! Designed to be lifted into LiminalKit unchanged: it knows nothing about
-//! annotations.
+//! Ordered pointer events with explicit capture: LiminalKit's `Input` cannot reconstruct a press and
+//! release between two frames, so `PixelApp` callbacks become a per-frame queue. Only consecutive
+//! moves are coalesced. Kept free of annotation types so it can move into LiminalKit.
 
 use std::collections::VecDeque;
 
@@ -25,14 +17,13 @@ pub enum PointerPhase {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointerEvent {
     pub phase: PointerPhase,
-    /// Physical buffer pixels.
+    // Physical buffer pixels.
     pub position: (f64, f64),
     pub button: Option<MouseButton>,
     pub modifiers: Modifiers,
     pub pointer_id: u64,
 }
 
-/// Which surface owns the pointer between a press and its release.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PointerCapture {
     owner: Option<u64>,
@@ -68,13 +59,11 @@ impl PointerCapture {
     }
 }
 
-/// Collects host callbacks into ordered pointer events.
 #[derive(Debug, Default)]
 pub struct PointerQueue {
     events: VecDeque<PointerEvent>,
     position: (f64, f64),
     modifiers: Modifiers,
-    /// Buttons currently held, so focus loss can cancel exactly those.
     held: [bool; 3],
     inside: bool,
 }
@@ -117,9 +106,7 @@ impl PointerQueue {
     pub fn moved(&mut self, x: f64, y: f64) {
         self.position = (x, y);
         self.inside = true;
-        // Coalesce only a move that directly follows another move: the
-        // latest position is all a consumer of a pure move needs, and a
-        // button transition in between is never merged away.
+        // Coalesce only a Move directly after a Move; a button transition is never merged away.
         if let Some(last) = self.events.back_mut() {
             if last.phase == PointerPhase::Move {
                 last.position = (x, y);
@@ -138,21 +125,19 @@ impl PointerQueue {
         let i = button_index(button);
         if pressed {
             if self.held[i] {
-                return; // a duplicate press without release: ignore
+                return;
             }
             self.held[i] = true;
             self.push(PointerPhase::Down, Some(button));
         } else {
             if !self.held[i] {
-                return; // release of a press we never saw (e.g. from another window)
+                return;
             }
             self.held[i] = false;
             self.push(PointerPhase::Up, Some(button));
         }
     }
 
-    /// Focus loss or explicit cancellation: every held button is released
-    /// as a `Cancel`, so no owner is left waiting for an `Up`.
     pub fn cancel_all(&mut self) {
         for (i, held) in self.held.iter_mut().enumerate() {
             if *held {
@@ -221,7 +206,6 @@ mod tests {
         let e: Vec<_> = q.drain().collect();
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].phase, PointerPhase::Cancel);
-        // A late release is ignored.
         q.button(MouseButton::Left, false);
         assert!(q.is_empty());
     }

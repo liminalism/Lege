@@ -1,7 +1,5 @@
-//! Focused decoded-RGB image paint benchmark.
-//!
-//! Run with:
-//! `WGPU_REQUIRE_REAL_GPU=1 cargo run --release -p pdf-render-wgpu --example image-profile`
+//! Decoded-RGB image paint benchmark:
+//! `WGPU_REQUIRE_REAL_GPU=1 cargo run --release -p lege-render-wgpu --example image-profile`
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

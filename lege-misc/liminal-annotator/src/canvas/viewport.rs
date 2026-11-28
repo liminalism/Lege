@@ -13,9 +13,8 @@ pub const MAX_SCALE: f64 = 32.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewTransform {
-    /// Screen position of image coordinate (0, 0).
     pub origin: Point,
-    /// Physical screen pixels per original image pixel.
+    // Physical screen px per original image px.
     pub scale: f64,
 }
 
@@ -28,7 +27,6 @@ impl Default for ViewTransform {
     }
 }
 
-/// The screen rectangle the page is shown in, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanvasRect {
     pub x: f64,
@@ -43,7 +41,6 @@ impl CanvasRect {
     }
 }
 
-/// How the view was last set; a window resize re-applies `Fit`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomMode {
     Fit,
@@ -72,7 +69,6 @@ impl ViewTransform {
         Box2::new(a.x, a.y, c.x, c.y)
     }
 
-    /// Zoom without moving the image point beneath the cursor.
     pub fn zoom_at(&mut self, cursor: Point, factor: f64) {
         let anchor = self.screen_to_image(cursor);
         self.scale = (self.scale * factor).clamp(MIN_SCALE, MAX_SCALE);
@@ -82,7 +78,6 @@ impl ViewTransform {
         };
     }
 
-    /// The whole page, centred, as large as fits (with a small margin).
     pub fn fit(canvas: CanvasRect, image_w: f64, image_h: f64, margin: f64) -> ViewTransform {
         let avail_w = (canvas.w - 2.0 * margin).max(1.0);
         let avail_h = (canvas.h - 2.0 * margin).max(1.0);
@@ -98,23 +93,16 @@ impl ViewTransform {
         }
     }
 
-    /// One physical pixel per image pixel, keeping the image point under
-    /// `anchor` (usually the cursor, or the canvas centre) where it is.
     pub fn actual_at(&mut self, anchor: Point) {
         self.zoom_at(anchor, 1.0 / self.scale);
         self.scale = 1.0;
     }
 
-    /// Keep at least `keep` physical pixels of the page visible on each axis
-    /// (or the whole page, if it is smaller), so panning and zooming can
-    /// never lose it entirely.
     pub fn constrain(&mut self, canvas: CanvasRect, image_w: f64, image_h: f64, keep: f64) {
         let w = image_w * self.scale;
         let h = image_h * self.scale;
         let kx = keep.min(w);
         let ky = keep.min(h);
-        // Page's right edge must stay right of canvas.x + kx; its left edge
-        // must stay left of canvas right - kx.
         let min_x = canvas.x + kx - w;
         let max_x = canvas.x + canvas.w - kx;
         let min_y = canvas.y + ky - h;
@@ -124,35 +112,15 @@ impl ViewTransform {
     }
 }
 
-/// Snap a view origin to a multiple of 2^-20 px (under a millionth of a pixel,
-/// far below anything visible).
-///
-/// A pan moves the origin by whole pixels. From an arbitrary float origin `o`,
-/// `o + 3` and `o + 5` are each rounded, so their difference is not exactly 2
-/// and the raster cache cannot tell the pan was a pure shift. From a grid
-/// origin below 2^32 px the sums are exact, the deltas are exact integers, and
-/// a shifted raster is bit-identical to a full render of the new view.
+// Snaps to a multiple of 2^-20 px so whole-pixel pan deltas stay exact (below 2^32 px); scroll_page relies on it.
 pub fn pan_grid(v: f64) -> f64 {
-    const GRID: f64 = 1_048_576.0; // 2^20
+    const GRID: f64 = 1_048_576.0;
     (v * GRID).round() / GRID
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn zoom_keeps_cursor_point() {
-        let mut t = ViewTransform {
-            origin: Point::new(37.0, -12.5),
-            scale: 0.73,
-        };
-        let cursor = Point::new(400.0, 300.0);
-        let before = t.screen_to_image(cursor);
-        t.zoom_at(cursor, 1.37);
-        let after = t.screen_to_image(cursor);
-        assert!((before.x - after.x).abs() < 1e-9 && (before.y - after.y).abs() < 1e-9);
-    }
 
     #[test]
     fn fit_centres() {

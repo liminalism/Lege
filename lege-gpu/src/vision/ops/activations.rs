@@ -15,7 +15,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// HardSwish(x) = x * clamp(x / 6 + 0.5, 0, 1)  (ONNX fixed alpha=1/6, beta=0.5).
 pub(crate) const HARDSWISH_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -31,8 +30,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// HardSigmoid(x) = clamp(alpha*x + beta, 0, 1).
-// params[0] = len, params[1] = bitcast(alpha), params[2] = bitcast(beta).
 pub(crate) const HARDSIGMOID_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -63,11 +60,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// Erf(x), the Gauss error function. WGSL has no builtin for it, so this is
-// Abramowitz & Stegun 7.1.26 — a rational approximation of the complementary
-// error function whose worst-case absolute error is 1.5e-7, i.e. within f32
-// rounding of the true value across the whole domain. `reference::erf` must
-// stay byte-identical to this so CPU/GPU parity checks keep passing.
+// Abramowitz & Stegun 7.1.26; `reference::erf` must match term for term (CPU/GPU parity).
 pub(crate) const ERF_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -90,9 +83,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// Pow(x, e) for a constant scalar exponent. WGSL `pow` is undefined for x < 0,
-// so we reconstruct the sign for integer exponents (matches Rust's powf, which
-// the reference uses). params[1] = bitcast(exponent).
+// WGSL pow is undefined for x < 0: the sign is rebuilt for integer exponents (as Rust powf).
 pub(crate) const POW_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;

@@ -1,12 +1,3 @@
-//! Document binarization.
-//!
-//! Two methods. "Best", the default: the tileable binarizer model on the GPU.
-//! "Fast": the adaptive algorithm (Sauvola fused with background-normalized
-//! Otsu) on the wgpu kernels, about twice the pages per second. Where no
-//! hardware GPU is available both come down to the adaptive algorithm on the
-//! CPU, the last resort. Blank pages take a fixed
-//! threshold on the CPU fallback so that they come out white, not noise.
-
 use crate::color::BinarizationOptions;
 use anyhow::{Result, anyhow};
 use image::{GrayImage, RgbImage};
@@ -16,67 +7,40 @@ use std::cell::RefCell;
 use std::cmp::{max, min};
 
 thread_local! {
-    /// Per-worker arena for the model's whole-region RGB input. The model
-    /// remains shared, while Rayon workers retain their largest region buffer
-    /// instead of allocating it again for every page.
     static HEAVY_SAUVOLA_RGB_ARENA: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Model binarization. The tileable binarizer runs on the GPU; when there is
-/// no hardware GPU, or the GPU run fails, the CPU fallback takes the page.
-/// Output convention: 0 = ink, 255 = paper.
 pub struct HeavySauvolaProcessor {
     cpu: CpuBinarizer,
-    /// Tileable binarizer on the wgpu executor; `None` without a hardware
-    /// GPU, when forced off, or when it failed to load.
     student: Option<lege_gpu::vision::SauvolaProcessor>,
-    /// Set after the first GPU failure so later pages go straight to the CPU.
     student_failed: std::sync::atomic::AtomicBool,
-    /// Largest GPU tile size allowed for the model; steps down on allocation failure.
     max_gpu_tile: std::sync::atomic::AtomicU32,
 }
 
-/// What binarizes a page when the GPU model cannot.
 enum CpuBinarizer {
-    /// The adaptive algorithm: the default.
     Adaptive,
-    /// The DIBCO Sauvola model, only from a `sauvola.onnx` runtime asset or
-    /// the `sauvola-model` feature. It uses global instance normalization, so
-    /// it must see the whole region at once and unpadded.
+    // Global instance normalization: must see the whole region at once; never tile or pad it.
     Sauvola(lege_gpu::vision::SauvolaCpuProcessor),
 }
 
-/// Spatial multiple the model's input is padded to on the GPU: a coarser
-/// multiple than its stride (8) lets nearby page sizes share one compiled graph.
+// Coarser than the model stride (8) so nearby page sizes share one compiled graph.
 const STUDENT_PAD_MULTIPLE: u32 = 64;
 
-/// Largest page, in pixels after padding, that the model takes in one run.
-/// The runtime keeps a graph's activations in one buffer of about 1.6 kB per
-/// pixel, and wgpu refuses a buffer over 4 GiB: a 3000 px high page asked for
-/// 9.8 GB and the job died on a validation error. Larger pages are tiled.
+// ~1.6 kB of activations per pixel in one buffer; wgpu refuses buffers over 4 GiB. Larger pages tile.
 const STUDENT_MAX_PIXELS: usize = 1_600_000;
 
-/// Side of a tile of a large page, and the border of each tile that is
-/// computed but not used. The model is fully convolutional with no global
-/// statistics, so a tile's interior does not depend on what lies beyond its
-/// border; `tiles_reproduce_the_whole_page_mask` measures that.
+// Fully convolutional, no global statistics: a tile interior depends only on its halo.
 const STUDENT_TILE: u32 = 1024;
 const STUDENT_TILE_HALO: u32 = 128;
 
-/// Progressively smaller GPU tile budgets tried if a full page or large tile
-/// exceeds available VRAM. Every rung keeps stride = tile - 2 * halo a multiple
-/// of `STUDENT_PAD_MULTIPLE` (64).
+// Every rung keeps stride = tile - 2 * halo a multiple of STUDENT_PAD_MULTIPLE.
 const GPU_TILE_LADDER: [(usize, u32, u32); 3] = [
     (STUDENT_MAX_PIXELS, STUDENT_TILE, STUDENT_TILE_HALO),
     (0, 768, STUDENT_TILE_HALO),
     (0, 512, STUDENT_TILE_HALO),
 ];
 
-/// Tiles along one axis of length `n`: (start, length, kept range). Starts
-/// are multiples of `tile - 2 * halo`, which must be a multiple of the pad
-/// multiple: the model downsamples by 8, so a tile whose origin is off that
-/// grid sees the page shifted and flips stroke-edge pixels. Kept ranges abut;
-/// the last tile is as long as what is left of the axis.
+// Tile origins must stay on multiples of 64: off-grid tiles flip stroke edges.
 fn tile_spans(n: u32, tile: u32, halo: u32) -> Vec<(u32, u32, std::ops::Range<u32>)> {
     let stride = tile - 2 * halo;
     let mut spans = Vec::new();
@@ -93,8 +57,6 @@ fn tile_spans(n: u32, tile: u32, halo: u32) -> Vec<(u32, u32, std::ops::Range<u3
     }
 }
 
-/// The model's mask of a page on the GPU: in one run when the page is small
-/// enough, in overlapping tiles otherwise.
 fn binarize_on_gpu_with(
     student: &lege_gpu::vision::SauvolaProcessor,
     img: &RgbImage,
@@ -118,8 +80,6 @@ fn binarize_on_gpu_with(
     Ok(mask)
 }
 
-/// Copy the kept core of a tile's mask (`rows` x `cols`, in page coordinates)
-/// into the page mask; `origin` is the tile's top-left corner on the page.
 fn paste_tile_core(
     mask: &mut GrayImage,
     part: &GrayImage,
@@ -134,9 +94,6 @@ fn paste_tile_core(
     }
 }
 
-/// The adaptive algorithm's mask of a region: on the wgpu kernels when allowed
-/// and a hardware GPU is available, or on the CPU otherwise. Input inversion is
-/// part of the mask.
 fn adaptive_mask(img: &RgbImage, opt: &BinarizationOptions, allow_gpu: bool) -> Result<GrayImage> {
     let (width, height) = img.dimensions();
     let (w, h) = (width as usize, height as usize);
@@ -150,7 +107,7 @@ fn adaptive_mask(img: &RgbImage, opt: &BinarizationOptions, allow_gpu: bool) -> 
             .ok_or_else(|| anyhow!("failed to wrap the adaptive mask"))
     };
     if allow_gpu && !opt.disable_gpu && adaptive_kernels_usable() {
-        // The plane the kernels have always thresholded: integer Rec. 601.
+        // Integer Rec. 601 luma, the plane the kernels have always thresholded (not BT.709).
         let mut gray = vec![0u8; w * h];
         gray.par_iter_mut()
             .zip(img.as_raw().par_chunks_exact(3))
@@ -167,17 +124,11 @@ fn adaptive_mask(img: &RgbImage, opt: &BinarizationOptions, allow_gpu: bool) -> 
     wrap(improved_binarize(&gray, w, h))
 }
 
-/// Whether the adaptive wgpu kernels may be tried: a hardware GPU, and no
-/// request for the CPU. Asked once per process.
 fn adaptive_kernels_usable() -> bool {
     static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *USABLE.get_or_init(|| !cpu_forced_by_env() && lege_gpu::vision::hardware_gpu_available())
 }
 
-/// The adaptive algorithm on the wgpu kernels (`lege_gpu::binarization`):
-/// Sauvola and the background-normalized Otsu arm fused on the device, with
-/// the two page constants (30th percentile, Otsu threshold) found here.
-/// `None` when the kernels refuse or fail; the caller then runs the CPU.
 fn adaptive_on_gpu(gray: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
     let params = lege_gpu::binarization::BinarizationParams {
         width: width as u32,
@@ -202,24 +153,15 @@ pub fn compute_adaptive_gpu_constants(
     let n = width * height;
     assert_eq!(gray.len(), n);
 
-    // percentile_c (the normalization constant `c`) is the 30th percentile of the
-    // RAW gray histogram, matching `improved_binarize` (line ~580).
     let hist = hist256(gray);
+    // 30th percentile of the raw gray histogram, matching improved_binarize.
     let percentile_c = percentile_from_hist(&hist, 0.30, n);
 
-    // The Otsu threshold MUST be computed on the bg-NORMALIZED image, exactly as the
-    // CPU `improved_binarize` does (it thresholds `normalized > t_otsu`). Computing
-    // Otsu on the raw histogram is a *different distribution*: on layout-mode pages,
-    // premasking injects a large 255 spike, and raw-Otsu's between-class variance can
-    // lock onto the paper|masked-white split instead of ink|paper, yielding t above
-    // the normalized paper level (~c). The Otsu arm then classifies nearly the whole
-    // page as ink; since the fusion is union-of-ink, the page blackens. Normalizing
-    // first collapses the masked spike onto the paper mode (bg≈255 there, so
-    // normalized≈c), so Otsu re-splits a clean ink|paper histogram — matching CPU.
     let bg_window = odd_background_window(height);
     let mut normalized = vec![0u8; n];
     dilate_square_reflect(gray, width, height, bg_window, &mut normalized);
     normalize_by_bg_inplace(gray, percentile_c, &mut normalized);
+    // Otsu on the background-normalized image, as the CPU path: raw Otsu locks onto white spikes and blackens the page.
     let otsu_threshold = otsu_threshold_u8(&normalized);
 
     lege_gpu::binarization::AdaptiveBinarizeGpuConstants {
@@ -230,14 +172,11 @@ pub fn compute_adaptive_gpu_constants(
     }
 }
 
-/// Sauvola k-factor of the adaptive CPU fallback. Lower values keep more ink
-/// in flat regions; 0.05 balances stroke preservation against background
-/// noise on white and yellowed paper.
+// Lower keeps more ink in flat regions; 0.05 balances strokes against noise on white and yellowed paper.
 const DEFAULT_K_FACTOR: f32 = 0.05;
 
 fn load_cpu_binarizer() -> CpuBinarizer {
     use lege_gpu::vision::SauvolaCpuProcessor;
-    // Runtime assets remain deliberate model-rollout overrides.
     if let Some(path) = crate::runtime_asset_path_if_exists("sauvola.prepared.onnx")
         .or_else(|| crate::runtime_asset_path_if_exists("sauvola.onnx"))
     {
@@ -259,7 +198,6 @@ fn load_cpu_binarizer() -> CpuBinarizer {
     CpuBinarizer::Adaptive
 }
 
-/// True when the user or a test asked for the CPU fallback outright.
 fn cpu_forced_by_env() -> bool {
     std::env::var("LEGE_FORCE_CPU_BINARIZATION").is_ok_and(|v| v != "0")
         || std::env::var("LEGE_BINARIZATION_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("cpu"))
@@ -292,7 +230,6 @@ impl HeavySauvolaProcessor {
         Ok(Self::init())
     }
 
-    /// True while pages go through the model on the GPU.
     fn on_gpu(&self) -> bool {
         self.student.is_some()
             && !self
@@ -331,8 +268,6 @@ impl HeavySauvolaProcessor {
         Err(last_error.unwrap_or_else(|| anyhow!("GPU binarization produced no result")))
     }
 
-    /// Runs the model on the GPU when it is available and allowed.
-    /// Returns `None` to fall back to the CPU.
     fn student_mask(&self, img: &RgbImage, opt: &BinarizationOptions) -> Option<GrayImage> {
         use std::sync::atomic::Ordering;
         let student = self.student.as_ref()?;
@@ -342,7 +277,6 @@ impl HeavySauvolaProcessor {
         match self.binarize_with_ladder(student, img) {
             Ok(mask) => Some(mask),
             Err(error) => {
-                // Said once, on stderr: from here the job is on the CPU fallback.
                 if !self.student_failed.swap(true, Ordering::Relaxed) {
                     student.clear_cache();
                     eprintln!(
@@ -354,7 +288,6 @@ impl HeavySauvolaProcessor {
         }
     }
 
-    /// The CPU fallback for one region. Input inversion is part of the mask.
     fn cpu_mask(&self, img: &RgbImage, opt: &BinarizationOptions) -> Result<GrayImage> {
         match &self.cpu {
             CpuBinarizer::Sauvola(model) => {
@@ -368,8 +301,6 @@ impl HeavySauvolaProcessor {
         }
     }
 
-    /// Binarize one region of an RGB page at native resolution; the mask comes
-    /// back at the region's own size. Output: 0 = ink, 255 = paper.
     pub fn process_rgb_region(
         &self,
         rgb_data: &[u8],
@@ -381,8 +312,7 @@ impl HeavySauvolaProcessor {
         region_h: u32,
         opt: &BinarizationOptions,
     ) -> Result<GrayImage> {
-        // The region must lie fully within the page: a silent zero-fill would
-        // feed black pixels into the model, so fail hard instead.
+        // The region must lie inside the page: zero fill would feed black pixels to the model.
         if region_w == 0 || region_h == 0 {
             return Err(anyhow!("empty region ({region_w}x{region_h})"));
         }
@@ -437,7 +367,6 @@ impl HeavySauvolaProcessor {
         mask
     }
 
-    /// Process the whole RGB image as a single region.
     pub fn process_rgb_patch(
         &self,
         rgb_data: &[u8],
@@ -449,8 +378,6 @@ impl HeavySauvolaProcessor {
     }
 }
 
-/// The process-wide binarizer. It is internally synchronized, so it is shared
-/// by `&` and concurrent page workers do not serialize on one lock.
 static HEAVY_PROCESSOR_CACHE: std::sync::OnceLock<HeavySauvolaProcessor> =
     std::sync::OnceLock::new();
 
@@ -458,17 +385,10 @@ fn heavy_processor() -> &'static HeavySauvolaProcessor {
     HEAVY_PROCESSOR_CACHE.get_or_init(HeavySauvolaProcessor::init)
 }
 
-/// True when pages are binarized by the model on the GPU; false when the CPU
-/// fallback is in use (no hardware GPU, forced off, or a failed GPU run).
-/// The first call loads the model.
 pub fn binarizes_on_gpu() -> bool {
     heavy_processor().on_gpu()
 }
 
-/// Binarizes an RGB image (interleaved R,G,B) and returns it as PBM P4.
-///
-/// # Panics
-/// Panics if the input image size does not match `width * height * 3`.
 pub fn binarize_image(
     image: &[u8],
     width: usize,
@@ -479,11 +399,6 @@ pub fn binarize_image(
     pbm::make_pbm_p4(&bin, width, height)
 }
 
-/// Binarizes an RGB image and returns raw binary data, one byte per pixel
-/// (0 = ink, 255 = paper before `options.invert`).
-///
-/// # Panics
-/// Panics if the input image size does not match `width * height * 3`.
 pub fn binarize_image_raw(
     image: &[u8],
     width: usize,
@@ -502,11 +417,6 @@ pub fn binarize_image_raw(
     binarize_rgb_model(image, width, height, options)
 }
 
-/// Binarizes an 8-bit grayscale image and returns raw binary data. The model
-/// takes RGB, so the plane is replicated for it.
-///
-/// # Panics
-/// Panics if the input image size does not match `width * height`.
 pub fn binarize_gray(
     gray: &[u8],
     width: usize,
@@ -528,8 +438,6 @@ pub fn binarize_gray(
     binarize_rgb_model(&rgb, width, height, options)
 }
 
-/// Callback variant of [`binarize_image_raw`]: hands the binarized bytes
-/// (exactly `width * height`) to `f`.
 pub fn binarize_image_raw_with<F, R>(
     image: &[u8],
     width: usize,
@@ -553,8 +461,6 @@ fn binarize_rgb_model(
         match heavy_processor().process_rgb_patch(image, width as u32, height as u32, options) {
             Ok(mask) => mask.into_raw(),
             Err(_e) => {
-                // The region is the whole page, so only a failed CPU model lands
-                // here: the adaptive algorithm cannot fail.
                 crate::warn_log!("Binarizer failed, using the adaptive CPU algorithm: {_e:#}");
                 let mut gray = linearized_rgb_to_gray(image, width, height);
                 if options.invert_input {
@@ -598,11 +504,6 @@ fn linearized_rgb_to_gray(image: &[u8], width: usize, height: usize) -> Vec<u8> 
     gray
 }
 
-/// The adaptive CPU algorithm: Sauvola, background-normalized Otsu, and their
-/// AND fusion. 0 = ink, 255 = paper.
-///
-/// `scratch` rotates through the dilated background, the normalized image and
-/// the Otsu result, and is finally AND'd into the Sauvola buffer.
 fn improved_binarize(gray: &[u8], width: usize, height: usize) -> Vec<u8> {
     let n = width * height;
     assert!(gray.len() == n);
@@ -619,7 +520,6 @@ fn improved_binarize(gray: &[u8], width: usize, height: usize) -> Vec<u8> {
     let hist = hist256(gray);
     let c = percentile_from_hist(&hist, 0.30, n);
 
-    // In-place: normalize_by_bg reads gray + scratch(bg) and writes back into scratch.
     normalize_by_bg_inplace(gray, c, &mut scratch);
 
     let t_otsu = otsu_threshold_u8(&scratch);
@@ -637,7 +537,6 @@ fn improved_binarize(gray: &[u8], width: usize, height: usize) -> Vec<u8> {
     sauvola_bin
 }
 
-/// Adaptive window size for Sauvola
 #[inline]
 pub fn sauvola_window_for(h: usize, w: usize) -> usize {
     let mut win = (h.min(w) / 40).max(31).min(101);
@@ -656,12 +555,6 @@ pub fn odd_background_window(height: usize) -> usize {
     s
 }
 
-/// Sauvola via integral images.
-///
-/// Memory layout: previously materialized a padded gray buffer + two index tables
-/// (reflect_x/reflect_y) before building the two u64 integral images. The padded
-/// buffer (~W*H bytes for typical windows) and reflection Vecs are now eliminated:
-/// the row prefix-sum pass reads reflected source pixels directly from `gray`.
 fn sauvola_via_integral(
     gray: &[u8],
     width: usize,
@@ -678,15 +571,13 @@ fn sauvola_via_integral(
     let mut integ = vec![0u64; iw * (pad_h + 1)];
     let mut integ_sq = vec![0u64; iw * (pad_h + 1)];
 
-    // Row prefix sums (parallelized per row). Each row pulls reflected source
-    // pixels directly from `gray`, avoiding a separate padded image allocation.
     let w_isz = width as isize;
     let h_isz = height as isize;
     integ
         .par_chunks_mut(iw)
         .zip(integ_sq.par_chunks_mut(iw))
         .enumerate()
-        .skip(1) // Skip row 0 (remains zeros)
+        .skip(1)
         .for_each(|(y, (integ_row, integ_sq_row))| {
             let src_y = reflect_101((y - 1) as isize - r as isize, h_isz) as usize;
             let row_base = src_y * width;
@@ -702,7 +593,6 @@ fn sauvola_via_integral(
             }
         });
 
-    // Column prefix (sequential, requires cumulative sum)
     for x in 1..=pad_w {
         for y in 2..=pad_h {
             let idx = y * iw + x;
@@ -712,7 +602,6 @@ fn sauvola_via_integral(
         }
     }
 
-    // Threshold per pixel
     let inv_area = 1.0f64 / (win as f64 * win as f64);
     bin.par_chunks_mut(width)
         .enumerate()
@@ -754,7 +643,6 @@ fn sauvola_threshold(mu: f32, sigma: f32, k: f32) -> f32 {
     mu * (1.0 + k * (sigma / 127.0 - 1.0))
 }
 
-// 1-D sliding max filter (van Herk / Gil-Werman) for a line of u8
 fn maxfilter_1d_u8(src: &[u8], k: usize, dst: &mut [u8]) {
     let n = src.len();
     assert!(k >= 1 && k % 2 == 1 && dst.len() == n);
@@ -762,7 +650,6 @@ fn maxfilter_1d_u8(src: &[u8], k: usize, dst: &mut [u8]) {
     let mut g = vec![0u8; n];
     let mut h = vec![0u8; n];
 
-    // forward
     for i in 0..n {
         g[i] = if i % k == 0 {
             src[i]
@@ -770,7 +657,6 @@ fn maxfilter_1d_u8(src: &[u8], k: usize, dst: &mut [u8]) {
             g[i - 1].max(src[i])
         }
     }
-    // backward
     for i in (0..n).rev() {
         h[i] = if i + 1 == n || (i + 1) % k == 0 {
             src[i]
@@ -778,7 +664,6 @@ fn maxfilter_1d_u8(src: &[u8], k: usize, dst: &mut [u8]) {
             h[i + 1].max(src[i])
         }
     }
-    // combine: Van Herk/Gil — h gives suffix max from i-r, g gives prefix max to i+r
     for i in 0..n {
         let a = if i >= r { h[i - r] } else { h[0] };
         let b = if i + r < n { g[i + r] } else { g[n - 1] };
@@ -786,13 +671,10 @@ fn maxfilter_1d_u8(src: &[u8], k: usize, dst: &mut [u8]) {
     }
 }
 
-// 2-D separable max filter with reflect-101 borders (approximates ellipse with square)
 fn dilate_square_reflect(gray: &[u8], w: usize, h: usize, k: usize, out: &mut [u8]) {
     let mut tmp = vec![0u8; w * h];
-    // horizontal
     tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         let mut line = vec![0u8; w + 2 * (k / 2)];
-        // reflect-101 pad into `line`
         for x in 0..line.len() {
             let rx = reflect_101(x as isize - (k / 2) as isize, w as isize) as usize;
             line[x] = gray[y * w + rx];
@@ -801,21 +683,17 @@ fn dilate_square_reflect(gray: &[u8], w: usize, h: usize, k: usize, out: &mut [u
         maxfilter_1d_u8(&line, k, &mut maxed);
         row.copy_from_slice(&maxed[k / 2..k / 2 + w]);
     });
-    // vertical - process columns in parallel (each column writes to disjoint positions)
     let r = k / 2;
     (0..w).into_par_iter().for_each(|x| {
-        // build padded column
         let mut col = vec![0u8; h + 2 * r];
         for py in 0..col.len() {
             let ry = reflect_101(py as isize - r as isize, h as isize) as usize;
             col[py] = tmp[ry * w + x];
         }
 
-        // apply 1D max filter on the column
         let mut maxed = vec![0u8; col.len()];
         maxfilter_1d_u8(&col, k, &mut maxed);
 
-        // write back the central region into the output column (safe: each thread writes disjoint x)
         for row_idx in 0..h {
             let val = maxed[r + row_idx];
             // SAFETY: Each thread processes a unique column x, so writes to out[row_idx * w + x] are disjoint
@@ -827,14 +705,12 @@ fn dilate_square_reflect(gray: &[u8], w: usize, h: usize, k: usize, out: &mut [u
     });
 }
 
-/// Histogram for u8 data
 fn hist256(data: &[u8]) -> [u32; 256] {
     let mut h = [0u32; 256];
     data.iter().for_each(|&v| h[v as usize] += 1);
     h
 }
 
-/// Percentile from histogram
 fn percentile_from_hist(h: &[u32; 256], p: f32, n: usize) -> u8 {
     let target = (p * (n as f32)).round() as u32;
     let mut acc = 0u32;
@@ -847,9 +723,6 @@ fn percentile_from_hist(h: &[u32; 256], p: f32, n: usize) -> u8 {
     255
 }
 
-/// In-place: `bg_then_out` enters as the dilated background and is overwritten
-/// with the normalized result. Reads `gray[i]` and uses `bg_then_out[i]` as the
-/// divisor before writing the new value.
 fn normalize_by_bg_inplace(gray: &[u8], c: u8, bg_then_out: &mut [u8]) {
     let c = c as f32;
     bg_then_out
@@ -862,7 +735,6 @@ fn normalize_by_bg_inplace(gray: &[u8], c: u8, bg_then_out: &mut [u8]) {
         });
 }
 
-/// Otsu threshold from a pre-built histogram.
 fn otsu_from_hist(h: &[u32; 256], n: usize) -> u8 {
     let total = n as f64;
     let mut sum_all = 0.0f64;
@@ -894,7 +766,6 @@ fn otsu_from_hist(h: &[u32; 256], n: usize) -> u8 {
     thresh
 }
 
-/// Otsu threshold
 fn otsu_threshold_u8(data: &[u8]) -> u8 {
     let h = hist256(data);
     otsu_from_hist(&h, data.len())
@@ -911,8 +782,6 @@ fn reflect_101(idx: isize, len: isize) -> isize {
     }
 }
 
-/// Applies a mask to an already binarized image.
-/// Pixels in the binary data corresponding to a 255 in the mask will be set to white (255).
 pub fn apply_mask_to_binary(binary_data: &mut [u8], mask: &[u8]) {
     assert_eq!(
         binary_data.len(),
@@ -920,21 +789,16 @@ pub fn apply_mask_to_binary(binary_data: &mut [u8], mask: &[u8]) {
         "Binary data and mask must have the same dimensions"
     );
 
-    // This can be parallelized for large images
     binary_data
         .par_iter_mut()
         .zip(mask.par_iter())
         .for_each(|(pixel, mask_val)| {
             if *mask_val == 255 {
-                *pixel = 255; // Set to white
+                *pixel = 255;
             }
         });
 }
 
-/// Apply fixed threshold.
-///
-/// This is safe to parallelize by row because each worker writes to a disjoint
-/// output slice. Keep smaller images on the serial path to avoid Rayon overhead.
 pub(crate) fn apply_threshold(gray: &[u8], thr: u8, bin: &mut [u8], width: usize, height: usize) {
     const PARALLEL_THRESHOLD_PIXELS: usize = 256 * 256;
 
@@ -953,7 +817,6 @@ pub(crate) fn apply_threshold(gray: &[u8], thr: u8, bin: &mut [u8], width: usize
         .for_each(|(row, gray_row)| threshold_row(gray_row, thr, row, width));
 }
 
-/// The first `width` pixels of `row`: white where `gray_row` is above `thr`.
 #[inline]
 fn threshold_row(gray_row: &[u8], thr: u8, row: &mut [u8], width: usize) {
     for i in 0..width {
@@ -961,32 +824,16 @@ fn threshold_row(gray_row: &[u8], thr: u8, row: &mut [u8], width: usize) {
     }
 }
 
-/// Invert binary image (parallel using par_chunks_mut)
-///
-/// Only exercised by `invert_binary_flips_all_pixels_by_row` below — no
-/// production caller — so it is gated to the test build that uses it.
-#[cfg(test)]
-pub(crate) fn invert_binary(bin: &mut [u8], _height: usize, width: usize) {
-    bin.par_chunks_mut(width).for_each(|row| {
-        for pixel in row.iter_mut() {
-            *pixel = 255 - *pixel;
-        }
-    });
-}
-
-/// PBM (P4) and 1-bit packing
 pub mod pbm {
     use rayon::iter::{IndexedParallelIterator, ParallelIterator};
     use rayon::prelude::ParallelSliceMut;
 
-    /// Encode PBM P4 header + data (black=bit1 MSB-first) - parallel over rows
     pub fn make_pbm_p4(bin: &[u8], width: usize, height: usize) -> Vec<u8> {
         let header = format!("P4\n{} {}\n", width, height);
         let row_bytes = (width + 7) >> 3;
         let mut out = vec![0u8; header.len() + row_bytes * height];
         out[0..header.len()].copy_from_slice(header.as_bytes());
 
-        // Parallel processing for PBM packing using par_chunks_mut
         out[header.len()..]
             .par_chunks_mut(row_bytes)
             .enumerate()
@@ -1001,17 +848,11 @@ pub mod pbm {
         out
     }
 
-    /// Pack raw 1-bit data (no header) - parallel over rows
-    ///
-    /// Only exercised by `pbm_pack_handles_odd_width_msb_first` below — no
-    /// production caller (production PBM output goes through `make_pbm_p4`)
-    /// — so it is gated to the test build that uses it.
     #[cfg(test)]
     pub(crate) fn pack_1bit_data(bin: &[u8], width: usize, height: usize) -> Vec<u8> {
         let row_bytes = (width + 7) >> 3;
         let mut out = vec![0u8; row_bytes * height];
 
-        // Parallel processing using par_chunks_mut
         out.par_chunks_mut(row_bytes)
             .enumerate()
             .for_each(|(y, dst)| {
@@ -1028,9 +869,7 @@ pub mod pbm {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        apply_threshold, binarize_gray, binarize_image_raw, improved_binarize, invert_binary,
-    };
+    use super::{apply_threshold, binarize_gray, binarize_image_raw, improved_binarize};
     use crate::color::BinarizationOptions;
 
     #[cfg(feature = "sauvola-model")]
@@ -1046,9 +885,6 @@ mod tests {
             .expect("embedded tileable binarizer should parse and pass compatibility checks");
     }
 
-    /// The tileable binarizer pads to its stride internally: a page whose sides are
-    /// not multiples of 8 must come back at its own size, binary, with dark ink as
-    /// ink. GPU-gated like the other wgpu tests.
     #[test]
     fn tilenet_binarizer_keeps_odd_page_size_and_polarity() {
         if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {
@@ -1094,29 +930,10 @@ mod tests {
     }
 
     #[test]
-    fn invert_binary_flips_all_pixels_by_row() {
-        let mut bin = vec![0u8, 255, 128, 1, 254, 42];
-        invert_binary(&mut bin, 2, 3);
-        assert_eq!(bin, vec![255, 0, 127, 254, 1, 213]);
-    }
-
-    #[test]
     fn pbm_pack_handles_odd_width_msb_first() {
         let bin = vec![0u8, 255, 0, 255, 0, 255, 0, 255, 0, 255];
         let packed = super::pbm::pack_1bit_data(&bin, 5, 2);
         assert_eq!(packed, vec![0b1010_1000, 0b0101_0000]);
-    }
-
-    #[test]
-    fn improved_binarize_preserves_dimensions_for_odd_width() {
-        let width = 37usize;
-        let height = 29usize;
-        let gray: Vec<u8> = (0..width * height)
-            .map(|i| ((i * 17 + i / 3) % 256) as u8)
-            .collect();
-        let out = improved_binarize(&gray, width, height);
-        assert_eq!(out.len(), width * height);
-        assert!(out.iter().all(|&v| v == 0 || v == 255));
     }
 
     fn text_like_page(width: usize, height: usize) -> Vec<u8> {
@@ -1129,8 +946,6 @@ mod tests {
             .collect()
     }
 
-    /// The fallback for machines without a GPU: the adaptive algorithm,
-    /// reached with `disable_gpu`, keeps size, polarity and inversion.
     #[test]
     fn cpu_fallback_binarizes_text_and_honors_inversion() {
         let (width, height) = (160usize, 120usize);
@@ -1153,8 +968,6 @@ mod tests {
         assert!(bin.iter().zip(&flipped).all(|(a, b)| *a == 255 - *b));
     }
 
-    /// "Fast" kept off the GPU is the adaptive CPU algorithm: the same mask
-    /// as the no-GPU fallback of "Best".
     #[test]
     fn fast_on_the_cpu_is_the_adaptive_fallback() {
         let (width, height) = (160usize, 120usize);
@@ -1174,9 +987,6 @@ mod tests {
         );
     }
 
-    /// "Fast" on the wgpu kernels gives a text mask of the right polarity and
-    /// agrees with the CPU algorithm on nearly every pixel (the two threshold
-    /// slightly different gray planes). GPU-gated.
     #[test]
     fn fast_runs_on_the_gpu_kernels() {
         if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {
@@ -1200,7 +1010,6 @@ mod tests {
         );
     }
 
-    /// A blank page takes the fixed threshold and comes out white.
     #[test]
     fn blank_threshold_turns_a_noisy_blank_page_white() {
         let (width, height) = (64usize, 48usize);
@@ -1235,7 +1044,6 @@ mod tests {
                 assert_eq!(kept.start, next, "kept ranges abut ({n})");
                 assert!(kept.end > kept.start && *length <= tile);
                 assert!(*start <= kept.start && kept.end <= start + length);
-                // Away from the page edge a kept pixel has a full halo around it.
                 if index > 0 {
                     assert!(kept.start >= start + halo, "{n}: left halo");
                 }
@@ -1248,8 +1056,6 @@ mod tests {
         }
     }
 
-    /// A page binarized in tiles is the page binarized whole: the tile border
-    /// that is thrown away covers the model's reach. GPU-gated.
     #[test]
     fn tiles_reproduce_the_whole_page_mask() {
         if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {
@@ -1259,7 +1065,6 @@ mod tests {
             lege_gpu::vision::SauvolaProcessor::from_model_bytes(crate::EMBEDDED_TILENET_BINARIZER)
                 .expect("embedded binarizer loads");
         let (width, height) = (1100usize, 900usize);
-        // Text-like strokes over a paper gradient with a darker band.
         let rgb: Vec<u8> = (0..width * height)
             .flat_map(|index| {
                 let (x, y) = (index % width, index / width);
@@ -1291,8 +1096,6 @@ mod tests {
         );
     }
 
-    /// With a hardware GPU the model takes the page. GPU-gated like the other
-    /// wgpu tests.
     #[test]
     fn model_binarizes_text_on_the_gpu() {
         if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {

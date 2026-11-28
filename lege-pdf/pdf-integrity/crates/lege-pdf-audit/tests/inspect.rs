@@ -13,7 +13,6 @@ fn bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_lege-pdf-audit"))
 }
 
-/// A scratch path unique to this test process and name.
 fn work_file(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("lege-pdf-audit-{}-{name}", std::process::id()))
 }
@@ -43,8 +42,6 @@ fn inspect_prints_a_terminal_report() {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // Disposition first: while the M1 inventory is partial, the only honest
-    // verdict is inconclusive.
     for needle in [
         "PDF INTEGRITY REPORT",
         "Result: INCONCLUSIVE",
@@ -82,7 +79,6 @@ fn json_flag_writes_a_versioned_report_file() {
         "stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // The terminal report still goes to stdout alongside the JSON file.
     assert!(String::from_utf8_lossy(&output.stdout).contains("PDF INTEGRITY REPORT"));
 
     let text = std::fs::read_to_string(&json_path).unwrap();
@@ -116,7 +112,6 @@ fn json_dash_writes_only_json_to_stdout() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // The whole of stdout must parse: the terminal report is suppressed.
     let stdout = String::from_utf8_lossy(&output.stdout);
     let value: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(value["schema_version"], 1);
@@ -136,7 +131,6 @@ fn password_flag_is_accepted_and_structure_only_is_labelled() {
         .output()
         .unwrap();
     remove(&pdf);
-    // A declined password still produces a report: a structure-only audit.
     assert!(
         output.status.success(),
         "stderr={}",

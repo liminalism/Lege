@@ -1,4 +1,3 @@
-// params: [0] row_count [1] dim [2] inner
 pub(crate) const SOFTMAX_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -33,10 +32,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// Wide-row softmax: one 256-thread workgroup per row with tree reductions for the
-// max and the sum (the per-thread kernel above walks a row serially, which made
-// attention softmax over ~2k-wide rows the single largest cost in a ViT).
-// Same params as SOFTMAX_WGSL. Dispatch: linear_grid(row_count) workgroups.
 pub(crate) const SOFTMAX_ROW_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -94,9 +89,9 @@ mod tests {
     #[test]
     fn softmax_matches_reference_for_narrow_wide_and_strided_rows() {
         for (shape, axis) in [
-            (vec![4, 7, 5], 2usize),    // narrow rows, per-thread kernel
-            (vec![2, 6, 300, 2116], 3), // attention-width rows, workgroup kernel
-            (vec![3, 513, 5], 1),       // wide rows with inner stride 5
+            (vec![4, 7, 5], 2usize),
+            (vec![2, 6, 300, 2116], 3),
+            (vec![3, 513, 5], 1),
         ] {
             let g = one_op_graph(PlannedOpKind::Softmax { axis }, &shape, vec![], &shape);
             assert_gpu_matches_cpu(&g, &shape);

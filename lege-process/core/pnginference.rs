@@ -119,8 +119,6 @@ pub fn run_png_mode_with_config(
     )
 }
 
-/// Process a ZIP of page images without extracting it to a temporary folder.
-/// Entries are extracted and decoded in-memory by the bounded source workers.
 pub fn run_zip_mode_with_config(
     zip_path: PathBuf,
     output: Option<PathBuf>,
@@ -183,14 +181,8 @@ pub fn run_zip_mode_with_config(
     )
 }
 
-/// Height a PDF page is rendered at for flattening: above any target so the
-/// flatten render, which samples the page once, has pixels to work with.
 const FLATTEN_PDF_RENDER_HEIGHT: u32 = 2400;
 
-/// "Flatten page" on a PDF: its pages are treated as photographs and go
-/// through the image pipeline, flattened first. A photographed spread becomes
-/// two pages, so the document's outline and any text layer do not carry over.
-/// The job's page range selects the PDF pages that are read.
 pub fn run_flattened_pdf_mode_with_config(
     pdf_path: PathBuf,
     output_path: PathBuf,
@@ -216,7 +208,6 @@ pub fn run_flattened_pdf_mode_with_config(
             pipeline_config.page_range(),
             render_height,
         )?);
-    // The photos are the range's pages; what remains is every page of them.
     pipeline_config.set_page_range(None);
 
     let adaptive = AdaptiveConcurrency::detect();
@@ -244,8 +235,6 @@ pub fn run_flattened_pdf_mode_with_config(
     )
 }
 
-/// "Flatten page": with it on, the photos of a folder or ZIP are surveyed and
-/// the source's pages become their flattened pages (a spread becomes two).
 fn flattened_if_asked(
     photos: Arc<dyn crate::pipeline::source::PhotoSet>,
     plain: Arc<dyn crate::pipeline::source::PageSource>,
@@ -301,10 +290,6 @@ fn run_image_source_with_config(
     }
 
     let _limits = PipelineRuntimeLimits::from_config(&pipeline_config);
-    // Pick concurrency caps from detected CPU cores and total RAM so the
-    // pipeline adapts to the host (a 4-core / 8 GB laptop and a 24-core /
-    // 64 GB workstation should both run well, with neither swapping nor
-    // leaving cores idle). See AdaptiveConcurrency::from_specs for the rules.
     let io_workers = adaptive.io_workers;
     let cpu_workers = adaptive.cpu_workers;
     pipeline_config.set_max_parallel_pages(Some(cpu_workers))?;
@@ -315,12 +300,6 @@ fn run_image_source_with_config(
         cpu_workers
     );
     init_encode_semaphore(cpu_workers);
-    // An ambient runtime (GUI worker) is used through its Handle. A
-    // standalone CLI run must drive its own control runtime with
-    // `Runtime::block_on`: `Handle::block_on` against an undriven
-    // current-thread runtime polls only the root future, so the pipeline's
-    // `tokio::spawn`ed page jobs would never execute and the run would
-    // deadlock before the first page (observed on the image-folder path).
     enum PipelineRuntime {
         Ambient(tokio::runtime::Handle),
         Owned(tokio::runtime::Runtime),
@@ -335,11 +314,8 @@ fn run_image_source_with_config(
     }
     let runtime = match tokio::runtime::Handle::try_current() {
         Ok(handle) => PipelineRuntime::Ambient(handle),
-        Err(_) => {
-            // We are not inside a runtime; create the single-thread control
-            // runtime. CPU work is dispatched through the compute/Rayon path.
-            PipelineRuntime::Owned(crate::runtime_stats::build_control_runtime()?)
-        }
+        // A standalone run must own and drive its control runtime: block_on on an undriven runtime deadlocks before page 1.
+        Err(_) => PipelineRuntime::Owned(crate::runtime_stats::build_control_runtime()?),
     };
 
     let tracker = progress_tracker
@@ -502,10 +478,6 @@ pub async fn run_pdf_layout_crop_debug(
     Ok(())
 }
 
-/// Run YOLO layout detection on a single full-resolution page image, crop the
-/// detected regions (filtered by `crop_kind`), and write each as an image file.
-/// Returns the number of regions saved. Shared by the PDF and image-folder crop
-/// paths so both behave identically.
 #[allow(clippy::too_many_arguments)]
 async fn detect_and_save_regions(
     engine: &mut LayoutEngine,
@@ -566,10 +538,6 @@ async fn detect_and_save_regions(
     Ok(saved)
 }
 
-/// Image-folder counterpart to [`run_pdf_layout_crop_debug`]: read every supported
-/// image in `folder` at its native resolution, run layout detection, and write the
-/// cropped regions. Unlike the production folder pipeline this takes ALL images (no
-/// sequential-run heuristic) since region extraction should never silently drop pages.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_folder_layout_crop_debug(
     folder: PathBuf,
@@ -664,7 +632,6 @@ pub async fn run_folder_layout_crop_debug(
     Ok(())
 }
 
-/// Process PDF to image folder (PNGs if layout detection is on, PBMs if layout detection is off, JPEG if image_only)
 pub fn run_pdf_to_images_mode(
     pdf_path: PathBuf,
     page_range: Option<String>,
@@ -698,7 +665,6 @@ pub fn run_pdf_to_images_mode(
         }
     );
 
-    // Read PDF and initialize renderer
     let pdf_bytes_vec = std::fs::read(&pdf_path)
         .with_context(|| format!("Failed to read PDF: {}", pdf_path.display()))?;
     let pdf_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(pdf_bytes_vec.into_boxed_slice());
@@ -707,7 +673,6 @@ pub fn run_pdf_to_images_mode(
     let renderer = PdfRenderer::new_from_bytes(pdf_bytes, raster_cfg)?;
     let total_pages = renderer.page_count() as usize;
 
-    // Parse page range
     let pages_to_render: Vec<usize> = if let Some(range_str) = page_range {
         parse_debug_page_range(&range_str, total_pages)?
     } else {
@@ -720,7 +685,6 @@ pub fn run_pdf_to_images_mode(
         total_pages
     );
 
-    // Setup pipeline config
     let mut pipeline_config = PipelineConfig::default();
     pipeline_config.set_enable_layout_detection(enable_layout_detection);
     pipeline_config.set_high_res_render_height(pipeline_config.target_height())?;
@@ -734,15 +698,12 @@ pub fn run_pdf_to_images_mode(
         crate::progress::cancellation_checkpoint("before PDF-to-images page render")?;
         println!("Processing page {} of {}", page_num, total_pages);
 
-        // Render PDF page to RGB (direct call without block_on to avoid task cancellation)
         let rgb = renderer.render_page_rgb_sync((*page_num - 1) as u32, target_height, None)?;
         let img_buf = RgbImage::from_raw(rgb.width, rgb.height, rgb.data)
             .ok_or_else(|| anyhow!("Failed to construct image buffer for page {}", page_num))?;
         let img: RgbImage = img_buf;
 
-        // Determine output format based on layout detection and image_only flag
         if enable_layout_detection {
-            // Save as PNG or JPEG based on image_only flag
             let (output_filename, format_name) = if image_only {
                 (format!("page_{:04}.jpg", page_num), "JPEG")
             } else {
@@ -757,7 +718,6 @@ pub fn run_pdf_to_images_mode(
                 output_path.display()
             );
         } else {
-            // Binarize and save as PBM
             let output_filename = format!("page_{:04}.pbm", page_num);
             let output_path = output_dir.join(output_filename);
             write_binarized_pbm(&img, &output_path, &pipeline_config)?;
@@ -773,7 +733,6 @@ pub fn run_pdf_to_images_mode(
     Ok(())
 }
 
-/// Process image folder to image folder (PNGs if layout detection is on, PBMs if layout detection is off, JPEG if image_only)
 pub fn run_images_to_images_mode(
     input_folder: PathBuf,
     output_dir: Option<PathBuf>,
@@ -853,7 +812,6 @@ pub fn run_images_to_images_mode(
     Ok(())
 }
 
-/// Process a single image to image (PNG or PBM, JPEG if image_only)
 fn process_single_image_to_image(
     image_path: &Path,
     output_dir: &Path,
@@ -870,7 +828,6 @@ fn process_single_image_to_image(
     let file_stem = image_path.file_stem().unwrap_or_default().to_string_lossy();
 
     if pipeline_config.enable_layout_detection() {
-        // Save as PNG or JPEG based on image_only flag
         let output_filename = if image_only {
             format!("{}.jpg", file_stem)
         } else {
@@ -885,7 +842,6 @@ fn process_single_image_to_image(
             png_colors,
         )?;
     } else {
-        // Binarize and save as PBM
         let output_filename = format!("{}.pbm", file_stem);
         let output_path = output_dir.join(output_filename);
         write_binarized_pbm(&rgb_image, &output_path, pipeline_config)?;
@@ -894,8 +850,6 @@ fn process_single_image_to_image(
     Ok(())
 }
 
-/// Parse a debug-mode page selection such as `1-3,7` against a document of
-/// `total_pages` pages: one-based, sorted, without duplicates.
 fn parse_debug_page_range(range_str: &str, total_pages: usize) -> Result<Vec<usize>> {
     let mut pages = Vec::new();
     for part in range_str.split(',') {
@@ -938,8 +892,6 @@ fn parse_debug_page_range(range_str: &str, total_pages: usize) -> Result<Vec<usi
     Ok(pages)
 }
 
-/// Write an RGB raster as a JPEG (`image_only`) or else as a PNG, quantized
-/// when asked.
 fn save_rgb_raster(
     img: &RgbImage,
     output_path: &Path,
@@ -948,7 +900,6 @@ fn save_rgb_raster(
     png_colors: u16,
 ) -> Result<()> {
     if image_only {
-        // Use TooJPEG for JPEG encoding
         let width = img.width();
         let height = img.height();
 
@@ -970,7 +921,6 @@ fn save_rgb_raster(
         return Ok(());
     }
 
-    // Use image crate for PNG encoding
     if png_quantize {
         crate::colorquant::write_quantized_rgb_png(
             img,
@@ -986,8 +936,6 @@ fn save_rgb_raster(
     Ok(())
 }
 
-/// Binarize an RGB raster with the job's binarization settings and write it
-/// as a PBM.
 fn write_binarized_pbm(
     img: &RgbImage,
     output_path: &Path,
@@ -1007,7 +955,6 @@ fn write_binarized_pbm(
         },
     );
 
-    // Use the well-tested PBM writer from binarization.rs
     let pbm_data = crate::color::binarization::pbm::make_pbm_p4(&binarized, width, height);
     std::fs::write(output_path, pbm_data)
         .with_context(|| format!("Failed to write PBM file: {}", output_path.display()))?;

@@ -12,7 +12,6 @@ use pdf_forensics::{
 };
 use pdf_forensics::{EXPLICIT_ANNOTATION_OVER_TEXT, encode_png};
 
-/// Audit `bytes` and run the overlay analysis over the same parse.
 fn detect(bytes: &[u8]) -> (AuditReport, OverlayOutcome) {
     let report = audit_bytes(bytes, None);
     report.validate().unwrap();
@@ -59,7 +58,6 @@ fn freetext_covering_text_reports_subtype_rect_texts_and_coverage() {
         encode_png(&overlay.on).unwrap()
     );
 
-    // The emitted finding satisfies the schema's own rules.
     let finding_report = AuditReport::new_with_facts(
         AnalysisMode::Full,
         Disposition::ReviewRecommended,
@@ -96,7 +94,6 @@ fn redact_covering_text_reports() {
     assert!(overlay.coverage > 0.0);
 }
 
-/// A covering appearance far from any text paints but reports nothing.
 #[test]
 fn freetext_elsewhere_yields_no_finding() {
     let bytes = builder::freetext_elsewhere();
@@ -105,11 +102,9 @@ fn freetext_elsewhere_yields_no_finding() {
     assert!(outcome.skipped.is_empty());
     assert!(outcome.overlays.is_empty());
 
-    // It really does paint — the silence is geometry, not an empty diff.
     assert_off_on_differ(&bytes);
 }
 
-/// A highlight over text changes glyph pixels and must still stay silent.
 #[test]
 fn highlight_over_text_yields_no_finding() {
     let bytes = builder::highlight_over_text();
@@ -118,11 +113,9 @@ fn highlight_over_text_yields_no_finding() {
     assert!(outcome.skipped.is_empty());
     assert!(outcome.overlays.is_empty());
 
-    // The synthesized markup fill really does paint over the glyphs.
     assert_off_on_differ(&bytes);
 }
 
-/// A widget with an opaque appearance over text must stay silent.
 #[test]
 fn widget_over_text_yields_no_finding() {
     let bytes = builder::widget_over_text();
@@ -131,12 +124,9 @@ fn widget_over_text_yields_no_finding() {
     assert!(outcome.skipped.is_empty());
     assert!(outcome.overlays.is_empty());
 
-    // The widget appearance really does erase glyph pixels.
     assert_off_on_differ(&bytes);
 }
 
-/// Render page 0 with annotations off and on and require the renders to
-/// differ: the control proving a silent outcome is a rule, not no paint.
 fn assert_off_on_differ(bytes: &[u8]) {
     let off = render_bytes_evidence(
         bytes,

@@ -23,7 +23,6 @@ fn same_fixture_renders_byte_identical_pngs() {
     assert!(diff.regions.is_empty());
 }
 
-/// Opaque-black canvas with the listed pixels flipped to opaque red.
 fn canvas(width: u32, height: u32, changed: &[(u32, u32)]) -> EvidenceRender {
     let mut pixels = vec![0u8; width as usize * height as usize * 4];
     for px in pixels.chunks_exact_mut(4) {
@@ -39,7 +38,6 @@ fn canvas(width: u32, height: u32, changed: &[(u32, u32)]) -> EvidenceRender {
 #[test]
 fn diff_extracts_connected_changed_regions() {
     let before = canvas(6, 3, &[]);
-    // Two separated 2-pixel blocks: one on the top row, one on the bottom.
     let after = canvas(6, 3, &[(0, 0), (1, 0), (4, 2), (5, 2)]);
 
     let diff = diff_renders(&before, &after).unwrap();

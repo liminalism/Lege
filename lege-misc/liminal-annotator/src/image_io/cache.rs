@@ -36,9 +36,7 @@ impl ImageCache {
         self.entries.contains_key(key)
     }
 
-    /// Insert, evicting least-recently-used entries other than `pinned`
-    /// until the budget holds. A single page larger than the budget is
-    /// still kept (it is the one on screen).
+    // LRU eviction skips pinned keys; a single page over budget is still kept (it is on screen).
     pub fn insert(&mut self, key: String, img: Arc<PageImage>, pinned: &[&str]) {
         self.tick += 1;
         let size = img.byte_size();

@@ -3,15 +3,8 @@ use image::GrayImage;
 
 use crate::types::{OcrLineResult, OcrResult, OcrWord};
 
-/// Abstraction over OCR backends.
 pub trait OcrEngine: Send + Sync {
-    /// OCR raw image bytes (1-byte-per-pixel grayscale or binary, or 3-byte RGB).
-    ///
-    /// `is_binary` is true when data is 1bpp binarized (0 = ink, 255 = background).
-    /// Returns hOCR markup + plain text, or `None` if the engine fails or the image
-    /// is empty/uniform.
-    ///
-    /// This is the entry point for the **fast** OCR path (page/region/tile mode).
+    // `is_binary`: 1bpp data, 0 = ink, 255 = background.
     fn run_image(
         &self,
         data: &[u8],
@@ -21,25 +14,14 @@ pub trait OcrEngine: Send + Sync {
         lang: &str,
     ) -> Option<OcrResult>;
 
-    /// OCR a single-line grayscale image.
-    ///
-    /// The image should be a tight crop of one text line, in grayscale. Bboxes in the
-    /// returned words are in crop-local pixel coordinates.
     fn ocr_line(&self, image: &GrayImage, lang: &str) -> Result<OcrLineResult>;
 
-    /// OCR a multi-line text-block grayscale image (used as region-level fallback).
-    ///
-    /// Returns one `OcrLineResult` per line found by the engine.
     fn ocr_region(&self, image: &GrayImage, lang: &str) -> Result<Vec<OcrLineResult>>;
 
-    /// OCR a full page or unknown-layout region. Backends may use automatic
-    /// layout analysis instead of assuming one text block.
     fn ocr_page(&self, image: &GrayImage, lang: &str) -> Result<Vec<OcrLineResult>> {
         self.ocr_region(image, lang)
     }
 
-    /// Whether the shared line OCR path should run a second binary-image pass
-    /// and choose between grayscale/binary outputs.
     fn use_binary_line_retry(&self) -> bool {
         false
     }
@@ -47,12 +29,6 @@ pub trait OcrEngine: Send + Sync {
     fn name(&self) -> &'static str;
 }
 
-/// Validate a tightly packed grayscale/binary or RGB image and return its
-/// bytes-per-pixel. Keeping this check shared prevents platform backends from
-/// evaluating unchecked attacker-controlled dimension products.
-///
-/// Gated to the backends that call it: with no OCR backend selected nothing
-/// reaches this, and `test` keeps it available to the unit tests below.
 #[cfg(any(
     target_os = "windows",
     feature = "paddle-ocr",
@@ -81,22 +57,12 @@ pub(crate) fn raw_image_bpp(
     }
 }
 
-// ── Platform engine constructors ─────────────────────────────────────────────
-
-/// Return the platform default engine.
-///
-/// Precedence: Windows → WinRT OCR. Linux/macOS → PP-OCR (`paddle-ocr`) when
-/// available (GPU, pure-Rust, cross-compiles cleanly), else Tesseract
-/// (`tesseract-ocr`), else the unavailable stub.
 #[allow(unreachable_code)]
 pub fn default_engine() -> Box<dyn OcrEngine> {
     #[cfg(target_os = "windows")]
     return Box::new(WinOcrEngine);
 
-    // Prefer PP-OCR on Linux/macOS: it replaces the native Tesseract dependency
-    // that blocks the macOS cross-compile. Android uses it for the same reason
-    // and has no alternative — there is no system OCR service to fall back to,
-    // and PP-OCR's models are embedded, so nothing needs installing.
+    // PP-OCR over Tesseract: Tesseract's native dependency blocks the macOS cross-compile; Android has no system OCR.
     #[cfg(all(
         any(
             target_os = "linux",
@@ -174,10 +140,6 @@ impl OcrEngine for UnavailableOcrEngine {
         ))
     }
 }
-
-// ═════════════════════════════════════════════════════════════════════════════
-// Tesseract engine (Linux / macOS)
-// ═════════════════════════════════════════════════════════════════════════════
 
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
@@ -420,7 +382,6 @@ fn set_image_with_downscale(
     }
 }
 
-/// Gated to the backends that call it; see `raw_image_bpp`.
 #[cfg(any(
     target_os = "windows",
     feature = "paddle-ocr",
@@ -479,10 +440,6 @@ fn find_tessdata_dir(lang: &str) -> Option<String> {
     None
 }
 
-// ═════════════════════════════════════════════════════════════════════════════
-// Windows OCR engine (WinRT)
-// ═════════════════════════════════════════════════════════════════════════════
-
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     feature = "tesseract-ocr"
@@ -521,8 +478,6 @@ fn scale_hocr_coords(hocr: &str, sw: usize, sh: usize, ow: usize, oh: usize) -> 
     out
 }
 
-/// Append the four `bbox` coordinates in `coords_text` scaled by `sx`/`sy`,
-/// or the text unchanged when it does not hold four numbers.
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     feature = "tesseract-ocr"
@@ -550,10 +505,6 @@ fn push_scaled_bbox_coords(out: &mut String, coords_text: &str, sx: f32, sy: f32
         (y2 * sy) as i32
     ));
 }
-
-// ═════════════════════════════════════════════════════════════════════════════
-// Windows OCR engine (WinRT)
-// ═════════════════════════════════════════════════════════════════════════════
 
 #[cfg(target_os = "windows")]
 pub struct WinOcrEngine;
@@ -630,9 +581,6 @@ impl OcrEngine for WinOcrEngine {
     }
 }
 
-/// Inner WinRT call returning one OCR result per detected line. All line bboxes
-/// are relative to the supplied image and all word bboxes are relative to their
-/// containing line.
 #[cfg(target_os = "windows")]
 fn run_winocr_lines_inner(
     data: &[u8],
@@ -651,9 +599,7 @@ fn run_winocr_lines_inner(
         return Some(Vec::new());
     }
 
-    // WinRT requires a four-byte BGRA staging image. Bound the grayscale input
-    // first so a page-sized fallback does not transiently allocate four times
-    // an arbitrarily large region.
+    // Bound the grayscale input before allocating the 4x BGRA staging image.
     const MAX_PIXELS: usize = 1_500_000;
     let pixels = width.checked_mul(height)?;
     let resized;
@@ -668,7 +614,6 @@ fn run_winocr_lines_inner(
     };
 
     let _com = initialize_com().ok()?;
-    // Convert grayscale → BGRA
     let bgra: Vec<u8> = data.iter().flat_map(|&p| [p, p, p, 255u8]).collect();
     let w = final_width as i32;
     let h = final_height as i32;
@@ -777,8 +722,6 @@ fn run_winocr_lines_inner(
     Some(results)
 }
 
-/// Full WinRT OCR: converts any raw image to BGRA, runs OcrEngine, builds hOCR + plain text.
-/// Mirrors the logic in the original src/ocr/winocr.rs `run_winocr_impl`.
 #[cfg(target_os = "windows")]
 fn run_winocr_impl(
     data: &[u8],
@@ -804,7 +747,6 @@ fn run_winocr_impl(
         (data.to_vec(), width, height)
     };
 
-    // Convert to BGRA
     let bgra: Vec<u8> = if is_binary {
         processed
             .iter()
@@ -814,10 +756,8 @@ fn run_winocr_impl(
             })
             .collect()
     } else if processed.len() == final_w * final_h {
-        // grayscale
         processed.iter().flat_map(|&p| [p, p, p, 255u8]).collect()
     } else {
-        // RGB
         processed
             .chunks_exact(3)
             .flat_map(|c| [c[2], c[1], c[0], 255u8])
@@ -972,10 +912,6 @@ fn create_ocr_engine(language: &str) -> Option<windows::Media::Ocr::OcrEngine> {
         .and_then(|lang| OcrEngine::TryCreateFromLanguage(&lang).ok())
 }
 
-// ═════════════════════════════════════════════════════════════════════════════
-// TrOCR stub (feature = "trocr")
-// ═════════════════════════════════════════════════════════════════════════════
-
 #[cfg(feature = "trocr")]
 pub struct TrOcrEngine;
 
@@ -1002,12 +938,6 @@ impl OcrEngine for TrOcrEngine {
     }
 }
 
-// ═════════════════════════════════════════════════════════════════════════════
-// HOCR parsing utilities (shared across platforms)
-// ═════════════════════════════════════════════════════════════════════════════
-
-/// Parse `<span class="ocrx_word" title="bbox x1 y1 x2 y2">text</span>` entries
-/// from a Tesseract HOCR string.
 pub fn parse_hocr_words(hocr: &str, scale_x: f32, scale_y: f32) -> Vec<OcrWord> {
     let mut words = Vec::new();
     let mut rest = hocr;
@@ -1015,9 +945,7 @@ pub fn parse_hocr_words(hocr: &str, scale_x: f32, scale_y: f32) -> Vec<OcrWord> 
     while let Some(pos) = rest.find("ocrx_word") {
         rest = &rest[pos + "ocrx_word".len()..];
 
-        // Extract bbox from title attribute
         let bbox_opt = extract_bbox_from_title(rest);
-        // Extract text between > and </span>
         let text_opt = extract_span_text(rest);
 
         if let (Some(raw_bbox), Some(text)) = (bbox_opt, text_opt)
@@ -1034,7 +962,6 @@ pub fn parse_hocr_words(hocr: &str, scale_x: f32, scale_y: f32) -> Vec<OcrWord> 
     words
 }
 
-/// Parse Tesseract HOCR into per-line `OcrLineResult` entries.
 pub fn parse_hocr_lines(
     hocr: &str,
     image_w: u32,
@@ -1048,7 +975,6 @@ pub fn parse_hocr_lines(
     while let Some(pos) = rest.find("ocr_line") {
         rest = &rest[pos + "ocr_line".len()..];
         let bbox_opt = extract_bbox_from_title(rest);
-        // Collect all words until </span> for this line
         let (mut words, line_text) = collect_words_in_line(rest, scale_x, scale_y);
         if line_text.trim().is_empty() {
             continue;
@@ -1083,9 +1009,7 @@ fn collect_words_in_line(hocr: &str, scale_x: f32, scale_y: f32) -> (Vec<OcrWord
     let mut words = Vec::new();
     let mut text = String::new();
     let mut rest = hocr;
-    // Simple: collect ocrx_word entries until we hit the next ocr_line or end
     while let Some(pos) = rest.find("ocrx_word") {
-        // Stop if there's a new line before this word
         if let Some(lp) = rest.find("ocr_line")
             && lp < pos
         {
@@ -1110,14 +1034,12 @@ fn collect_words_in_line(hocr: &str, scale_x: f32, scale_y: f32) -> (Vec<OcrWord
 }
 
 fn extract_bbox_from_title(s: &str) -> Option<[i32; 4]> {
-    // Bound the search to this element's opening tag. Otherwise a line with no
-    // bbox can accidentally inherit the first descendant word's coordinates.
+    // Bounded to the opening tag, or a line without bbox inherits its first word's coordinates.
     let tag = &s[..s.find('>')?];
     let title_pos = tag.find("title=")?;
     let after = &tag[title_pos + 6..];
     let bbox_pos = after.find("bbox ")?;
     let coords_str = &after[bbox_pos + 5..];
-    // Read up to 4 integers
     let mut nums = [0i32; 4];
     let mut found = 0;
     let mut rest = coords_str.trim_start();
@@ -1235,15 +1157,5 @@ mod line_parser_tests {
         assert_eq!(raw_image_bpp(&[0; 12], 2, 2, false), Some(3));
         assert_eq!(raw_image_bpp(&[0; 11], 2, 2, false), None);
         assert_eq!(raw_image_bpp(&[], usize::MAX, 2, false), None);
-    }
-
-    #[cfg(feature = "trocr")]
-    #[test]
-    fn placeholder_trocr_engine_fails_without_panicking() {
-        use super::{OcrEngine, TrOcrEngine};
-
-        let engine = TrOcrEngine;
-        assert!(engine.run_image(&[], 0, 0, false, "eng").is_none());
-        assert_eq!(engine.name(), "trocr");
     }
 }

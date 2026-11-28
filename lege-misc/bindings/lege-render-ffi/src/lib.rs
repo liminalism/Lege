@@ -1,45 +1,9 @@
-//! C ABI over the Lege PDF renderer.
-//!
-//! This is the binding every non-Rust consumer goes through. C and C++ use it
-//! directly; C#, Go, Swift and Java 22+ (`jextract`) all generate their own
-//! bindings from the header with no further Rust work. Only Python, Node and
-//! Wasm justify a separate Rust crate, because their idioms need more than a
-//! C ABI can express.
-//!
-//! It binds [`lege_pdf_read`] and nothing deeper. That crate is already the
-//! narrow, owned facade over the twenty-four renderer crates -- renderer
-//! types stay private to it -- so this layer never has to decide how much of
-//! the renderer to expose.
-//!
-//! # The rules this file follows
-//!
-//! * **Nothing crosses the boundary but plain data and opaque handles.** No
-//!   Rust type is ever `#[repr(C)]`-exposed if it might grow a field;
-//!   accessors are cheaper to keep ABI-stable than structs.
-//! * **Every entry point catches unwinds.** A panic crossing an `extern "C"`
-//!   frame is undefined behaviour. These guards only work because the release
-//!   profile is `panic = "unwind"`; if that is ever set back to `abort`, every
-//!   binding turns a malformed PDF into a killed host process. There is a test
-//!   below that asserts a panic is caught.
-//! * **Errors are a status code plus a thread-local message.** Never a Rust
-//!   `String` handed over the wall.
-//! * **Every buffer is freed by the allocator that made it.** Calling C
-//!   `free()` on a Rust allocation is undefined behaviour, so callers get
-//!   [`lege_buffer_free`] and nothing else.
-//!
-//! # Threading
-//!
-//! A [`LegeDocument`] is `Send + Sync`; several threads may render from one
-//! document concurrently. Handles are not reference counted, so the *caller*
-//! must not close one while another thread is still using it.
-//! [`LegeCancellation`] is likewise shareable, and is the point: a slow render
-//! can be cancelled from another thread.
+//! C ABI over `lege_pdf_read`; the C header is generated from this file by cbindgen (see cbindgen.toml).
+//! Rules: only plain data and opaque handles cross (no growable `#[repr(C)]` structs); every entry point
+//! catches unwinds, which relies on `panic = "unwind"` in release; errors are a status code plus a
+//! thread-local message; Rust buffers are freed only through `lege_buffer_free`.
+//! `LegeDocument` is `Send + Sync` but not reference counted: callers must not close it while in use.
 
-// The workspace warns on `unsafe_code`, which is right everywhere else and
-// meaningless here: a C ABI is `no_mangle` + `unsafe extern "C"` by
-// definition, and warning on all forty-odd exports would bury real findings.
-// Every `unsafe` block below still carries its own safety comment, which is
-// the invariant that actually matters.
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
@@ -48,8 +12,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use exprim::{ExportColor, ExportOptions, ImageFormat, ReadError, RenderSession, page_text};
-
-// ── Status codes ────────────────────────────────────────────────────────────
 
 /// Call succeeded.
 pub const LEGE_OK: c_int = 0;
@@ -78,17 +40,11 @@ pub const LEGE_COLOR_RGB: c_int = 0;
 /// 8-bit grayscale output.
 pub const LEGE_COLOR_GRAY: c_int = 1;
 
-// ── Error reporting ─────────────────────────────────────────────────────────
-
 thread_local! {
-    /// Last error on *this* thread. Thread-local rather than global so two
-    /// threads rendering concurrently cannot overwrite each other's message.
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
 }
 
 fn set_last_error(message: impl Into<Vec<u8>>) {
-    // A message containing an interior NUL cannot be a C string; replace it
-    // rather than lose the error entirely.
     let value =
         CString::new(message).unwrap_or_else(|_| c"error message contained a NUL byte".to_owned());
     LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(value));
@@ -135,19 +91,11 @@ fn report(error: ReadError) -> c_int {
     status
 }
 
-/// Run `body` with an unwind guard, mapping a panic to [`LEGE_ERR_PANIC`].
-///
-/// Every `extern "C"` function in this file goes through here. A panic that
-/// escapes into C is undefined behaviour, and the renderer parses untrusted
-/// input, so this is load-bearing rather than defensive.
+// Every extern "C" fn goes through here: a panic escaping into C is UB and the renderer parses untrusted input.
 fn guarded(body: impl FnOnce() -> c_int) -> c_int {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(status) => status,
         Err(payload) => {
-            // Recover the panic message where the payload carries one. The
-            // renderer's own guards already stringify their panics before
-            // they reach us, so this is mostly for panics raised in this
-            // crate's own frames.
             let detail = payload
                 .downcast_ref::<&'static str>()
                 .map(|text| (*text).to_owned())
@@ -158,8 +106,6 @@ fn guarded(body: impl FnOnce() -> c_int) -> c_int {
         }
     }
 }
-
-// ── Buffers ─────────────────────────────────────────────────────────────────
 
 /// An owned byte buffer produced by this library.
 ///
@@ -215,8 +161,6 @@ pub unsafe extern "C" fn lege_buffer_free(buffer: *mut LegeBuffer) {
         *slot = LegeBuffer::empty();
     }
 }
-
-// ── Documents ───────────────────────────────────────────────────────────────
 
 /// An opened PDF document. Opaque: its layout is not part of the ABI.
 #[derive(Debug)]
@@ -287,8 +231,6 @@ pub unsafe extern "C" fn lege_document_close(document: *mut LegeDocument) {
     }
     // SAFETY: the caller guarantees an unclosed handle from this library.
     let owned = unsafe { Box::from_raw(document) };
-    // Dropping a document runs renderer teardown, which is caller code we do
-    // not want unwinding into C.
     let _ = catch_unwind(AssertUnwindSafe(move || drop(owned)));
 }
 
@@ -384,8 +326,6 @@ pub unsafe extern "C" fn lege_document_page_pixel_size(
     })
 }
 
-// ── Cancellation ────────────────────────────────────────────────────────────
-
 /// A cancellation token. Opaque, shareable across threads, and the reason a
 /// slow render does not have to be waited out.
 #[derive(Debug)]
@@ -445,8 +385,6 @@ pub unsafe extern "C" fn lege_cancellation_free(token: *mut LegeCancellation) {
     // SAFETY: the caller guarantees an unfreed handle from this library.
     drop(unsafe { Box::from_raw(token) });
 }
-
-// ── Rendering ───────────────────────────────────────────────────────────────
 
 /// How to render one page.
 ///
@@ -637,9 +575,6 @@ pub extern "C" fn lege_version() -> *const c_char {
 
 #[cfg(test)]
 mod tests {
-    // Every call here is deliberately exercising the C ABI, so the unsafe
-    // blocks are the subject of the tests rather than incidental to them; a
-    // safety comment on each of the twenty-five would be noise.
     #![allow(
         clippy::unwrap_used,
         clippy::expect_used,
@@ -649,7 +584,6 @@ mod tests {
 
     use super::*;
 
-    /// The smallest PDF the renderer will open: one blank 200x100 page.
     fn minimal_pdf() -> Vec<u8> {
         let body = b"%PDF-1.4\n\
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
@@ -708,7 +642,6 @@ mod tests {
 
         unsafe { lege_buffer_free(&mut buffer) };
         assert!(buffer.data.is_null(), "freeing must clear the buffer");
-        // Freeing twice must be inert, not a double free.
         unsafe { lege_buffer_free(&mut buffer) };
 
         unsafe { lege_document_close(document) };
@@ -744,7 +677,6 @@ mod tests {
         let document = open(&pdf);
         assert!(!document.is_null());
 
-        // Out-of-range page.
         let mut width = 0.0;
         let mut height = 0.0;
         assert_eq!(
@@ -752,7 +684,6 @@ mod tests {
             LEGE_ERR_INVALID_ARGUMENT
         );
 
-        // Bad enum values and a bad quality must be rejected, not coerced.
         for (format, color, quality, expected) in [
             (7, LEGE_COLOR_RGB, 85, LEGE_ERR_INVALID_ARGUMENT),
             (LEGE_FORMAT_PNG, 9, 85, LEGE_ERR_INVALID_ARGUMENT),
@@ -788,7 +719,6 @@ mod tests {
             );
         }
 
-        // A DPI that would blow the pixel budget reports it as such.
         let options = LegeRenderOptions {
             dpi: 4000.0,
             max_pixels: 1000,
@@ -833,10 +763,6 @@ mod tests {
 
     #[test]
     fn a_panic_is_caught_at_the_boundary_rather_than_crossing_it() {
-        // The guard is only real if unwinding actually reaches it. If the
-        // release profile is ever set back to panic="abort" this test still
-        // passes under `cargo test` (which uses the test profile), so the
-        // profile itself is asserted separately in the workspace manifest.
         assert_eq!(
             guarded(|| panic!("simulated renderer panic")),
             LEGE_ERR_PANIC
@@ -849,7 +775,6 @@ mod tests {
 
     #[test]
     fn error_messages_are_thread_local() {
-        // Two threads failing concurrently must not see each other's message.
         let failing = std::thread::spawn(|| {
             assert!(open(b"garbage").is_null());
             unsafe { CStr::from_ptr(lege_last_error_message()) }
@@ -858,7 +783,6 @@ mod tests {
         });
         let message = failing.join().unwrap();
         assert!(!message.is_empty());
-        // This thread never failed, so it has no message.
         assert!(lege_last_error_message().is_null());
     }
 }

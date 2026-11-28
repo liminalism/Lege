@@ -1,26 +1,8 @@
-//! Protobuf wire-format decoding for the ONNX subset Lege's runtime needs.
-//!
-//! The wire format is a sequence of `(field_number, wire_type)` tags, each
-//! followed by a payload whose shape the wire type determines. That is all this
-//! module implements — there is no schema, no reflection, and no code
-//! generation. `proto/onnx.proto` remains in the tree as the reference
-//! document; [`super`] implements the eleven messages of it that the graph
-//! loader reads.
-//!
-//! Three properties matter for reading untrusted model files:
-//!
-//! * **Every length is checked against the remaining buffer.** A truncated or
-//!   hostile length yields [`WireError`], never a panic or an over-read.
-//! * **Varints are capped at ten bytes** and rejected on overflow, so a run of
-//!   continuation bytes cannot spin or silently wrap.
-//! * **Unknown fields are skipped, not rejected.** Real models carry
-//!   `doc_string`, `metadata_props`, training info and exporter extensions that
-//!   this runtime ignores; forward compatibility is what keeps a newer export
-//!   loadable.
+//! Protobuf wire decoding for the ONNX subset. Model files are untrusted: every length is checked
+//! against the remaining buffer, varints are capped at ten bytes, unknown fields are skipped.
 
 use std::ops::Range;
 
-/// A failure to decode the protobuf wire format.
 #[derive(Debug, thiserror::Error)]
 pub enum WireError {
     #[error("truncated protobuf input at byte {offset} (needed {needed} more)")]
@@ -47,22 +29,12 @@ pub enum WireError {
 
 pub type Result<T> = std::result::Result<T, WireError>;
 
-/// Wire type 0: varint.
 pub(crate) const WIRE_VARINT: u8 = 0;
-/// Wire type 1: 64-bit fixed.
 pub(crate) const WIRE_FIXED64: u8 = 1;
-/// Wire type 2: length-delimited.
 pub(crate) const WIRE_LEN: u8 = 2;
-/// Wire type 5: 32-bit fixed.
 pub(crate) const WIRE_FIXED32: u8 = 5;
 
-/// A cursor over one protobuf message body.
-///
-/// `base` is the offset of `buf[0]` within the whole model file, so a
-/// length-delimited payload can report an absolute range. That is what lets
-/// `raw_data` be recorded as a range into the single owned model buffer instead
-/// of being copied out — the difference between one and two copies of a
-/// multi-megabyte weight tensor.
+// `base` is the offset of buf[0] in the model file, so nested payloads report absolute ranges.
 pub(crate) struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -70,7 +42,6 @@ pub(crate) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// A reader over a whole model file.
     pub(crate) fn new(buf: &'a [u8]) -> Self {
         Self {
             buf,
@@ -79,12 +50,10 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Whether the message body has been fully consumed.
     pub(crate) fn is_empty(&self) -> bool {
         self.pos >= self.buf.len()
     }
 
-    /// Absolute offset of the cursor within the model file.
     pub(crate) fn offset(&self) -> usize {
         self.base + self.pos
     }
@@ -105,8 +74,6 @@ impl<'a> Reader<'a> {
         Ok(slice)
     }
 
-    /// Decode a base-128 varint. Capped at ten bytes; the tenth may only carry
-    /// the single remaining bit of a 64-bit value.
     pub(crate) fn varint(&mut self) -> Result<u64> {
         let start = self.offset();
         let mut value = 0u64;
@@ -117,7 +84,6 @@ impl<'a> Reader<'a> {
             })?;
             self.pos += 1;
             let payload = u64::from(byte & 0x7F);
-            // Only bit 64 may remain; anything else overflows.
             if index == 9 && byte & 0x7F > 1 {
                 return Err(WireError::VarintOverflow { offset: start });
             }
@@ -129,7 +95,6 @@ impl<'a> Reader<'a> {
         Err(WireError::VarintOverflow { offset: start })
     }
 
-    /// Read the next tag, or `None` at the end of the message body.
     pub(crate) fn tag(&mut self) -> Result<Option<(u32, u8)>> {
         if self.is_empty() {
             return Ok(None);
@@ -143,7 +108,6 @@ impl<'a> Reader<'a> {
         Ok(Some((field, (key & 0x7) as u8)))
     }
 
-    /// Read a length-delimited payload, borrowed from the input.
     pub(crate) fn bytes(&mut self) -> Result<&'a [u8]> {
         let len = self.varint()?;
         let len = usize::try_from(len).map_err(|_| WireError::Truncated {
@@ -153,8 +117,6 @@ impl<'a> Reader<'a> {
         self.take(len)
     }
 
-    /// Read a length-delimited payload and report its absolute range in the
-    /// model file alongside the borrowed bytes.
     pub(crate) fn bytes_range(&mut self) -> Result<(&'a [u8], Range<usize>)> {
         let len = self.varint()?;
         let len = usize::try_from(len).map_err(|_| WireError::Truncated {
@@ -166,15 +128,12 @@ impl<'a> Reader<'a> {
         Ok((slice, start..start + len))
     }
 
-    /// Read a length-delimited payload as a UTF-8 string.
     pub(crate) fn string(&mut self) -> Result<String> {
         let offset = self.offset();
         let bytes = self.bytes()?;
         String::from_utf8(bytes.to_vec()).map_err(|_| WireError::Utf8 { offset })
     }
 
-    /// A reader over the next length-delimited payload — a nested message, or a
-    /// packed repeated field.
     pub(crate) fn nested(&mut self) -> Result<Reader<'a>> {
         let (buf, range) = self.bytes_range()?;
         Ok(Reader {
@@ -189,7 +148,6 @@ impl<'a> Reader<'a> {
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
-    /// Skip a field this runtime does not read.
     pub(crate) fn skip(&mut self, field: u32, wire_type: u8) -> Result<()> {
         match wire_type {
             WIRE_VARINT => {
@@ -204,9 +162,6 @@ impl<'a> Reader<'a> {
             WIRE_FIXED32 => {
                 self.take(4)?;
             }
-            // Wire types 3 and 4 are the deprecated start/end-group pair; ONNX
-            // has never used them, and a stream carrying one is not a model
-            // this runtime can make sense of.
             _ => {
                 return Err(WireError::WireType {
                     field,
@@ -219,15 +174,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-// ── Repeated-field helpers ───────────────────────────────────────────────────
-//
-// Every repeated numeric field below accepts *both* encodings. Proto3 packs
-// scalars by default and proto2 does not, and ONNX models in the wild carry
-// both: `dims` is unpacked in many exporters while `float_data` is declared
-// `[packed = true]`. A reader that assumed one encoding would silently read an
-// empty list from half the models it was given.
-
-/// Append one repeated `int64`, packed or not.
+// read_repeated_* accept packed and unpacked encodings: ONNX files carry both (dims unpacked, float_data packed).
 pub(crate) fn read_repeated_i64(
     reader: &mut Reader<'_>,
     field: u32,
@@ -253,7 +200,6 @@ pub(crate) fn read_repeated_i64(
     Ok(())
 }
 
-/// Append one repeated `int32`, packed or not.
 pub(crate) fn read_repeated_i32(
     reader: &mut Reader<'_>,
     field: u32,
@@ -279,12 +225,6 @@ pub(crate) fn read_repeated_i32(
     Ok(())
 }
 
-/// Append one repeated `float`, packed or not.
-///
-/// The packed case decodes element-by-element from little-endian bytes rather
-/// than casting the payload: a length-delimited payload starts wherever the
-/// preceding varint left off, so it carries no alignment guarantee, and a
-/// `[u8]`-to-`[f32]` cast of it would fail (or, done by hand, be unsound).
 pub(crate) fn read_repeated_f32(
     reader: &mut Reader<'_>,
     field: u32,
@@ -346,10 +286,8 @@ mod tests {
 
     #[test]
     fn varint_rejects_overlong_and_overflowing_input() {
-        // Eleven continuation bytes: capped before it can spin.
         let overlong = [0x80u8; 11];
         assert!(Reader::new(&overlong).varint().is_err());
-        // Ten bytes whose final group carries more than the one remaining bit.
         let mut overflow = [0x80u8; 10];
         overflow[9] = 0x7F;
         assert!(Reader::new(&overflow).varint().is_err());
@@ -357,7 +295,6 @@ mod tests {
 
     #[test]
     fn truncated_length_delimited_field_errors_rather_than_panicking() {
-        // Length says 8 bytes, only 2 follow.
         let mut reader = Reader::new(&[0x08, 0xAA, 0xBB]);
         assert!(reader.bytes().is_err());
     }
@@ -369,12 +306,9 @@ mod tests {
 
     #[test]
     fn unknown_fields_of_every_wire_type_are_skipped() {
-        // field 1 varint, field 2 fixed64, field 3 len, field 4 fixed32.
         let payload = [
-            0x08, 0x96, 0x01, // 1: varint 150
-            0x11, 1, 2, 3, 4, 5, 6, 7, 8, // 2: fixed64
-            0x1A, 0x02, 0xAA, 0xBB, // 3: bytes
-            0x25, 1, 2, 3, 4, // 4: fixed32
+            0x08, 0x96, 0x01, 0x11, 1, 2, 3, 4, 5, 6, 7, 8, 0x1A, 0x02, 0xAA, 0xBB, 0x25, 1, 2, 3,
+            4,
         ];
         let mut reader = Reader::new(&payload);
         let mut seen = Vec::new();
@@ -388,7 +322,7 @@ mod tests {
 
     #[test]
     fn group_wire_types_are_rejected() {
-        let mut reader = Reader::new(&[0x0B]); // field 1, wire type 3
+        let mut reader = Reader::new(&[0x0B]);
         let (field, wire) = reader.tag().unwrap().unwrap();
         assert_eq!(wire, 3);
         assert!(reader.skip(field, wire).is_err());
@@ -396,14 +330,12 @@ mod tests {
 
     #[test]
     fn repeated_i64_accepts_packed_and_unpacked() {
-        // Unpacked: two separate varint fields.
         let mut out = Vec::new();
         let mut reader = Reader::new(&[0x03, 0x05]);
         read_repeated_i64(&mut reader, 1, WIRE_VARINT, &mut out).unwrap();
         read_repeated_i64(&mut reader, 1, WIRE_VARINT, &mut out).unwrap();
         assert_eq!(out, vec![3, 5]);
 
-        // Packed: one length-delimited payload holding both.
         let mut out = Vec::new();
         let mut reader = Reader::new(&[0x02, 0x03, 0x05]);
         read_repeated_i64(&mut reader, 1, WIRE_LEN, &mut out).unwrap();
@@ -438,8 +370,6 @@ mod tests {
 
     #[test]
     fn bytes_range_reports_absolute_offsets_through_nesting() {
-        // Outer: field 1, len 4 -> inner message at offset 2.
-        // Inner: field 1, len 2 -> payload at offset 4.
         let payload = [0x0A, 0x04, 0x0A, 0x02, 0xAA, 0xBB];
         let mut outer = Reader::new(&payload);
         let (_, wire) = outer.tag().unwrap().unwrap();

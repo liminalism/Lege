@@ -11,9 +11,7 @@ use lege_docir::{Correction, Document, RegionContent, TextBlock, TextEvidence};
 pub enum CorrectionMode {
     Disabled,
     Suggest,
-    /// Apply exact-letter spacing repairs; retain spelling edits as suggestions.
     Conservative,
-    /// Apply both spacing repairs and frequency-weighted spelling edits.
     Aggressive,
 }
 
@@ -45,8 +43,6 @@ pub struct EnglishCorrector {
 }
 
 impl EnglishCorrector {
-    /// Load `word frequency` rows. Blank lines and `#` comments are ignored.
-    /// Spaces or tabs may separate fields, and a UTF-8 BOM is accepted.
     pub fn from_frequency_file(path: &Path) -> Result<Self, CorrectionError> {
         Self::from_reader(BufReader::new(std::fs::File::open(path)?))
     }
@@ -332,10 +328,7 @@ impl EnglishCorrector {
                     .then_some((index, distance, entry.frequency / distance as u64))
             })
             .collect::<Vec<_>>();
-        // Frequency is the language-model prior.  Distance is already part of
-        // the score, so sorting by distance first would make a rare one-edit
-        // word beat an overwhelmingly common two-edit OCR correction (for
-        // example `teh` -> `ten` instead of `the`).
+        // Frequency first (distance is already in the score): `teh` must become `the`, not `ten`.
         candidates.sort_by(|left, right| {
             right
                 .2
@@ -362,9 +355,6 @@ impl EnglishCorrector {
         ))
     }
 
-    /// Find one exact two-word segmentation without changing any letters.
-    /// Existing dictionary words, proper-name-like title case, acronyms, and
-    /// ambiguous segmentations are rejected before this is called or here.
     fn best_split_candidate(&self, token: &str) -> Option<(String, u32)> {
         if token.contains('\'') {
             return None;
@@ -510,7 +500,6 @@ fn deletion_keys(word: &str, distance: usize) -> HashSet<String> {
     }
     seen
 }
-/// Pushes onto `next` every one-character deletion of `value` not yet in `seen`.
 fn push_new_single_deletions(value: &str, seen: &mut HashSet<String>, next: &mut Vec<String>) {
     let chars = value.chars().collect::<Vec<_>>();
     for index in 0..chars.len() {

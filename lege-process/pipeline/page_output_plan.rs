@@ -1,20 +1,7 @@
-//! Phase 6 page output plan.
-//!
-//! Lege builds the plan; the renderer executes one request per product.
-//!
-//! Every product of a page names the base output raster as its image decode
-//! reference ([`exprim::DecodeReference`]). A JPEG or JPEG 2000 scan
-//! is decoded at a reduced resolution chosen from the draw's footprint, so
-//! without a shared reference the 800-pixel analysis render and the base
-//! render would decode the page's scan twice, at two resolutions. With it the
-//! analysis render decodes at the base's resolution, the base render reuses
-//! that decode, and both render from the same source pixels; this holds with
-//! the renderer's decoded-image cache on or off, since the reference is part
-//! of each request. Products larger than the base (the slow-OCR surface, 2x
-//! region crops, or the analysis render itself when the output target is
-//! under the inference size) still decode at their own resolution. Only the
-//! base sets the shared level, so the base pixels are the same whichever
-//! other products the configuration enables.
+//! Page output plan: Lege builds it, the renderer executes one request per product.
+//! Every product names the base raster as its image decode reference, so a JPEG or
+//! JPEG 2000 scan is decoded once, at the base's resolution; only the base sets that
+//! level, so base pixels do not depend on which other products are enabled.
 
 use exprim::{
     AnalysisTarget, BaseTarget, DeviceCrop, GraySuitability, OcrTarget, PageOutputPlan,
@@ -40,30 +27,19 @@ pub fn base_is_gray(config: &PipelineConfig, suitability: GraySuitability) -> bo
     }
 }
 
-/// The gray suitability a planned page's base is chosen with.
-///
-/// On a page whose source JBIG2 `/SMask` passes through, the base is the
-/// continuous-tone layer under that mask. Outside preservation mode the
-/// layer is cleaned and written grey, so a grey render serves whatever the
-/// page's features report. Preservation mode keeps the page's colour, so its
-/// base renders in colour. The page's own suitability cannot decide that: it
-/// says how closely a grey render matches a grey conversion, not whether the
-/// page has colour, and an image under a soft mask never reports `Exact`.
 pub fn planned_gray_suitability(
     config: &PipelineConfig,
     has_preserved_mask: bool,
     page: GraySuitability,
 ) -> GraySuitability {
     match (has_preserved_mask, config.is_preserve_mode()) {
+        // The page's own suitability cannot decide colour: an image under a soft mask never reports Exact.
         (true, true) => GraySuitability::ColorFallback,
         (true, false) => GraySuitability::AcceptableForBilevel,
         (false, _) => page,
     }
 }
 
-/// Whether the planned path processes a base of `format`: Gray8 always, Rgb8
-/// only as preservation mode's colour layer under a preserved source mask.
-/// Any other page goes back to the per-page path.
 pub fn planned_base_is_supported(
     config: &PipelineConfig,
     has_preserved_mask: bool,
@@ -73,8 +49,6 @@ pub fn planned_base_is_supported(
         || (format == exprim::RasterFormat::Rgb8 && has_preserved_mask && config.is_preserve_mode())
 }
 
-/// The base output raster's size: the decode reference of every product of
-/// the page (see the module documentation).
 fn base_size(input: PagePlanInput) -> (u32, u32) {
     (input.output_width.max(1), input.output_height.max(1))
 }
@@ -141,16 +115,9 @@ pub fn plan_page_output(config: &PipelineConfig, input: PagePlanInput) -> PageOu
     }
 }
 
-/// Render pixels per device pixel for a JP2 image region. The crop is rendered
-/// at this scale and jp2lam box-filters it into the device box in linear light
-/// inside its rate loop, instead of encoding the renderer's device-size crop:
-/// on 21 device-resolution book-scan figures (Central Park, 2026-09-05) that was
-/// 0.85x the bytes at the same verified floor, for about 1.4x the region encode
-/// time and 4x the region render pixels. Codecs other than JP2 emit the crop
-/// as-is and must render at 1.
+// jp2lam box-filters the 2x render in linear light: 0.85x bytes at the same floor on 21 book-scan figures for ~1.4x encode time. Non-JP2 codecs render at 1.
 pub const JP2_REGION_RENDER_SCALE: u32 = 2;
 
-/// Longest side the region encoder accepts (`encode_region_image`).
 const MAX_REGION_SIDE: u32 = 8192;
 
 pub fn region_target(
@@ -184,8 +151,6 @@ pub fn region_target(
                 page_width: output_width,
                 page_height: output_height,
             })
-            // The crop's page is the base output raster, the page's shared
-            // decode reference; a 2x region still decodes at its own scale.
             .with_decode_reference(output_width.max(1), output_height.max(1)),
     })
 }
@@ -275,8 +240,6 @@ mod tests {
         assert_eq!((target.product.width, target.product.height), (201, 301));
     }
 
-    /// A scaled render keeps the crop in device space (placement and base-layer
-    /// masking read it) and only the rendered product grows.
     #[test]
     fn scaled_region_keeps_its_device_crop() {
         let target = region_target([100.4, 200.9, 300.2, 500.6], 900, 1200, 2).expect("region");
@@ -287,14 +250,10 @@ mod tests {
         );
         assert_eq!((crop.page_width, crop.page_height), (900, 1200));
         assert_eq!((target.product.width, target.product.height), (402, 602));
-        // Too large to scale: falls back to the device crop.
         let huge = region_target([0.0, 0.0, 5000.0, 5000.0], 5000, 5000, 2).expect("region");
         assert_eq!((huge.product.width, huge.product.height), (5000, 5000));
     }
 
-    /// Under a preserved source mask the base is colour in preservation mode
-    /// and grey in every other mode, whatever the page reports; without one
-    /// the page's own suitability decides, as before.
     #[test]
     fn preserve_source_mrc_plan_is_rgb_only_in_preservation_mode() {
         use crate::pipeline::config::PageMode;
@@ -323,8 +282,6 @@ mod tests {
         }
     }
 
-    /// An RGB base stays on the planned path only as preservation mode's
-    /// layer under a preserved mask; Gray8 is always accepted.
     #[test]
     fn preserve_source_mrc_rgb_base_needs_mask_and_preservation_mode() {
         use crate::pipeline::config::PageMode;
@@ -355,10 +312,6 @@ mod tests {
         assert!(region_target([10.0, 10.0, 10.0, 40.0], 900, 1200, 1).is_none());
     }
 
-    /// Every product of a page names the base output raster as its decode
-    /// reference, so the analysis render decodes the page's scan at the
-    /// base's resolution and shares that decode; the OCR surface and regions
-    /// carry the same reference and never set it.
     #[test]
     fn every_product_names_the_base_raster_as_decode_reference() {
         let mut config = base_config();

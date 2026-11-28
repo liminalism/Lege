@@ -15,39 +15,22 @@ use crate::annotation::labels::{ABANDON_CLASS, CLASSES, NUM_LABELS, class_by_nam
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Class names on the top-row digits 1..9 (physical `Digit1`..`Digit9`).
     pub digit_keys: Vec<String>,
-    /// Class names on Shift+1..Shift+5.
     pub shift_digit_keys: Vec<String>,
-    /// Use the physical key position (default). When false, the character the
-    /// layout produces is used instead (for layouts where the top row does
-    /// not produce digits unshifted, e.g. AZERTY, set this to true — the
-    /// default — and the physical row is used regardless).
     pub physical_digits: bool,
-    /// Per-class colour overrides, class name → "#rrggbb".
     pub colors: std::collections::BTreeMap<String, String>,
-    /// Decoded-image cache budget in MiB.
     pub cache_mb: usize,
     pub prefetch_ahead: usize,
     pub prefetch_behind: usize,
-    /// Half-width of the invisible edge hit band, logical pixels.
+    // Logical px (scaled by DPI).
     pub hit_slop: f64,
-    /// Zoom factor per wheel notch.
     pub wheel_zoom_step: f64,
-    /// Draw the class name tag on each box.
     pub show_tags: bool,
-    /// Tint the selected box's interior.
     pub selection_fill_alpha: u8,
-    /// Image decode worker threads.
     pub decode_threads: usize,
-    /// Book manager: flag a book when it has at least this many YOLO
-    /// `abandon` boxes left per page (a running head and a page number on
-    /// every page make about 1.5)...
+    // ~1.5 is what a running head plus page number gives; flag above.
     pub abandon_flag_per_page: f64,
-    /// ...and at least this many in all.
     pub abandon_flag_min_boxes: usize,
-    /// The "large pictures" review queue: pages with a figure box covering
-    /// at least this percentage of the page.
     pub large_figure_percent: f64,
 }
 
@@ -84,7 +67,6 @@ impl Default for Settings {
     }
 }
 
-/// Resolved, validated settings for fast lookup.
 #[derive(Clone, Debug)]
 pub struct Resolved {
     pub digit: [Option<u8>; 9],
@@ -100,8 +82,6 @@ impl Settings {
         project.with_file_name(name)
     }
 
-    /// Load without creating anything (command-line tools): defaults when
-    /// the file is missing or malformed.
     pub fn load(path: &Path) -> Settings {
         std::fs::read_to_string(path)
             .ok()
@@ -109,7 +89,6 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    /// The large-picture queue's share of the page (0..1).
     pub fn large_figure_share(&self) -> f64 {
         let p = self.large_figure_percent;
         if p.is_finite() && p > 0.0 && p <= 100.0 {
@@ -119,8 +98,7 @@ impl Settings {
         }
     }
 
-    /// Load, or write defaults if the file does not exist. A malformed file
-    /// is reported and defaults are used (the file is left alone).
+    // A malformed file is reported and left alone; defaults are used.
     pub fn load_or_create(path: &Path) -> (Settings, Option<String>) {
         match std::fs::read_to_string(path) {
             Ok(text) => match serde_json::from_str::<Settings>(&text) {
@@ -203,7 +181,6 @@ mod tests {
         assert_eq!(r.digit[0], Some(0));
         assert_eq!(r.digit[1], Some(6));
         assert_eq!(r.shift_digit[4], Some(13));
-        // Every class reachable exactly once.
         let mut seen = [0; NUM_CLASSES];
         for id in r.digit.iter().chain(r.shift_digit.iter()).flatten() {
             seen[*id as usize] += 1;

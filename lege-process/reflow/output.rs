@@ -1,17 +1,9 @@
-//! Pagination: stack master-strip blocks into output pages.
-//!
-//! Behaves like a controlled master-bitmap queue rather than independent
-//! per-source-page resizing. Blocks are atomic, so a page break never cuts
-//! through a text line; breaks occur only at block boundaries. Margins are
-//! applied here, and every placed item is recorded into the [`SourceMap`] for
-//! later text-layer re-projection.
+//! Blocks are atomic, so page breaks fall only between blocks, never through a text line.
 
 use super::compose::StripBlock;
 use super::config::RasterReflowConfig;
 use super::types::{ReflowPage, SourceMap};
 
-/// Paginate composed blocks into output pages starting at `start_index`.
-/// Returns the pages plus the aggregated source→output map.
 pub fn paginate(
     blocks: &[StripBlock],
     cfg: &RasterReflowConfig,
@@ -29,7 +21,6 @@ pub fn paginate(
     let mut y: u32 = 0;
 
     for block in blocks {
-        // Never start a page with a pure spacer — it would waste output space.
         if y == 0 && block.items.is_empty() {
             continue;
         }
@@ -44,7 +35,6 @@ pub fn paginate(
                 ReflowPage::new(idx, page_w, page_h)
             }));
             y = 0;
-            // Skip a spacer that would now sit at the top of the fresh page.
             if block.items.is_empty() {
                 continue;
             }
@@ -75,7 +65,7 @@ mod tests {
         RasterReflowConfig {
             page_width: 120,
             page_height: 120,
-            margin: 10, // content area 100 x 100
+            margin: 10,
             ..Default::default()
         }
     }
@@ -102,7 +92,7 @@ mod tests {
 
     #[test]
     fn single_page_when_everything_fits() {
-        let c = cfg(); // content height 100
+        let c = cfg();
         let blocks = vec![line_block(30, 2, 0), line_block(30, 2, 0)];
         let (pages, sm) = paginate(&blocks, &c, 0);
         assert_eq!(pages.len(), 1);
@@ -112,11 +102,11 @@ mod tests {
 
     #[test]
     fn overflow_starts_new_page_at_block_boundary() {
-        let c = cfg(); // content height 100, each block 40 → 3 per page max (120>100 so 2)
+        let c = cfg();
         let blocks = vec![
             line_block(40, 1, 0),
             line_block(40, 1, 0),
-            line_block(40, 1, 0), // 120 > 100 → page 2
+            line_block(40, 1, 0),
         ];
         let (pages, _) = paginate(&blocks, &c, 0);
         assert_eq!(pages.len(), 2);
@@ -154,7 +144,6 @@ mod tests {
             line_block(40, 1, 0),
         ];
         let (pages, _) = paginate(&blocks, &c, 0);
-        // Flatten in page then y order; source x should be increasing in stream.
         let mut last_key = (0usize, 0u32);
         for p in &pages {
             for it in &p.items {
@@ -176,7 +165,6 @@ mod tests {
         };
         let blocks = vec![spacer, line_block(30, 1, 0)];
         let (pages, _) = paginate(&blocks, &c, 0);
-        // The text line should sit at the very top (y == margin), spacer skipped.
         assert_eq!(pages[0].items[0].out_rect.y, c.margin);
     }
 

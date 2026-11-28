@@ -1,6 +1,4 @@
-//! Minimal M1 smoke driver: wrap one or more JPEG files into an image-only PDF
-//! via `DocumentWriter`. Usage: `wrap_jpeg OUT.pdf IN1.jpg [IN2.jpg ...]`.
-//! Each JPEG becomes one full-page image at US-Letter size.
+//! Usage: `wrap_jpeg OUT.pdf IN1.jpg [IN2.jpg ...]`: one US-Letter page per JPEG.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -26,8 +24,6 @@ fn main() {
 
     for (i, path) in inputs.iter().enumerate() {
         let bytes = std::fs::read(path).expect("read jpeg");
-        // Dimensions are not needed for placement (the cm matrix drives it); use
-        // nominal pixel dims. A real pipeline passes true pixel size.
         let art = PdfPageArtifact {
             index: i as u32,
             media_box: PdfRect::from_size(W, H),

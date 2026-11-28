@@ -2,12 +2,7 @@ use anyhow::Result;
 use image::{GrayImage, Luma, RgbImage};
 use lege_gpu::binarization::{AdaptiveBinarizeGpuConstants, BinarizationMode, BinarizationParams};
 
-/// Build a segmentation-only binary page mask with guaranteed 0=ink and
-/// 255=background values.
-///
-/// Callers may pass either a binary page mask or a grayscale page buffer. This
-/// deliberately normalizes the input instead of trusting output-format buffers,
-/// because JPEG text output uses grayscale bytes rather than a binary mask.
+// Output: 0 = ink, 255 = background. Input may be grayscale (JPEG text output), so it is normalized.
 pub fn build_analysis_binary(source: &[u8], image: &RgbImage) -> Vec<u8> {
     let expected = image.as_raw().len() / 3;
     let gray;
@@ -18,33 +13,24 @@ pub fn build_analysis_binary(source: &[u8], image: &RgbImage) -> Vec<u8> {
         &gray
     };
 
-    // A uniform page carries no ink to segment; report it as all background.
     if pixels.is_empty() || pixels.iter().all(|&p| p == pixels[0]) {
         return vec![255; expected];
     }
 
     let mut binary = if pixels.iter().all(|&p| p == 0 || p == 255) {
-        // Already a 0/255 mask.
         pixels.to_vec()
     } else if pixels.iter().all(|&p| p <= 1) {
-        // A 0/1 mask, as some callers produce.
         pixels
             .iter()
             .map(|&p| if p == 0 { 0 } else { 255 })
             .collect()
     } else {
-        // Grayscale (e.g. a JPEG text buffer): threshold it.
         otsu_binarize(pixels)
     };
     standardize_polarity(&mut binary);
     binary
 }
 
-/// Binarize a full RGB page into a segmentation mask (0=ink, 255=background)
-/// using Sauvola adaptive thresholding (GPU) with an Otsu CPU fallback.
-///
-/// Used when OCR runs on a freshly rendered high-resolution raster that has no
-/// accompanying binary buffer from the main pipeline.
 pub fn binarize_page(image: &RgbImage) -> Vec<u8> {
     let gray = rgb_to_gray(image);
     let mut binary = binarize_gray_region_with_fallback(&gray, image.width(), image.height());
@@ -52,8 +38,6 @@ pub fn binarize_page(image: &RgbImage) -> Vec<u8> {
     binary
 }
 
-/// BT.709 luma of one RGB pixel — the single definition used for every
-/// grayscale conversion in this module.
 fn luma_bt709(px: &image::Rgb<u8>) -> u8 {
     (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32).round() as u8
 }
@@ -69,8 +53,6 @@ fn standardize_polarity(binary: &mut [u8]) {
     let ink = binary.iter().filter(|&&p| p == 0).count();
     let background = binary.len() - ink;
 
-    // A document analysis mask should not normally be mostly ink. This also
-    // handles white text on a dark page without changing dense normal pages.
     if ink > background.saturating_mul(2) && background > 0 {
         for p in binary {
             *p = if *p == 0 { 255 } else { 0 };
@@ -78,10 +60,6 @@ fn standardize_polarity(binary: &mut [u8]) {
     }
 }
 
-/// Extract a grayscale sub-image from a high-res RGB page image.
-///
-/// Returns a GrayImage of the region, or an error if the bbox is out of bounds
-/// or degenerate.
 pub fn extract_gray_crop(image: &RgbImage, bbox: [u32; 4]) -> Result<(GrayImage, u32, u32)> {
     let [x1, y1, x2, y2] = bbox;
     let iw = image.width();
@@ -104,29 +82,18 @@ pub fn extract_gray_crop(image: &RgbImage, bbox: [u32; 4]) -> Result<(GrayImage,
     Ok((gray, w, h))
 }
 
-/// Binarize a grayscale region using Sauvola adaptive thresholding via lege-gpu.
-///
-/// `gray`: flat grayscale buffer (1 byte per pixel)
-/// Returns a binary buffer (0 = ink, 255 = background) of the same size,
-/// or `None` if GPU binarization fails.
 pub fn binarize_gray_region(gray: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let params = sauvola_params(width, height);
     lege_gpu::binarization::try_binarize_gray(gray, &params)
 }
 
-/// Binarize using GPU; fall back to simple Otsu-style fixed-threshold CPU binarization.
 pub fn binarize_gray_region_with_fallback(gray: &[u8], width: u32, height: u32) -> Vec<u8> {
     if let Some(result) = binarize_gray_region(gray, width, height) {
         return result;
     }
-    // CPU fallback: Otsu threshold
     otsu_binarize(gray)
 }
 
-/// Extract and binarize a region from an existing page-level binary buffer.
-///
-/// This is the fast path for line segmentation: the page is already binarized,
-/// so we just extract the sub-region.
 pub fn extract_binary_crop(
     binary: &[u8],
     image_width: u32,
@@ -166,8 +133,6 @@ pub fn extract_binary_crop(
     Ok((out, x2 - x1, y2 - y1))
 }
 
-/// Tighten a page-global bbox around binary ink and retain a conservative
-/// amount of surrounding whitespace for OCR.
 pub fn tighten_bbox_to_ink(
     binary: &[u8],
     image_width: u32,
@@ -222,9 +187,6 @@ pub fn tighten_bbox_to_ink(
     ])
 }
 
-/// Enlarge small line crops before OCR so character strokes occupy enough
-/// pixels for the recognizer. Returns the prepared image and factors that map
-/// prepared-image coordinates back to the original crop.
 pub fn prepare_line_for_ocr(image: &GrayImage, binary: bool) -> (GrayImage, f32, f32) {
     const TARGET_MIN_HEIGHT: u32 = 48;
     const MAX_SCALE: u32 = 4;
@@ -273,7 +235,6 @@ fn sauvola_params(width: u32, height: u32) -> BinarizationParams {
     }
 }
 
-/// Simple Otsu CPU binarization (0 = ink, 255 = background).
 fn otsu_binarize(gray: &[u8]) -> Vec<u8> {
     if gray.is_empty() {
         return Vec::new();
@@ -315,7 +276,6 @@ mod tests {
     #[test]
     fn extract_gray_crop_basic() {
         let mut rgb = RgbImage::new(10, 10);
-        // Fill with a recognizable value
         for px in rgb.pixels_mut() {
             *px = image::Rgb([200, 200, 200]);
         }
@@ -328,7 +288,7 @@ mod tests {
 
     #[test]
     fn extract_binary_crop_basic() {
-        let binary = vec![255u8; 100]; // 10x10, all background
+        let binary = vec![255u8; 100];
         let (crop, w, h) = extract_binary_crop(&binary, 10, 10, [2, 2, 8, 8]).unwrap();
         assert_eq!(w, 6);
         assert_eq!(h, 6);
@@ -343,8 +303,8 @@ mod tests {
 
     #[test]
     fn otsu_splits_bimodal() {
-        let mut gray = vec![0u8; 128]; // dark
-        gray.extend(vec![255u8; 128]); // light
+        let mut gray = vec![0u8; 128];
+        gray.extend(vec![255u8; 128]);
         let bin = otsu_binarize(&gray);
         assert!(bin[..128].iter().all(|&v| v == 0));
         assert!(bin[128..].iter().all(|&v| v == 255));

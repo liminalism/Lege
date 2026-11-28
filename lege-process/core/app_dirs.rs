@@ -11,16 +11,9 @@ fn ensure_directory(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Application data directory. On Windows this is the LOCAL (non-roaming)
-/// app-data dir: the tree holds logs and scratch data, which are
-/// machine-specific and must not roam, and it keeps all Lege state in the one
-/// folder the GUI already uses. Must stay in sync with `lege_ipc::data_dir`.
 #[cfg_attr(feature = "android", allow(unreachable_code))]
+// Windows: LOCAL (non-roaming) app data; must stay in sync with lege_ipc::data_dir.
 pub fn data_dir() -> PathBuf {
-    // Android has no HOME and no XDG dirs, so every `dirs::*` lookup below
-    // returns None and the chain lands on `PathBuf::from(".")` — the process
-    // working directory, which is not writable in an app sandbox. The host
-    // passes its Context directories in through `android::init` instead.
     #[cfg(feature = "android")]
     return ensure_directory(&crate::android::data_dir());
 
@@ -38,9 +31,6 @@ pub fn data_dir() -> PathBuf {
     ensure_directory(&base.join("Lege"))
 }
 
-/// One-time, lazy migration of a file this app historically wrote to the
-/// Windows ROAMING app-data dir. No-op when the target already exists, when
-/// there is no legacy copy, or on platforms where both dirs coincide.
 pub fn migrate_legacy_roaming_file(file_name: &str, target: &Path) {
     if target.exists() {
         return;
@@ -52,11 +42,8 @@ pub fn migrate_legacy_roaming_file(file_name: &str, target: &Path) {
     if legacy == target || !legacy.is_file() {
         return;
     }
-    if std::fs::rename(&legacy, target).is_err() {
-        // Cross-volume fallback (e.g. redirected profile folders).
-        if std::fs::copy(&legacy, target).is_ok() {
-            let _ = std::fs::remove_file(&legacy);
-        }
+    if std::fs::rename(&legacy, target).is_err() && std::fs::copy(&legacy, target).is_ok() {
+        let _ = std::fs::remove_file(&legacy);
     }
 }
 

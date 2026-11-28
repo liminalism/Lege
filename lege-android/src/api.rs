@@ -1,20 +1,6 @@
-//! JNI entry points.
-//!
-//! Symbol names encode `com.legeapp.lege.LegeNative`; see the crate docs for
-//! how to move the class to another package.
-//!
-//! Every entry point is wrapped in [`catch_unwind`]. A panic crossing an FFI
-//! boundary is undefined behaviour, and panics are genuinely reachable here:
-//! `lege-process` does not adopt the workspace's `panic = "deny"` lints, and
-//! the pipeline contains reachable `expect` calls (`progress.rs`'s poisoned
-//! cancel registry, for one). The guards only function under `panic =
-//! "unwind"`, which both `release` and the `android` profile set — the latter
-//! restates it so this crate never silently loses it.
+//! JNI entry points. Each is wrapped in `catch_unwind` because the pipeline has reachable panics; that
+//! needs `panic = "unwind"`, which the `android` profile restates on purpose.
 
-// Rust 2024 spells exported-symbol attributes `#[unsafe(no_mangle)]`, which
-// trips the workspace's `unsafe_code` lint. Exporting these symbols under
-// exactly these names is the entire purpose of the crate, so the lint has
-// nothing useful to say here.
 #![allow(unsafe_code)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -29,11 +15,6 @@ use crate::bridge;
 use crate::config;
 use crate::progress;
 
-/// Run `body`, converting a panic into a Java exception.
-///
-/// `AssertUnwindSafe` is required because `JNIEnv` is not `UnwindSafe`. That is
-/// sound here: on the panic path we only throw and return, never observing
-/// state the unwound code was midway through mutating.
 fn guard<T>(
     env: &mut JNIEnv<'_>,
     what: &str,
@@ -62,13 +43,6 @@ fn read_string(env: &mut JNIEnv<'_>, value: &JString<'_>, what: &str) -> anyhow:
     Ok(env.get_string(value)?.into())
 }
 
-/// Install the host's runtime environment. Must be called once before any job.
-///
-/// `memoryBudgetMb` should be `ActivityManager.getLargeMemoryClass()` (or
-/// `getMemoryClass()` without `largeHeap`); pass 0 to fall back to a
-/// conservative share of total device RAM. Total RAM is deliberately not the
-/// default — an app is entitled to its heap class, not the whole device, and
-/// oversizing it makes the pipeline schedule work the device cannot hold.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativeInit(
     mut env: JNIEnv<'_>,
@@ -90,17 +64,11 @@ pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativeInit(
                 memory_budget_mb: u32::try_from(memory_budget_mb).ok().filter(|mb| *mb > 0),
             };
 
-            // A second call is not an error: hosts re-run init across activity
-            // restarts. The first environment stays authoritative, and `init`
-            // logs if a later call asked for something different.
             lege::android::init(android_env);
 
-            // Sizes the global rayon pool. `Once`-guarded upstream, so calling
-            // it again is harmless.
+            // Deliberately not lege::install_termination_handler(): its POSIX SIGINT/SIGTERM handlers are wrong inside a JVM.
             lege::configure_runtime_env();
 
-            // Deliberately NOT install_termination_handler(): it registers
-            // POSIX SIGINT/SIGTERM handlers, which is wrong inside a JVM.
             Ok(())
         })();
 
@@ -110,8 +78,6 @@ pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativeInit(
     })
 }
 
-/// Queue a document for processing. Returns the task id used by the other
-/// entry points, or 0 after throwing.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativeStartJob(
     mut env: JNIEnv<'_>,
@@ -130,9 +96,6 @@ pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativeStartJob(
             let output = read_string(env, &output_path, "outputPath")?;
             let config = config::from_java(env, &params)?;
 
-            // Set the subscription up here rather than inside the first poll,
-            // so one-time initialisation is not interleaved with a job that is
-            // already running.
             progress::prime();
 
             Ok(lege::progress::spawn_file_processing_task(
@@ -152,11 +115,6 @@ pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativeStartJob(
     })
 }
 
-/// Wait up to `timeoutMs` for the next update for `taskId`.
-///
-/// Returns a `LegeProgress`, or null when the interval passed with no news —
-/// null is an ordinary outcome, not an error. Poll in a loop until a
-/// `COMPLETED` or `ERROR` kind arrives.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativePollProgress(
     mut env: JNIEnv<'_>,
@@ -191,8 +149,6 @@ pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativePollProgress(
     )
 }
 
-/// Request cancellation. True when a running task was signalled or a queued
-/// one was removed; false when the id is unknown or already finished.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_legeapp_lege_LegeNative_nativeCancel(
     mut env: JNIEnv<'_>,

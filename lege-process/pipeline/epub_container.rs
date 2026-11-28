@@ -1,57 +1,32 @@
-//! EPUB container assembly.
-//!
-//! Lege generates the XHTML itself (see `epub_pipeline::render_xhtml`) and
-//! decides its own chapter and TOC structure; all a packager adds is the
-//! fixed OCF skeleton around it -- the stored `mimetype` entry, the OCF
-//! `container.xml`, an OPF package document, and the two navigation documents
-//! (EPUB 3's `nav.xhtml` and the EPUB 2 `toc.ncx` that older readers still
-//! want). That is a small, well-specified set of files.
-//!
-//! It used to come from `epub-builder`, which pinned `zip` 6 while the rest of
-//! the processor is on `zip` 8, so both compiled into every binary (and `zip`
-//! 6 dragged `time` and its proc-macro along). Writing the skeleton directly
-//! against the `zip` the crate already uses removes that split, and puts EPUB
-//! packaging next to the PDF and DjVu containers Lege likewise writes itself.
-//!
-//! The output targets EPUB 3.0 with an EPUB 2 fallback navigation document,
-//! which is what `epub-builder`'s `inline_toc()` produced.
+//! EPUB container: the fixed OCF skeleton (stored mimetype, container.xml, OPF,
+//! EPUB 3 nav.xhtml plus EPUB 2 toc.ncx) around XHTML that Lege generates itself.
+//! Written against the crate's own `zip`: `epub-builder` pinned an older `zip`
+//! and compiled a second copy into every binary.
 
 use anyhow::{Result, anyhow};
 use std::io::{Seek, Write};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
-/// Where the package document and content live inside the archive.
 const CONTENT_DIR: &str = "OEBPS";
 const PACKAGE_PATH: &str = "OEBPS/content.opf";
 const NAV_FILENAME: &str = "nav.xhtml";
 const NCX_FILENAME: &str = "toc.ncx";
 
-/// One XHTML document in the reading order.
 #[derive(Debug, Clone)]
 pub struct EpubChapter {
-    /// File name inside [`CONTENT_DIR`], e.g. `chapter_0001.xhtml`.
     pub filename: String,
-    /// Navigation label. Chapters without one stay out of the TOC but remain
-    /// in the spine, which is how the previous packager behaved.
     pub title: Option<String>,
-    /// Complete XHTML document, already escaped by the caller.
     pub xhtml: String,
 }
 
-/// Dublin Core metadata for the package document.
 #[derive(Debug, Clone)]
 pub struct EpubMetadata {
     pub title: String,
     pub author: String,
-    /// BCP 47 language tag.
     pub language: String,
 }
 
-/// Escape text for insertion into XML character data or a quoted attribute.
-///
-/// The five predefined XML entities, which is all that XHTML content and OPF
-/// metadata need. Kept here so the packager is self-contained.
 pub fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -67,14 +42,7 @@ pub fn xml_escape(s: &str) -> String {
     out
 }
 
-/// A stable document identifier derived from the book's own content.
-///
-/// EPUB requires `dc:identifier` to be unique for the publication but does not
-/// require a UUID, and Lege has no random source wired in here. Hashing the
-/// title and the chapter file names gives an id that is unique per book and
-/// identical across re-runs, so re-processing the same PDF twice produces the
-/// same identifier rather than two publications that readers treat as
-/// unrelated. FNV-1a, 64-bit -- not a cryptographic claim, just a spread.
+// Content-derived, no random source: reprocessing the same PDF yields the same publication id.
 fn document_identifier(title: &str, chapters: &[EpubChapter]) -> String {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -96,7 +64,6 @@ fn document_identifier(title: &str, chapters: &[EpubChapter]) -> String {
     format!("urn:lege:{hash:016x}")
 }
 
-/// Manifest item id for the chapter at `index`.
 fn chapter_id(index: usize) -> String {
     format!("chapter{:04}", index + 1)
 }
@@ -114,8 +81,6 @@ fn container_xml() -> String {
     )
 }
 
-/// The OPF package document: Dublin Core metadata, the manifest of every file
-/// in the publication, and the spine that orders them.
 fn package_document(
     metadata: &EpubMetadata,
     chapters: &[EpubChapter],
@@ -125,9 +90,6 @@ fn package_document(
     let mut manifest = String::new();
     let mut spine = String::new();
 
-    // The navigation document is both a manifest item (with the EPUB 3 `nav`
-    // property) and the first thing in the reading order, matching the inline
-    // table of contents the previous packager emitted.
     manifest.push_str(&format!(
         "    <item id=\"nav\" href=\"{NAV_FILENAME}\" \
          media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n"
@@ -168,11 +130,7 @@ fn package_document(
     )
 }
 
-/// Chapters that carry a navigation label, with their manifest index.
-///
-/// EPUB 3 requires the `toc` nav to be non-empty, so when no chapter was
-/// titled the first one is listed under the book's own title rather than
-/// emitting an invalid publication.
+// EPUB 3 requires a non-empty toc nav: with no titled chapter, list the first under the book title.
 fn toc_entries<'a>(
     metadata: &'a EpubMetadata,
     chapters: &'a [EpubChapter],
@@ -196,7 +154,6 @@ fn toc_entries<'a>(
     }
 }
 
-/// EPUB 3 navigation document.
 fn nav_document(metadata: &EpubMetadata, chapters: &[EpubChapter]) -> String {
     let mut items = String::new();
     for (href, title) in toc_entries(metadata, chapters) {
@@ -223,7 +180,6 @@ fn nav_document(metadata: &EpubMetadata, chapters: &[EpubChapter]) -> String {
     )
 }
 
-/// EPUB 2 `toc.ncx`, kept for readers that ignore the EPUB 3 nav document.
 fn ncx_document(metadata: &EpubMetadata, chapters: &[EpubChapter], identifier: &str) -> String {
     let mut points = String::new();
     for (order, (href, title)) in toc_entries(metadata, chapters).into_iter().enumerate() {
@@ -254,13 +210,6 @@ fn ncx_document(metadata: &EpubMetadata, chapters: &[EpubChapter], identifier: &
     )
 }
 
-/// Write a complete EPUB publication into `sink`.
-///
-/// `cancelled` is polled once per chapter so a long book stops promptly; the
-/// caller is responsible for making sure a cancelled write never replaces a
-/// good destination file (see `epub_pipeline`'s temporary-file publish).
-///
-/// Fails rather than emitting an invalid publication when `chapters` is empty.
 pub fn write_epub<W: Write + Seek>(
     sink: W,
     metadata: &EpubMetadata,
@@ -279,10 +228,8 @@ pub fn write_epub<W: Write + Seek>(
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    // OCF requires `mimetype` to be the first entry, stored uncompressed and
-    // with no extra field, so a reader can identify the file from its first
-    // bytes without inflating anything.
     archive
+        // OCF: mimetype is the first entry, stored, with no extra field.
         .start_file("mimetype", stored)
         .map_err(|e| anyhow!("[EPUB] cannot start mimetype entry: {e}"))?;
     archive
@@ -378,8 +325,6 @@ mod tests {
     #[test]
     fn mimetype_is_the_first_entry_and_stored() {
         let bytes = pack(&[chapter("chapter_0001.xhtml", Some("One"))]);
-        // OCF: the stored, uncompressed `mimetype` must sit at offset 0 so the
-        // magic bytes identify the file without inflating anything.
         assert_eq!(&bytes[0..4], b"PK\x03\x04");
         assert!(
             bytes.windows(8).next() == Some(&bytes[0..8]) && bytes[30..38] == *b"mimetype",
@@ -452,7 +397,6 @@ mod tests {
 
     #[test]
     fn a_book_with_no_titles_still_has_a_navigable_toc() {
-        // EPUB 3 rejects an empty `toc` nav, so the book title stands in.
         let bytes = pack(&[chapter("chapter_0001.xhtml", None)]);
         let nav = read_entry(&bytes, "OEBPS/nav.xhtml");
         assert!(nav.contains("chapter_0001.xhtml"), "{nav}");

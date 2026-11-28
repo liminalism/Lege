@@ -1,39 +1,25 @@
-//! Turning a page's raster upright for the recognizer.
-//!
-//! The recognizer reads lines left to right and copes with a degree or so
-//! of skew; a page scanned sideways, upside down or at a larger angle comes
-//! back as noise. A [`PageFrame`] says how the page's text sits (measured
-//! from its connected components, see `encoding::straighten`), so the
-//! raster is put upright before recognition and every recognized box is
-//! mapped back onto the page as scanned, which is where the text layer and
-//! the glyph dictionary expect it.
+//! The recognizer copes with about a degree of skew; sideways, upside-down or steeper pages come back
+//! as noise. The raster is turned upright for recognition and every box is mapped back onto the page
+//! as scanned, where the text layer and the glyph dictionary expect it.
 
 use image::RgbImage;
 use lege_ocr::types::OcrLineResult;
 
 pub use crate::encoding::straighten::PageFrame;
 
-/// Skew below this many degrees is left to the recognizer: this much tilt
-/// costs it nothing, and resampling the raster costs a little sharpness.
+// Below this the recognizer loses nothing from the tilt, and resampling costs sharpness.
 pub const OCR_SKEW_MIN_DEG: f64 = 0.75;
 
-/// How a raster is turned upright: the frame in the raster's own pixels,
-/// and the canvas the upright page is drawn on (the turned page, grown to
-/// hold its rotated corners).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Upright {
     frame: PageFrame,
     canvas_w: u32,
     canvas_h: u32,
-    /// Where the upright frame's origin sits on the canvas.
     ox: f64,
     oy: f64,
 }
 
 impl Upright {
-    /// The upright view of a `width × height` raster whose text sits as
-    /// `frame` says (`frame` may describe the same page at another size).
-    /// `None` when the raster is fine as it is.
     pub fn of(frame: &PageFrame, width: u32, height: u32) -> Option<Self> {
         let mut frame = frame.resized(width, height);
         if frame.skew.abs().to_degrees() < OCR_SKEW_MIN_DEG {
@@ -60,18 +46,15 @@ impl Upright {
         (self.canvas_w, self.canvas_h)
     }
 
-    /// A raster point on the canvas.
     pub fn to_canvas(&self, x: f64, y: f64) -> (f64, f64) {
         let (ux, uy) = self.frame.to_upright(x, y);
         (ux + self.ox, uy + self.oy)
     }
 
-    /// A canvas point back on the raster.
     pub fn to_page(&self, x: f64, y: f64) -> (f64, f64) {
         self.frame.to_scanned(x - self.ox, y - self.oy)
     }
 
-    /// The canvas box covering a raster box.
     pub fn rect_to_canvas(&self, rect: [u32; 4]) -> [u32; 4] {
         bounds_of(
             rect,
@@ -81,7 +64,6 @@ impl Upright {
         )
     }
 
-    /// The raster box covering a canvas box.
     pub fn rect_to_page(&self, rect: [u32; 4]) -> [u32; 4] {
         bounds_of(
             rect,
@@ -91,9 +73,6 @@ impl Upright {
         )
     }
 
-    /// The raster drawn upright on the canvas, `channels` bytes per pixel,
-    /// white outside the page. A quarter turn copies pixels; a skew samples
-    /// bilinearly.
     pub fn resample(&self, pixels: &[u8], width: u32, height: u32, channels: usize) -> Vec<u8> {
         let (w, h) = (width as usize, height as usize);
         let (cw, ch) = (self.canvas_w as usize, self.canvas_h as usize);
@@ -104,7 +83,6 @@ impl Upright {
         let (ax, ay) = self.frame.scanned_direction(1.0, 0.0);
         let exact = self.frame.skew == 0.0;
         for cy in 0..ch {
-            // Sample positions in pixel-centre coordinates.
             let (sx0, sy0) = self.to_page(0.5, cy as f64 + 0.5);
             let (sx0, sy0) = (sx0 - 0.5, sy0 - 0.5);
             let row = &mut out[cy * cw * channels..(cy + 1) * cw * channels];
@@ -122,15 +100,12 @@ impl Upright {
         out
     }
 
-    /// An RGB raster drawn upright.
     pub fn rgb(&self, image: &RgbImage) -> RgbImage {
         let pixels = self.resample(image.as_raw(), image.width(), image.height(), 3);
         RgbImage::from_raw(self.canvas_w, self.canvas_h, pixels).expect("canvas holds its pixels")
     }
 
-    /// Recognized lines from the canvas back onto the raster. Word boxes
-    /// stay relative to their line's box, which becomes the box covering
-    /// the mapped words.
+    // Word boxes stay relative to their line box, which becomes the box covering the mapped words.
     pub fn lines_to_page(&self, lines: &mut [OcrLineResult]) {
         for line in lines.iter_mut() {
             let [lx, ly, _, _] = line.bbox_highres;
@@ -172,17 +147,13 @@ impl Upright {
     }
 }
 
-/// `ay` scaled by the column, kept as a function so the row loop reads as
-/// the affine step it is.
 #[inline]
 fn cy_step(cx: usize, ay: f64) -> f64 {
     cx as f64 * ay
 }
 
-/// Copy into `dst` the pixel of the `w × h` raster nearest `(sx, sy)`
-/// (pixel-centre coordinates); `dst` is one pixel and keeps its value when
-/// the position is off the raster.
 #[inline]
+// Pixel-centre coordinates; dst keeps its value off the raster.
 fn sample_nearest(pixels: &[u8], (w, h): (usize, usize), (sx, sy): (f64, f64), dst: &mut [u8]) {
     let channels = dst.len();
     let (x, y) = (sx.round() as i64, sy.round() as i64);
@@ -192,10 +163,8 @@ fn sample_nearest(pixels: &[u8], (w, h): (usize, usize), (sx, sy): (f64, f64), d
     }
 }
 
-/// Write into `dst` the `w × h` raster sampled bilinearly at `(sx, sy)`
-/// (pixel-centre coordinates), white beyond its edges; `dst` is one pixel
-/// and keeps its value when the position is a pixel or more off the raster.
 #[inline]
+// Pixel-centre coordinates; white beyond the edges; dst keeps its value a pixel or more off the raster.
 fn sample_bilinear(pixels: &[u8], (w, h): (usize, usize), (sx, sy): (f64, f64), dst: &mut [u8]) {
     let channels = dst.len();
     let (fx, fy) = (sx.floor(), sy.floor());
@@ -218,8 +187,6 @@ fn sample_bilinear(pixels: &[u8], (w, h): (usize, usize), (sx, sy): (f64, f64), 
     }
 }
 
-/// The box (clamped to `max_w × max_h`) covering a box's four corners
-/// mapped through `map`.
 fn bounds_of(
     rect: [u32; 4],
     map: impl Fn(f64, f64) -> (f64, f64),
@@ -268,14 +235,11 @@ mod tests {
 
     #[test]
     fn a_quarter_turn_copies_pixels_exactly() {
-        // A 4×2 gray raster turned one quarter clockwise.
         let pixels = [10u8, 20, 30, 40, 50, 60, 70, 80];
         let up = Upright::of(&frame(4, 2, 1, 0.0), 4, 2).unwrap();
         assert_eq!(up.canvas_size(), (2, 4));
         let out = up.resample(&pixels, 4, 2, 1);
-        // Row 0 of the turned raster is the left column, bottom to top.
         assert_eq!(out, vec![50, 10, 60, 20, 70, 30, 80, 40]);
-        // And it maps back.
         let (x, y) = up.to_page(0.5, 0.5);
         assert!((x - 0.5).abs() < 1e-9 && (y - 1.5).abs() < 1e-9);
     }
@@ -284,7 +248,6 @@ mod tests {
     fn a_skewed_raster_is_resampled_onto_a_larger_canvas() {
         let (w, h) = (40u32, 30u32);
         let mut pixels = vec![255u8; (w * h) as usize];
-        // A black horizontal bar in the middle.
         for x in 5..35 {
             pixels[(15 * w + x) as usize] = 0;
         }
@@ -293,11 +256,9 @@ mod tests {
         assert!(cw > w && ch > h);
         let out = up.resample(&pixels, w, h, 1);
         assert_eq!(out.len(), (cw * ch) as usize);
-        // Ink ends up somewhere, and the canvas corners stay white.
         assert!(out.iter().any(|&v| v < 128));
         assert_eq!(out[0], 255);
         assert_eq!(out[(cw * ch - 1) as usize], 255);
-        // A page box round-trips through the canvas within a pixel.
         let c = up.rect_to_canvas([5, 15, 35, 16]);
         let back = up.rect_to_page(c);
         assert!(
@@ -308,8 +269,6 @@ mod tests {
 
     #[test]
     fn recognized_lines_come_back_onto_the_page() {
-        // A page 100 wide, 60 tall, scanned one quarter turn off; the
-        // recognizer sees a 60×100 canvas with a line at its top.
         let up = Upright::of(&frame(100, 60, 1, 0.0), 100, 60).unwrap();
         let mut lines = vec![OcrLineResult {
             text: "ab".into(),
@@ -330,8 +289,6 @@ mod tests {
         }];
         up.lines_to_page(&mut lines);
         let line = &lines[0];
-        // Turned back: canvas x runs down the page, canvas y runs left
-        // from the page's right edge (turn 1 maps (x, y) → (y, h − x)).
         assert_eq!(line.bbox_highres, [3, 33, 11, 55]);
         let a = line.words[0].bbox_crop_local;
         let b = line.words[1].bbox_crop_local;

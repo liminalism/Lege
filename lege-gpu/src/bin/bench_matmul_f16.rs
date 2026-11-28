@@ -1,13 +1,5 @@
-//! Micro-benchmark: does FP16 make the tiled transformer GEMM faster on this GPU?
-//!
-//! Times `matmul_tiled_vec4.wgsl` (f32) against three FP16 variants derived from
-//! it by text substitution, on the RF-DETR-S MLP shapes:
-//!   f16-io     f16 operands and output in global memory; f32 tiles and accumulators
-//!   f16-tiles  f16 global memory and shared-memory tiles; f32 accumulators
-//!   f16-all    f16 everywhere, accumulators included
-//! Inputs are multiples of 1/256 in [-1, 1], exact in f16, so every variant reads
-//! identical values; each result is checked against an f64 CPU product.
-//! Usage: bench_matmul_f16 [iterations]
+//! Does FP16 speed up the tiled transformer GEMM? Times `matmul_tiled_vec4.wgsl` against f16 variants
+//! on RF-DETR-S MLP shapes, checked against an f64 CPU product. Usage: bench_matmul_f16 [iterations]
 use anyhow::{Context, Result, bail};
 use wgpu::util::DeviceExt;
 
@@ -111,7 +103,7 @@ fn variants() -> Result<Vec<(&'static str, String, bool)>> {
     ])
 }
 
-/// f32 -> f16 bits for values exact in f16 (normal range or zero).
+// Valid only for values exact in f16 (normal range or zero).
 fn f16_bits(v: f32) -> u16 {
     if v == 0.0 {
         return 0;
@@ -148,7 +140,6 @@ fn values(n: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
-/// Output values from mapped bytes: little-endian f16 when `half`, else f32.
 fn decode_output(bytes: &[u8], half: bool) -> Vec<f32> {
     if half {
         bytes
@@ -160,8 +151,6 @@ fn decode_output(bytes: &[u8], half: bool) -> Vec<f32> {
     }
 }
 
-/// Largest relative error of the first `rows` rows of `got` against an f64
-/// product of `a` (`[rows.., k]`) and `b` (`[k, n]`).
 fn max_relative_error(
     a: &[f32],
     b: &[f32],
@@ -182,8 +171,6 @@ fn max_relative_error(
     worst
 }
 
-/// Times `count` back-to-back dispatches of `pipeline` recorded in one compute
-/// pass, from submission until the device is idle, in seconds.
 fn time_dispatches(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -313,8 +300,6 @@ fn main() -> Result<()> {
                 cache: None,
             });
             let bgl = pipeline.get_bind_group_layout(0);
-            // `layout: None` drops bindings the shader never reads (res when
-            // the residual flag is off is still referenced, so all six stay).
             let entries: Vec<wgpu::BindGroupEntry> = [&ab, &bb, &zero, &zero, &out, &params]
                 .iter()
                 .enumerate()
@@ -339,7 +324,6 @@ fn main() -> Result<()> {
                 .fold(f64::INFINITY, f64::min)
                 / iters as f64;
 
-            // Correctness on the first 32 rows.
             let rows = 32.min(m);
             let read = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,

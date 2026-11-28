@@ -1,7 +1,5 @@
-//! Focused real-PDF DCT decode, upload-cache, and image-paint benchmark.
-//!
-//! Page numbers are zero-based:
-//! `WGPU_REQUIRE_REAL_GPU=1 cargo run --release -p pdf-render-wgpu --example dct-profile -- file.pdf 0 2 7`
+//! Real-PDF DCT decode, upload-cache and image-paint benchmark. Page numbers are zero-based:
+//! `WGPU_REQUIRE_REAL_GPU=1 cargo run --release -p lege-render-wgpu --example dct-profile -- file.pdf 0 2 7`
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -26,8 +26,6 @@ use liminalkit_windowing::PixelApp;
 
 pub fn run() -> anyhow::Result<()> {
     let mut app = app::LegeApp::new();
-    // The actual UI renderer, without a window or display server, for visual
-    // review at different sizes/scales. Never changes the user's settings.
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--snapshot") {
         let path = args
@@ -75,10 +73,9 @@ pub fn run() -> anyhow::Result<()> {
         liminalkit_raster::png::write(path, &buffer)?;
         return Ok(());
     }
-    // The preview must not replace the shipping GUI's lege.desktop launcher.
-    // Reuse desktop registration when the default frontend switches.
     let mut config =
         liminalkit_windowing::WindowConfig::new("Lege", 1040.0, 760.0).min_size(720.0, 660.0);
+    // No desktop integration here: the preview must not replace the shipping GUI's lege.desktop launcher.
     config.app_id = Some("org.lege.Lege".into());
     liminalkit_windowing::run_app(app, config).map_err(|e| anyhow::anyhow!("{e}"))
 }

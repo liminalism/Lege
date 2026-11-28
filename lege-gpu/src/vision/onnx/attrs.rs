@@ -13,8 +13,6 @@ use crate::vision::onnx_pb::{
 
 use super::types::TensorConst;
 
-// ── ONNX attribute readers ────────────────────────────────────────────────────
-
 pub(crate) fn attr_i64(node: &NodeProto, name: &str) -> Option<i64> {
     node.get_attribute()
         .iter()
@@ -66,8 +64,6 @@ pub(crate) fn attr_i64_array<const N: usize>(
     })
 }
 
-// ── Constant tensor accessors ─────────────────────────────────────────────────
-
 pub(crate) fn const_i64<'a>(
     tensor_consts: &'a HashMap<String, TensorConst>,
     name: &str,
@@ -88,59 +84,34 @@ pub(crate) fn const_f32<'a>(
     }
 }
 
-// ── Proto tensor helpers ──────────────────────────────────────────────────────
-
 pub(crate) fn tensor_const(tensor: &TensorProto) -> Option<TensorConst> {
     match tensor.get_data_type() {
         1 => Some(TensorConst::Float32(tensor_f32(tensor))),
         6 => Some(TensorConst::Int64(tensor_i32(tensor))),
         7 => Some(TensorConst::Int64(tensor_i64(tensor))),
-        // BOOL: carried as 0.0 / 1.0 floats (the executor is f32-only); used as
-        // Where conditions and masks.
         9 => Some(TensorConst::Float32(tensor_bool_as_f32(tensor))),
-        // FLOAT16: up-convert to f32 on load so the rest of the bridge (and all
-        // wgpu kernels) keep operating in f32. This is the loader half of the
-        // "fp16 weights on disk, f32 compute" path — it halves the on-disk model
-        // size with no kernel changes. The separate, larger runtime-fp16-compute
-        // effort is documented in docs/fp16-speed-route.md.
         10 => Some(TensorConst::Float32(tensor_f16_as_f32(tensor))),
         _ => None,
     }
 }
 
-/// Decode an IEEE-754 half-precision (binary16) value into f32.
-///
-/// Every binary16 value is exactly representable in binary32, so this is a pure
-/// bit-field widening: the exponent is rebiased from 15 to 127 and the mantissa
-/// is left-shifted by 13. Subnormals are the only case needing arithmetic, and
-/// they are rare enough in trained weights to be worth a branch.
-///
-/// This was written with `2.0f32.powi(exp - 15)`, which compiles to a call to
-/// the `__powisf2` compiler-runtime loop *per weight element*. On a 40-page
-/// optical-character-recognition run that single helper accounted for 31% of all
-/// CPU cycles, because the OCR graphs re-widen their weights whenever a new
-/// input size forces a rebuild. See `measurements.md`, Phase 9.
+// Bit-field widening on purpose: powi lowered to __powisf2 per weight, 31% of CPU cycles on OCR runs.
 fn f16_bits_to_f32(bits: u16) -> f32 {
     let sign = (bits as u32 & 0x8000) << 16;
     let exp = (bits >> 10) & 0x1f;
     let mant = (bits & 0x3ff) as u32;
     match exp {
         0 if mant == 0 => f32::from_bits(sign),
-        // Subnormal: value = sign * 2^-14 * (mant / 1024).
         0 => {
             let magnitude = (mant as f32 / 1024.0) * (1.0 / 16384.0);
             f32::from_bits(sign | magnitude.to_bits())
         }
-        // Inf / NaN. A quiet-NaN bit keeps a signalling payload from being lost.
         0x1f if mant == 0 => f32::from_bits(sign | 0x7f80_0000),
         0x1f => f32::from_bits(sign | 0x7f80_0000 | (mant << 13) | 0x0040_0000),
-        // Normal: rebias the exponent from 15 to 127 and widen the mantissa.
         _ => f32::from_bits(sign | ((exp as u32 + 112) << 23) | (mant << 13)),
     }
 }
 
-/// Loads a FLOAT16 tensor, widening to f32. ONNX stores fp16 either packed in
-/// `int32_data` (one half per int32, low 16 bits) or as little-endian `raw_data`.
 pub(crate) fn tensor_f16_as_f32(tensor: &TensorProto) -> Vec<f32> {
     if !tensor.get_int32_data().is_empty() {
         return tensor
@@ -160,8 +131,6 @@ pub(crate) fn tensor_f16_as_f32(tensor: &TensorProto) -> Vec<f32> {
         .collect()
 }
 
-/// Loads an INT32 tensor, widening to i64. ONNX stores int32 in `int32_data`
-/// or little-endian `raw_data`; we treat both as shape/axis constants.
 fn tensor_bool_as_f32(tensor: &TensorProto) -> Vec<f32> {
     if !tensor.get_int32_data().is_empty() {
         return tensor
@@ -231,8 +200,6 @@ pub(crate) fn tensor_dtype_name(dtype: i32) -> &'static str {
     }
 }
 
-// ── Shape/axis normalization ──────────────────────────────────────────────────
-
 pub(crate) fn normalize_axis(axis: i64, rank: usize) -> Result<usize> {
     let rank = rank as i64;
     let axis = if axis < 0 { axis + rank } else { axis };
@@ -250,8 +217,6 @@ pub(crate) fn normalize_index(index: i64, dim: i64) -> i64 {
         index.clamp(0, dim)
     }
 }
-
-// ── Proto value helpers ───────────────────────────────────────────────────────
 
 pub(crate) fn static_value_shape(value: &ValueInfoProto) -> Option<Vec<i64>> {
     let tensor = match &value.get_field_type().value {
@@ -283,8 +248,6 @@ pub(crate) enum DimReport {
     Unknown,
 }
 
-// ── Graph helpers ─────────────────────────────────────────────────────────────
-
 pub(crate) fn node_context(node: &NodeProto) -> String {
     if node.get_name().is_empty() {
         format!("<unnamed {}>", node.get_op_type())
@@ -292,8 +255,6 @@ pub(crate) fn node_context(node: &NodeProto) -> String {
         format!("{} ({})", node.get_name(), node.get_op_type())
     }
 }
-
-// ── Format utilities ──────────────────────────────────────────────────────────
 
 pub(crate) fn format_shape(shape: &[DimReport]) -> String {
     let dims = shape
@@ -333,12 +294,7 @@ pub(crate) fn input_shape(
     Ok(shape)
 }
 
-// ── Model loading ─────────────────────────────────────────────────────────────
-
 pub(crate) fn load_model(path: &Path) -> Result<ModelProto> {
-    // Read once into a shared buffer. Every `raw_data` in the parsed model is a
-    // window onto this allocation, so a 38 MB model costs 38 MB — not the ~76
-    // MB peak the generated bindings reached by copying each weight blob out.
     let bytes: std::sync::Arc<[u8]> = std::fs::read(path)
         .with_context(|| format!("failed to read ONNX model {}", path.display()))?
         .into();
@@ -346,12 +302,6 @@ pub(crate) fn load_model(path: &Path) -> Result<ModelProto> {
         .with_context(|| format!("failed to parse ONNX protobuf {}", path.display()))
 }
 
-/// Parse an ONNX model from an in-memory protobuf buffer (e.g. an embedded
-/// payload). Same result as [`load_model`] without touching the filesystem.
-///
-/// The bytes are copied into a shared buffer once, because the parsed model
-/// outlives the caller's slice; `load_model` avoids even that by owning the
-/// read directly.
 pub(crate) fn load_model_from_bytes(bytes: &[u8]) -> Result<ModelProto> {
     let buffer: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes);
     ModelProto::parse_from_arc(&buffer).context("failed to parse ONNX protobuf from memory")
@@ -361,7 +311,6 @@ pub(crate) fn load_model_from_bytes(bytes: &[u8]) -> Result<ModelProto> {
 mod tests {
     use super::f16_bits_to_f32;
 
-    /// The formula this replaced, kept as the oracle.
     fn f16_bits_to_f32_reference(bits: u16) -> f32 {
         let sign = (bits >> 15) & 0x1;
         let exp = (bits >> 10) & 0x1f;
@@ -395,17 +344,5 @@ mod tests {
                 "0x{bits:04x}: {actual} != {expected}"
             );
         }
-    }
-
-    #[test]
-    fn known_values_round_trip() {
-        assert_eq!(f16_bits_to_f32(0x0000), 0.0);
-        assert!(f16_bits_to_f32(0x8000).is_sign_negative());
-        assert_eq!(f16_bits_to_f32(0x3c00), 1.0);
-        assert_eq!(f16_bits_to_f32(0xc000), -2.0);
-        assert_eq!(f16_bits_to_f32(0x7bff), 65504.0); // largest finite half
-        assert_eq!(f16_bits_to_f32(0x0001), 2.0_f32.powi(-24)); // smallest subnormal
-        assert_eq!(f16_bits_to_f32(0x7c00), f32::INFINITY);
-        assert_eq!(f16_bits_to_f32(0xfc00), f32::NEG_INFINITY);
     }
 }

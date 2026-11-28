@@ -95,14 +95,11 @@ fn main() {
     }
 }
 
-/// One stream at one reduction level: both decoders, interleaved, then the
-/// timing row (and the requested checks and stage statistics).
 fn bench_level(name: &str, bytes: &[u8], meta: &jp2lam::DecodeMetadata, lvl: u8, opts: &Options) {
     let (ow, oh) = meta
         .decoded_dimensions(DecodeResolution::ReduceLevels(lvl))
         .unwrap();
     let out_bytes = (ow as f64) * (oh as f64) * 3.0;
-    // --- jp2lam ---
     let mut dec = jp2lam::Jp2Decoder::new();
     let req = DecodeRequest {
         resolution: DecodeResolution::ReduceLevels(lvl),
@@ -121,7 +118,6 @@ fn bench_level(name: &str, bytes: &[u8], meta: &jp2lam::DecodeMetadata, lvl: u8,
         assert_eq!((r.width, r.height), (ow, oh));
         (e, r.data)
     };
-    // --- hayro ---
     let settings = hayro_jpeg2000::DecodeSettings {
         target_resolution: if lvl == 0 {
             None
@@ -143,7 +139,6 @@ fn bench_level(name: &str, bytes: &[u8], meta: &jp2lam::DecodeMetadata, lvl: u8,
     let mut tj = Vec::new();
     let mut th = Vec::new();
     let (_, jdata) = run_jp2(&mut dec);
-    // FNV-1a over the jp2lam raster: bit-identity check across builds.
     println!(
         "# {name} lvl{lvl}: jp2lam raster hash {:016x}",
         fnv1a(&jdata)
@@ -197,7 +192,6 @@ fn bench_level(name: &str, bytes: &[u8], meta: &jp2lam::DecodeMetadata, lvl: u8,
     }
 }
 
-/// FNV-1a, 64-bit.
 fn fnv1a(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in data {
@@ -207,7 +201,6 @@ fn fnv1a(data: &[u8]) -> u64 {
     h
 }
 
-/// `--check`: how far hayro's raster is from jp2lam's.
 fn print_raster_diff(name: &str, lvl: u8, jdata: &[u8], hdata: &[u8]) {
     if hdata.len() != jdata.len() {
         println!(
@@ -230,7 +223,6 @@ fn print_raster_diff(name: &str, lvl: u8, jdata: &[u8], hdata: &[u8]) {
     );
 }
 
-/// `--stats` with the patched hayro: its per-stage times, per run.
 #[cfg(feature = "hayro-trace")]
 fn print_hayro_trace(lvl: u8, runs: usize) {
     let n = runs.max(1) as f64;
@@ -244,7 +236,6 @@ fn print_hayro_trace(lvl: u8, runs: usize) {
     });
 }
 
-/// `--stats`: one more jp2lam decode, with its per-stage times.
 fn print_jp2lam_stats(dec: &mut jp2lam::Jp2Decoder, bytes: &[u8], req: &DecodeRequest, lvl: u8) {
     let (_, s) = dec.decode_with_stats(bytes, req).unwrap();
     let ms = |n: u64| n as f64 / 1e6;

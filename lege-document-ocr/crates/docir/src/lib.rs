@@ -157,11 +157,7 @@ pub struct Page {
 }
 
 impl Page {
-    /// Reading text of the page in `reading_order` (then any unordered
-    /// regions). Page furniture (`Header`/`Footer`, e.g. running heads and
-    /// page numbers found by layout detection) is excluded; positional
-    /// exporters (ALTO, PageXML, hOCR) and the searchable-PDF text layer keep
-    /// their own region loops and are unaffected.
+    // Excludes furniture; positional exporters and the searchable-PDF layer keep their own loops.
     pub fn plain_text(&self, view: TextView) -> String {
         let mut chunks = Vec::new();
         for id in &self.reading_order {
@@ -467,7 +463,6 @@ pub struct Formula {
     pub display: FormulaDisplay,
     pub source_crop: Option<PageImageRef>,
     pub confidence: Option<f32>,
-    /// Raw OCR evidence retained when a specialist replaces a text region.
     #[serde(default)]
     pub raw_ocr: Option<TextBlock>,
 }

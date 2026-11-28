@@ -32,13 +32,11 @@ mod app {
     const SHORTCUT_ICON: &[u8] = include_bytes!(env!("LEGE_OCR_ICON_ICO"));
     const EXPECTED_LEGE_OCR_VERSION: &str = env!("EXPECTED_LEGE_OCR_VERSION");
 
-    // Suppress console windows when spawning child processes from a GUI app.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     const W: i32 = 500;
     const H: i32 = 640;
 
-    // Freya palette — matches the Freya installer colour constants exactly.
     const CINNABAR: (u8, u8, u8) = (154, 73, 55);
     const CINNABAR_HOVER: (u8, u8, u8) = (175, 91, 69);
     const PAPER: (u8, u8, u8) = (247, 244, 234);
@@ -46,7 +44,7 @@ mod app {
     const TEXT: (u8, u8, u8) = (23, 36, 38);
     const MUTED: (u8, u8, u8) = (93, 104, 102);
     const BORDER: (u8, u8, u8) = (138, 124, 99);
-    const TEXT_INVERSE: (u8, u8, u8) = (255, 249, 238); // button label on cinnabar
+    const TEXT_INVERSE: (u8, u8, u8) = (255, 249, 238);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Phase {
@@ -56,8 +54,7 @@ mod app {
         Failed,
     }
 
-    /// Minimal installer state. Progress and log text are intentionally NOT stored
-    /// here — the ProgressBar control and log Edit control are the canonical stores.
+    // Progress and log text live in the owner-drawn bar and the log Edit control, not here.
     #[derive(Clone, Debug)]
     struct InstallerState {
         phase: Phase,
@@ -95,8 +92,6 @@ mod app {
         Done(Result<(), String>),
     }
 
-    /// RAII guard for COM apartment initialisation — initialises on construction,
-    /// calls CoUninitialize on drop (only if init succeeded).
     struct ComGuard {
         initialized: bool,
     }
@@ -122,8 +117,6 @@ mod app {
     pub struct InstallerWindow {
         wnd: gui::WindowMain,
 
-        // Controls kept as fields so their event handlers and Win32 lifetimes are managed.
-        // Fields not read after setup are allowed dead_code.
         #[allow(dead_code)]
         subtitle: gui::Label,
         #[allow(dead_code)]
@@ -135,9 +128,7 @@ mod app {
         verify_backend_cb: gui::CheckBox,
         install_launcher_cb: gui::CheckBox,
         step_label: gui::Label,
-        // Owner-drawn progress bar (an SS_OWNERDRAW static). The native ProgressBar's
-        // PBM_SETBKCOLOR/PBM_SETBARCOLOR rendered an unthemed black trough, so we paint
-        // it ourselves on WM_DRAWITEM to guarantee the cinnabar/cream palette.
+        // Owner-drawn: the native ProgressBar's colour messages rendered an unthemed black trough.
         progress_bar: gui::Label,
         log_edit: gui::Edit,
         action_btn: gui::Button,
@@ -145,7 +136,6 @@ mod app {
         state: Rc<RefCell<InstallerState>>,
         rx: Rc<RefCell<Option<flume::Receiver<InstallerEvent>>>>,
         install_running: Rc<Cell<bool>>,
-        /// Monotonic progress floor for asynchronous install events.
         progress_floor: Rc<Cell<u32>>,
     }
 
@@ -162,8 +152,7 @@ mod app {
             let state = Rc::new(RefCell::new(InstallerState::default()));
             let default_path = state.borrow().install_path.clone();
 
-            // Theme resources — leaked so they live for the process lifetime.
-            // Three small GDI objects; intentional leak is standard for per-app brushes/fonts.
+            // Theme brushes/fonts are leaked on purpose so they outlive the process; the raw_copy() calls rely on that.
             let br_paper = {
                 let mut g =
                     w::HBRUSH::CreateSolidBrush(w::COLORREF::from_rgb(PAPER.0, PAPER.1, PAPER.2))?;
@@ -176,8 +165,7 @@ mod app {
                 g.leak()
             };
             let hfont_subtitle = {
-                // Header font — slightly larger than body, semibold.
-                let mut lf = w::LOGFONT::new_face(-21, "Segoe UI"); // ≈16pt at 96 DPI
+                let mut lf = w::LOGFONT::new_face(-21, "Segoe UI");
                 lf.lfWeight = co::FW::SEMIBOLD;
                 let mut g = w::HFONT::CreateFontIndirect(&lf)?;
                 g.leak()
@@ -194,7 +182,6 @@ mod app {
                 ..Default::default()
             });
 
-            // Header — centered, slightly larger than body text.
             let subtitle = gui::Label::new(
                 &wnd,
                 gui::LabelOpts {
@@ -334,7 +321,6 @@ mod app {
                     position: gui::dpi(20, 560),
                     width: action_w,
                     height: action_h,
-                    // Owner-drawn so we can paint it CINNABAR (themed buttons ignore colour messages).
                     control_style: co::BS::OWNERDRAW,
                     ..Default::default()
                 },
@@ -371,14 +357,9 @@ mod app {
             hfont_subtitle: w::HFONT,
             hfont_ui: w::HFONT,
         ) {
-            // HBRUSH/HFONT are not Copy. Create raw non-owning copies for closures that
-            // only borrow the handle value (correct for WM_CTLCOLOR return and WM_SETFONT).
-            // raw_copy() is unsafe but semantically fine: the GDI objects outlive the process.
             let br_paper_for_static = unsafe { br_paper.raw_copy() };
-            // Separate copy for the owner-draw button (hfont_ui is moved into wm_create below).
             let hfont_ui_btn = unsafe { hfont_ui.raw_copy() };
 
-            // Clones for captures — gui controls are cheap reference-counted wrappers.
             let wnd_clone = self.wnd.clone();
             let subtitle_ctrl = self.subtitle.clone();
             let path_label_ctrl = self.path_label.clone();
@@ -393,9 +374,6 @@ mod app {
             self.wnd.on().wm_create(move |_| {
                 wnd_clone.hwnd().SetTimer(1, 75, None)?;
 
-                // Header font on the subtitle, Segoe UI on the rest.
-                // raw_copy() borrows the captured handle and produces a non-owning value.
-                // This is safe here: the leaked GDI objects live for the process.
                 unsafe {
                     subtitle_ctrl.hwnd().SendMessage(w::msg::wm::SetFont {
                         hfont: hfont_subtitle.raw_copy(),
@@ -421,7 +399,6 @@ mod app {
                 Ok(0)
             });
 
-            // Window background → PAPER (fills all non-control pixels).
             let wnd_for_erase = self.wnd.clone();
             self.wnd.on().wm_erase_bkgnd(move |p| {
                 let rc = wnd_for_erase.hwnd().GetClientRect()?;
@@ -429,8 +406,6 @@ mod app {
                 Ok(1)
             });
 
-            // Static controls (labels, checkboxes): PAPER background. The subtitle/header
-            // uses MUTED; everything else uses TEXT.
             let subtitle_for_color = self.subtitle.clone();
             self.wnd.on().wm_ctl_color_static(move |p| {
                 let color = if p.hwnd == *subtitle_for_color.hwnd() {
@@ -441,11 +416,9 @@ mod app {
                 p.hdc.SetTextColor(color)?;
                 p.hdc
                     .SetBkColor(w::COLORREF::from_rgb(PAPER.0, PAPER.1, PAPER.2))?;
-                // raw_copy(): system doesn't take ownership of the returned brush.
                 Ok(unsafe { br_paper_for_static.raw_copy() })
             });
 
-            // Edit controls: PANEL_BG background, TEXT colour.
             self.wnd.on().wm_ctl_color_edit(move |p| {
                 p.hdc
                     .SetTextColor(w::COLORREF::from_rgb(TEXT.0, TEXT.1, TEXT.2))?;
@@ -454,10 +427,6 @@ mod app {
                 Ok(unsafe { br_panel.raw_copy() })
             });
 
-            // Owner-draw both the action button (flat CINNABAR, matches the Freya primary
-            // button) and the progress bar (cinnabar fill on a cream trough). Themed
-            // controls ignore colour messages, so we paint them ourselves on WM_DRAWITEM,
-            // which the parent receives for every owner-draw child.
             let action_btn_for_draw = self.action_btn.clone();
             let progress_for_draw = self.progress_bar.clone();
             let progress_pct = self.progress_floor.clone();
@@ -466,20 +435,18 @@ mod app {
                 .wm(co::WM::DRAWITEM, move |p: w::msg::WndMsg| {
                     let dis = unsafe { &*(p.lparam as *const w::DRAWITEMSTRUCT) };
 
-                    // ── Progress bar ────────────────────────────────────────────
                     if dis.hwndItem == *progress_for_draw.hwnd() {
                         paint_progress_bar(dis, progress_pct.get())?;
                         return Ok(1);
                     }
 
-                    // ── Action button ───────────────────────────────────────────
                     if dis.hwndItem != *action_btn_for_draw.hwnd() {
-                        return Ok(0); // not one of our owner-draw controls
+                        return Ok(0);
                     }
                     let pressed = dis.itemState.has(co::ODS::SELECTED);
                     let disabled = dis.itemState.has(co::ODS::DISABLED);
                     let fill = if disabled {
-                        w::COLORREF::from_rgb(150, 110, 100) // muted cinnabar
+                        w::COLORREF::from_rgb(150, 110, 100)
                     } else if pressed {
                         w::COLORREF::from_rgb(CINNABAR_HOVER.0, CINNABAR_HOVER.1, CINNABAR_HOVER.2)
                     } else {
@@ -488,8 +455,6 @@ mod app {
                     let brush = w::HBRUSH::CreateSolidBrush(fill)?;
                     dis.hDC.FillRect(dis.rcItem, &brush)?;
 
-                    // Centered label in the inverse (cream) text colour, Segoe UI.
-                    // SelectObject returns a guard that re-selects the previous font on drop.
                     let font = unsafe { hfont_ui_btn.raw_copy() };
                     let _prev_font = dis.hDC.SelectObject(&font);
                     dis.hDC.SetBkMode(co::BKMODE::TRANSPARENT)?;
@@ -504,7 +469,7 @@ mod app {
                         dis.rcItem,
                         co::DT::CENTER | co::DT::VCENTER | co::DT::SINGLELINE,
                     )?;
-                    Ok(1) // handled
+                    Ok(1)
                 });
 
             let me = self.clone();
@@ -569,7 +534,6 @@ mod app {
                 register_uninstaller: true,
             };
 
-            // Build display string once, use in both state and UI.
             let path_display = request.install_path.display().to_string();
             {
                 let mut s = self.state.borrow_mut();
@@ -617,7 +581,6 @@ mod app {
         fn apply_event(&self, event: InstallerEvent) -> w::SysResult<()> {
             match event {
                 InstallerEvent::Step(step, progress_float) => {
-                    // Monotonic clamp keeps asynchronous steps from moving backwards.
                     let pct = ((progress_float.clamp(0.0, 1.0) * 100.0).round() as u32)
                         .max(self.progress_floor.get());
                     self.progress_floor.set(pct);
@@ -636,12 +599,12 @@ mod app {
                     self.state.borrow_mut().already_installed = true;
                 }
                 InstallerEvent::Done(Ok(())) => {
-                    // Collect everything from state in one borrow, then drop before UI calls.
+                    // Drop the state borrow before any UI call: UI calls re-enter handlers that borrow the same RefCell.
                     let already_installed = {
                         let mut s = self.state.borrow_mut();
                         s.phase = Phase::Complete;
                         s.already_installed
-                    }; // borrow_mut dropped here — safe to call UI methods below
+                    };
                     let (step_text, log_line) = if already_installed {
                         (
                             "Lege Document OCR is already installed — nothing to do.".to_string(),
@@ -683,7 +646,6 @@ mod app {
             self.start_menu_cb.hwnd().EnableWindow(enabled);
             self.verify_backend_cb.hwnd().EnableWindow(false);
             self.install_launcher_cb.hwnd().EnableWindow(enabled);
-            // Action button stays clickable throughout (retry / open-folder / observe).
             self.action_btn.hwnd().EnableWindow(true);
             Ok(())
         }
@@ -692,8 +654,6 @@ mod app {
             self.step_label.hwnd().SetWindowText(text)
         }
 
-        /// Invalidate the owner-drawn progress bar so it repaints with the current
-        /// progress_floor percentage (drives a WM_DRAWITEM on the parent).
         fn repaint_progress(&self) -> w::SysResult<()> {
             self.progress_bar.hwnd().InvalidateRect(None, false)
         }
@@ -702,11 +662,9 @@ mod app {
             self.action_btn.hwnd().SetWindowText(text)
         }
 
-        /// Replace the entire log (called at install start to clear previous run).
         fn reset_log(&self, text: &str) -> w::SysResult<()> {
             self.log_edit.hwnd().SetWindowText(text)?;
             unsafe {
-                // -1 sentinel: move cursor to end without counting code units.
                 self.log_edit
                     .hwnd()
                     .SendMessage(w::msg::em::SetSel { start: -1, end: -1 });
@@ -715,8 +673,6 @@ mod app {
             Ok(())
         }
 
-        /// Append one line to the log. The Edit control is the canonical log store;
-        /// no parallel String is maintained in state.
         fn append_log(&self, line: &str) -> w::SysResult<()> {
             let hwnd = self.log_edit.hwnd();
             let mut text = hwnd.GetWindowText()?;
@@ -726,7 +682,6 @@ mod app {
             text.push_str(line);
             text.push_str("\r\n");
             hwnd.SetWindowText(&text)?;
-            // -1 sentinel moves cursor to end — no encode_utf16().count() needed.
             unsafe {
                 hwnd.SendMessage(w::msg::em::SetSel { start: -1, end: -1 });
                 hwnd.SendMessage(w::msg::em::ScrollCaret {});
@@ -791,8 +746,6 @@ mod app {
             .find(|pair| pair[0] == name)
             .map(|pair| pair[1].clone())
     }
-
-    // ── Install backend ───────────────────────────────────────────────────────
 
     fn install_impl(request: InstallRequest, tx: flume::Sender<InstallerEvent>) -> Result<()> {
         if PAYLOAD_7Z.is_empty() || UNINSTALLER_EXE.is_empty() {
@@ -910,15 +863,12 @@ mod app {
         result
     }
 
-    /// Owner-draws the progress bar: a 1px border, the cream trough inset by
-    /// 1px, and a cinnabar fill proportional to `percent` (clamped to 100).
     fn paint_progress_bar(dis: &w::DRAWITEMSTRUCT, percent: u32) -> w::SysResult<()> {
         let full = dis.rcItem;
         let border =
             w::HBRUSH::CreateSolidBrush(w::COLORREF::from_rgb(BORDER.0, BORDER.1, BORDER.2))?;
         let trough =
             w::HBRUSH::CreateSolidBrush(w::COLORREF::from_rgb(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2))?;
-        // 1px border, then the cream trough inset by 1px.
         dis.hDC.FillRect(full, &border)?;
         let inner = w::RECT {
             left: full.left + 1,
@@ -927,7 +877,6 @@ mod app {
             bottom: full.bottom - 1,
         };
         dis.hDC.FillRect(inner, &trough)?;
-        // Cinnabar fill proportional to percent.
         let pct = percent.min(100);
         let span = inner.right - inner.left;
         let fill_w = span * pct as i32 / 100;
@@ -1044,7 +993,7 @@ mod app {
     }
 
     fn pick_folder_blocking() -> Option<String> {
-        let _com = ComGuard::init_sta(); // reuse RAII guard instead of manual init/uninit
+        let _com = ComGuard::init_sta();
         unsafe {
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -1060,8 +1009,6 @@ mod app {
             Some(path)
         }
     }
-
-    // ── Shared helpers ────────────────────────────────────────────────────────
 
     fn step(tx: &flume::Sender<InstallerEvent>, text: impl Into<String>, progress: f32) {
         let _ = tx.send(InstallerEvent::Step(text.into(), progress));

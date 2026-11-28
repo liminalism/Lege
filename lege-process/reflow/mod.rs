@@ -1,27 +1,6 @@
-//! RasterReflow — raster-first reflow for scanned / image-only books.
-//!
-//! This module re-composes rendered page images into new, more readable output
-//! pages: it detects columns, rows and graphical words purely from pixels,
-//! enlarges the effective text size, removes wasted whitespace, and re-flows the
-//! content in reading order. OCR is *optional metadata*; the visual reflow works
-//! with no text layer at all.
-//!
-//! Pipeline (see `RASTER_REFLOW_PLAN.md`):
-//! ```text
-//! SourcePageImage
-//!   -> analyze   (ink mask, projections)
-//!   -> regions   (columns / ONNX hints, reading order)
-//!   -> rows      (row bands, line-spacing stats, chunk breaks)
-//!   -> words     (graphical word spans)
-//!   -> [FlowItem stream in reading order]
-//!   -> compose   (greedy device-width line flow -> master strip)
-//!   -> output    (pagination -> ReflowPage + SourceMap)
-//! ```
-//!
-//! **Status: experimental.** The stages and data model are implemented and the
-//! PDF pipeline can invoke them through `--reflow`, but the heuristics are still
-//! intentionally isolated here so reflow behavior can evolve without disturbing
-//! the normal streaming page pipeline.
+//! RasterReflow (`--reflow`, experimental): reflows scanned pages from pixels alone (columns, rows,
+//! graphical words); OCR is optional metadata. Kept isolated from the streaming page pipeline.
+//! Stages: analyze -> regions -> rows -> words -> FlowItem stream -> compose -> output.
 
 pub mod analyze;
 pub mod compose;
@@ -49,8 +28,6 @@ pub struct PageTextMetrics {
     pub row_height_cv: f32,
 }
 
-/// Build the reading-order [`FlowItem`] stream for a single source page, along
-/// with a confidence summary describing how prose-like the page looked.
 pub fn reflow_page_flow(
     page: &SourcePageImage,
     hints: &[Detection],
@@ -76,9 +53,6 @@ pub fn reflow_page_flow(
     }
 
     let page_metrics = estimate_page_text_metrics(&all_rows, cfg);
-    // Prefer the document-wide calibrated body height so every page scales body
-    // text by the *same* factor (uniform glyph size across the whole document).
-    // Fall back to this page's own estimate only when no calibration is present.
     let body_h = cfg
         .calibrated_body_height
         .or_else(|| page_metrics.map(|m| m.body_row_height))
@@ -92,8 +66,6 @@ pub fn reflow_page_flow(
         }
 
         if !region.kind.is_reflowable() {
-            // Skip blank atomic regions (e.g. a blank page ONNX mislabels as
-            // "image") — compositing an all-white crop adds nothing.
             if !analyze::is_blank_region(&page.gray, region.rect, cfg) {
                 flow.push(FlowItem::Figure {
                     src: SourceRef {
@@ -108,9 +80,6 @@ pub fn reflow_page_flow(
 
         let region_rows = &rows_by_region[ri];
         if region_rows.is_empty() {
-            // No rows. Either the region is genuinely blank (scanner texture on
-            // an empty page) — emit nothing — or it has real ink but no
-            // detectable rows (a mislabelled figure) — preserve it atomically.
             if !analyze::is_blank_region(&page.gray, region.rect, cfg) {
                 flow.push(FlowItem::Figure {
                     src: SourceRef {
@@ -136,13 +105,7 @@ pub fn reflow_page_flow(
                 flow.push(FlowItem::Gap { px: g_out });
             }
             for w in words::detect_words(page, row, i, cfg) {
-                // Crop each word over the *row's* vertical band rather than the
-                // word's tight ink box. Every word in a row then shares one
-                // height and one baseline, so uniform-scaled words line up and
-                // keep a consistent x-height. Using the tight per-word height
-                // instead lets short (x-height-only) words scale up more than
-                // tall ones, which produces the "font size changes within a
-                // paragraph" artifact.
+                // Crop over the row's band, not the word's ink box: a shared baseline keeps x-height uniform.
                 let rect =
                     PxRect::from_xyxy(w.rect.x, row.rect.y, w.rect.right(), row.rect.bottom());
                 flow.push(FlowItem::WordBitmap {
@@ -189,14 +152,6 @@ pub fn estimate_page_text_metrics(
     })
 }
 
-/// Calibration: estimate the document's body-text row height **in source
-/// pixels** by sampling up to `max_samples` pages evenly across the document,
-/// detecting rows, and taking the median of the per-page body-row-height
-/// estimates. Returns `None` if no sampled page yields enough rows to judge.
-///
-/// This is the input to the adaptive `target_text_height`: sizing output text to
-/// a controlled *magnification* of the calibrated source height keeps reflow from
-/// ballooning the page count (see [`RasterReflowConfig::text_magnification`]).
 pub fn estimate_document_body_height(
     pages: &[SourcePageImage],
     hints_per_page: &[Vec<Detection>],
@@ -217,14 +172,10 @@ pub fn estimate_document_body_height(
     combine_body_height_samples(bodies)
 }
 
-/// Sample stride used by the document body-height calibration. A streaming
-/// caller uses this to decide which pages to render for the calibration pass.
 pub fn body_height_sample_step(page_count: usize, max_samples: usize) -> usize {
     (page_count / max_samples.max(1)).max(1)
 }
 
-/// Body-text row height of one page, in that page's own source pixels. This is
-/// one calibration sample; see [`combine_body_height_samples`].
 pub fn estimate_page_body_height(
     page: &SourcePageImage,
     hints: &[Detection],
@@ -240,7 +191,6 @@ pub fn estimate_page_body_height(
     estimate_page_text_metrics(&rows, cfg).map(|m| m.body_row_height)
 }
 
-/// Median of the per-page samples from [`estimate_page_body_height`].
 pub fn combine_body_height_samples(mut bodies: Vec<u32>) -> Option<u32> {
     if bodies.is_empty() {
         return None;
@@ -249,9 +199,6 @@ pub fn combine_body_height_samples(mut bodies: Vec<u32>) -> Option<u32> {
     Some(bodies[bodies.len() / 2])
 }
 
-/// Conservative fallback for a page that does not look like reflowable prose:
-/// preserve the whole page as a single atomic block scaled to fit. (A future
-/// version can swap this for margin-cropped resize.)
 pub fn page_fallback_flow(page: &SourcePageImage) -> Vec<FlowItem> {
     vec![FlowItem::Figure {
         src: SourceRef {
@@ -262,8 +209,6 @@ pub fn page_fallback_flow(page: &SourcePageImage) -> Vec<FlowItem> {
     }]
 }
 
-/// Reflow a whole document: produce each source page's flow, compose the
-/// combined stream, and paginate into output pages with a source map.
 pub fn reflow_document(
     pages: &[SourcePageImage],
     hints_per_page: &[Vec<Detection>],
@@ -276,7 +221,6 @@ pub fn reflow_document(
         let hints: &[Detection] = hints_per_page.get(pi).map(|v| v.as_slice()).unwrap_or(&[]);
         let (flow, conf) = reflow_page_flow(page, hints, cfg);
         full_flow.extend(flow);
-        // Source-page boundary is a safe break between flows.
         full_flow.push(FlowItem::RegionBreak);
         confidence.push(conf);
     }
@@ -284,12 +228,6 @@ pub fn reflow_document(
     paginate_document_flow(full_flow, confidence, cfg)
 }
 
-/// Compose and paginate an already-collected document flow.
-///
-/// A streaming caller builds `full_flow` one source page at a time — appending
-/// each page's [`reflow_page_flow`] output plus a [`FlowItem::RegionBreak`] —
-/// and then calls this once. The flow holds only rectangles, so the source
-/// images do not have to stay in memory to reach this point.
 pub fn paginate_document_flow(
     full_flow: Vec<FlowItem>,
     confidence: Vec<ReflowConfidence>,
@@ -305,9 +243,6 @@ pub fn paginate_document_flow(
     }
 }
 
-/// Combine row-count and row-height regularity into a 0.0..=1.0 confidence,
-/// blended according to `cfg.confidence_row_norm`/`confidence_row_weight`
-/// (regularity gets the complementary `1.0 - confidence_row_weight`).
 fn score_confidence(
     rows: &[TextRow],
     text_region_count: usize,
@@ -336,8 +271,6 @@ mod tests {
     use super::*;
     use image::{GrayImage, Luma};
 
-    /// Synthetic single-column page: `n` evenly spaced rows, each made of a few
-    /// word-like ink runs, on a white background.
     fn synthetic_prose_page(page_index: usize) -> SourcePageImage {
         let (w, h) = (300u32, 400u32);
         let mut img = GrayImage::from_pixel(w, h, Luma([255]));
@@ -345,7 +278,6 @@ mod tests {
         let pitch = 24u32;
         let mut y = 20u32;
         while y + row_h < h - 20 {
-            // three words per row with wide gaps
             for &(x0, x1) in &[(20u32, 90u32), (110, 180), (200, 270)] {
                 fill_ink(&mut img, x0..x1, y..y + row_h);
             }
@@ -360,7 +292,6 @@ mod tests {
         }
     }
 
-    /// Paint the rectangle `xs × ys` black.
     fn fill_ink(img: &mut GrayImage, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) {
         for yy in ys {
             for xx in xs.clone() {
@@ -387,7 +318,6 @@ mod tests {
     fn single_page_reflow_produces_flow_and_confidence() {
         let page = synthetic_prose_page(0);
         let (flow, conf) = reflow_page_flow(&page, &[], &cfg());
-        // Should detect many rows worth of words.
         let word_count = flow
             .iter()
             .filter(|f| matches!(f, FlowItem::WordBitmap { .. }))
@@ -407,7 +337,6 @@ mod tests {
         assert!(!doc.source_map.placements.is_empty());
         assert_eq!(doc.confidence.len(), 2);
 
-        // Every placement references a valid source page and sits in page bounds.
         for page in &doc.pages {
             let b = page.bounds();
             for it in &page.items {
@@ -420,8 +349,6 @@ mod tests {
 
     #[test]
     fn blank_page_produces_no_placements() {
-        // A fully blank page must contribute nothing to the document: no spurious
-        // rows from scanner texture, no atomic block, no wasted output page.
         let (w, h) = (200u32, 200u32);
         let blank = SourcePageImage {
             page_index: 0,
@@ -444,10 +371,6 @@ mod tests {
 
     #[test]
     fn image_hint_is_preserved_as_figure() {
-        // ONNX labels an image region → must be preserved atomically from the
-        // RGB source, not binarized as word bitmaps. Real photographs always
-        // produce row-like pixel structure so running row detection on them
-        // causes them to be thresholded to black-and-white, which destroys the image.
         let page = synthetic_prose_page(0);
         let hints = vec![Detection {
             class_id: crate::types::class_id_for("image").unwrap(),
@@ -480,9 +403,6 @@ mod tests {
 
     #[test]
     fn blank_image_hint_is_skipped() {
-        // A blank page that ONNX mislabels as "image" has no ink: it must not be
-        // preserved as an atomic block (that block would be Otsu-binarized into a
-        // solid-black noise page). It should produce nothing at all.
         let (w, h) = (300u32, 400u32);
         let blank = SourcePageImage {
             page_index: 0,

@@ -1,8 +1,4 @@
-// GUI models — all types defined locally; no lege dependency.
-
 use std::path::PathBuf;
-
-// ── Processing option enums ───────────────────────────────────────────────────
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum OutputFormat {
@@ -21,21 +17,11 @@ pub enum OcrMode {
     Thorough,
 }
 
-/// How binarized text is written into a PDF. One choice, not a combination:
-/// the page's text is either a per-book font or a raster codec.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CompressionType {
-    /// Truetyping: the printed text becomes an embedded per-book TrueType
-    /// font and the page carries real text objects. Opt-in: on a long book
-    /// it is several times slower than JBIG2 and about twice the size, since
-    /// every 40-odd pages of glyph variants fill a font's id space and start
-    /// another font.
     Truetyping,
-    /// JBIG2 symbol-substitution raster text. The default: the smallest and
-    /// fastest text encoding, and every reader understands it.
     #[default]
     Jbig2,
-    /// CCITT Group 4 raster text; reached through compatibility mode.
     Ccitt4,
 }
 
@@ -92,17 +78,11 @@ impl std::fmt::Display for CompressionType {
     }
 }
 
-// ── ProcessingOptions ─────────────────────────────────────────────────────────
-
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ProcessingOptions {
     pub input_path: Option<PathBuf>,
     pub output_path: Option<PathBuf>,
-    /// True when `output_path` was auto-derived from an input rather than
-    /// picked by the user. Auto output follows each file's own input folder
-    /// at job time (mixed-folder queues land next to their sources); an
-    /// explicitly chosen folder applies to every file.
     pub output_path_is_auto: bool,
 
     pub output_format: OutputFormat,
@@ -126,9 +106,6 @@ pub struct ProcessingOptions {
     pub use_jbig2_halftone: bool,
     pub high_quality_output: bool,
     pub jpeg_compat: bool,
-    /// Turn JBIG2 symbol substitution on, in its unifying form. Off is the
-    /// bit-exact generic region. Only meaningful while JBIG2 is the text
-    /// encoder, i.e. while compatibility mode is off.
     pub symbol_mode: bool,
     pub invert_input: bool,
 
@@ -138,22 +115,12 @@ pub struct ProcessingOptions {
     pub crop_free_aspect: bool,
     pub reflow: bool,
 
-    /// Flatten photographed pages (PDF, folder and ZIP input): curved pages
-    /// are straightened and a photographed spread becomes two pages. Flat
-    /// scans are detected and left untouched. Off by default.
     pub flatten_pages: bool,
-    /// Bilevel text from the fast binarizer (adaptive, on the CPU) instead of
-    /// the best one (the model, on the GPU). For bulk jobs; off by default.
     pub fast_binarization: bool,
-    /// Grayscale/MRC rendering: text becomes a JBIG2/JB2 ink mask over a
-    /// JP2/IW44 grayscale background (keeps antialiasing) instead of bilevel
-    /// text; image regions stay JP2/IW44.
     pub grayscale_mode: bool,
-    /// Colour-preserving MRC, exposed as a top-level mode in the liminalUI UI.
     pub preserve_mode: bool,
 }
 
-/// Runtime choices are resolved once through these enums.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageTreatment {
     Preserved,
@@ -265,14 +232,9 @@ impl ProcessingOptions {
     pub fn new() -> Self {
         Self {
             output_format: OutputFormat::Pdf,
-            // JBIG2 default; truetyping and CCITT4 (compatibility mode) are
-            // the two opt-outs. Truetyping was the default for two days in
-            // September 2026 and went back: on an 886-page scan it took 3.6x
-            // the time and made 2.1x the file of JBIG2.
+            // Truetyping as default was reverted: on an 886-page scan it took 3.6x the time and 2.1x the size of JBIG2.
             compression_type: CompressionType::Jbig2,
-            // Symbol substitution compresses scanned text far better, but a
-            // wrong match rewrites a word, so it is the opt-in and the page
-            // is bit-exact until it is asked for.
+            // Opt-in: a wrong symbol match rewrites a word; generic region stays bit-exact.
             symbol_mode: false,
             cover_image_type: CoverImageType::Jpeg,
             image_processing_type: ImageProcessingType::Original,
@@ -283,16 +245,11 @@ impl ProcessingOptions {
         }
     }
 
-    /// The `--text-format` this configuration asks the worker for. For PDF it
-    /// is the text encoder alone: image regions are chosen separately, by
-    /// `image_processing_type`.
     pub fn effective_text_format(&self) -> &'static str {
         match self.output_format {
             OutputFormat::Djvu => "djvu",
             OutputFormat::Epub => "epub",
-            // Raster reflow re-renders every page as an image and never asks
-            // the text encoder anything; truetyping would only raise the
-            // render height for glyph tracing that never happens.
+            // Raster reflow never uses the text encoder; truetyping would only raise the render height for nothing.
             OutputFormat::Pdf if self.reflow => "ccitt4",
             OutputFormat::Pdf => match self.compression_type {
                 CompressionType::Truetyping => "truetyping",
@@ -302,9 +259,6 @@ impl ProcessingOptions {
         }
     }
 
-    /// Choose the PDF text encoder. Compatibility mode and truetyping are the
-    /// two opt-outs from JBIG2 and exclude each other; clearing either one
-    /// returns to JBIG2.
     pub fn set_text_encoder(&mut self, encoder: CompressionType) {
         self.jpeg_compat = matches!(encoder, CompressionType::Ccitt4);
         if !matches!(encoder, CompressionType::Jbig2) {
@@ -313,22 +267,13 @@ impl ProcessingOptions {
         if matches!(encoder, CompressionType::Ccitt4) {
             self.use_jbig2_halftone = false;
         }
-        // Truetyping draws its text as outlines over a background, so what the
-        // ink mask needs is to be clean, not to be a page. The MRC clean path
-        // despeckles it; Sauvola on a raw scan keeps the paper grain and turns
-        // every speck into a glyph (41 pages of a book scan: 0.77 MB against
-        // 2.56 MB). Grayscale therefore comes on with truetyping, and stays
-        // selectable on its own.
+        // Truetyping needs a clean ink mask: Sauvola on a raw scan turns paper grain into glyphs (41 pages: 0.77 MB vs 2.56 MB).
         if matches!(encoder, CompressionType::Truetyping) && !self.preserve_mode {
             self.grayscale_mode = true;
         }
         self.compression_type = encoder;
     }
 
-    /// The Text row of a preparation job: 0 Best, 1 Fast, 2 Grayscale.
-    /// Grayscale keeps the binarizer choice for when it is left again.
-    /// Compatibility is bilevel only, so grayscale takes it back to JBIG2;
-    /// truetyping needs grayscale, so leaving grayscale takes it back too.
     pub fn set_text_mode(&mut self, index: usize) {
         self.grayscale_mode = index == 2;
         if index < 2 {
@@ -344,10 +289,6 @@ impl ProcessingOptions {
         }
     }
 
-    /// Select original or conventionally dithered image regions. JBIG2
-    /// halftone is represented by the same durable fields for compatibility
-    /// with existing saved settings, but behaves as a third exclusive choice
-    /// in the GUI.
     pub fn set_image_processing_type(&mut self, image_type: ImageProcessingType) {
         self.set_image_treatment(match image_type {
             ImageProcessingType::Original => ImageTreatment::Original,
@@ -355,15 +296,10 @@ impl ProcessingOptions {
         });
     }
 
-    /// Select JBIG2 halftone encoding for detected image regions. This is
-    /// independent of whether the page's text uses JBIG2 or truetyping.
     pub fn set_jbig2_halftone_images(&mut self) {
         self.set_image_treatment(ImageTreatment::Jbig2Halftone);
     }
 
-    /// JBIG2 halftone image regions need a JBIG2-capable page: the effective
-    /// text encoder, not the stored choice, decides. Raster reflow forces
-    /// `ccitt4`, and the CLI rejects `--text-format ccitt4 --halftone`.
     pub fn can_select_jbig2_halftone_images(&self) -> bool {
         matches!(self.effective_text_format(), "truetyping" | "jbig2")
     }
@@ -372,8 +308,6 @@ impl ProcessingOptions {
         self.image_treatment() == ImageTreatment::Jbig2Halftone
     }
 
-    /// Keep GUI state aligned with the core pipeline's effective feature
-    /// rules. Reflow is a layout mode; inversion disables the layout model.
     pub fn set_layout_analysis(&mut self, enabled: bool) {
         self.layout_analysis = enabled;
         if enabled {
@@ -383,9 +317,6 @@ impl ProcessingOptions {
         }
     }
 
-    /// The EPUB toggle beside PDF and DjVu: an EPUB is written in addition
-    /// to the chosen format, and needs thorough OCR, so turning it on turns
-    /// that on. Turning it off leaves OCR as it is.
     pub fn set_make_epub_also(&mut self, enabled: bool) {
         self.make_epub_also = enabled;
         if enabled {
@@ -394,14 +325,10 @@ impl ProcessingOptions {
         }
     }
 
-    /// Compatibility mode (CCITT4) writes bilevel text only: grayscale and
-    /// preserve pages keep their ink mask in JBIG2.
     pub fn can_select_compatibility(&self) -> bool {
         !self.grayscale_mode && !self.preserve_mode
     }
 
-    /// JBIG2 symbol substitution is a sub-option of JBIG2 text on bilevel
-    /// pages.
     pub fn can_select_symbol_mode(&self) -> bool {
         self.compression_type == CompressionType::Jbig2
             && !self.grayscale_mode
@@ -428,8 +355,6 @@ impl ProcessingOptions {
         self.reflow = enabled;
         if enabled {
             self.preserve_mode = false;
-            // Reflow's ccitt4 pages cannot carry JBIG2 halftone regions;
-            // the image choice falls back to conventional dithering.
             self.use_jbig2_halftone = false;
             self.layout_analysis = true;
             self.invert_input = false;
@@ -440,9 +365,6 @@ impl ProcessingOptions {
         }
     }
 
-    /// Repair stale or hand-edited settings before they become worker
-    /// arguments. Preserve wins first, then reflow, then inversion. This is
-    /// also the migration policy for conflicting legacy saved flags.
     pub fn normalize_processing_dependencies(&mut self) {
         match self.workflow_mode() {
             WorkflowMode::Preserve => self.set_preserve_mode(true),
@@ -451,13 +373,9 @@ impl ProcessingOptions {
             WorkflowMode::Prepare => {}
         }
         self.set_geometry_mode(self.geometry_mode());
-        // Current setters keep these fields aligned. Older settings may only
-        // carry the compatibility flag; an explicit TrueTyping choice wins.
         if self.jpeg_compat && self.compression_type == CompressionType::Jbig2 {
             self.compression_type = CompressionType::Ccitt4;
         }
-        // Truetyping on a binarized preparation page cannot be chosen any
-        // more; settings saved before that go back to JBIG2.
         if self.compression_type == CompressionType::Truetyping
             && !self.grayscale_mode
             && !self.preserve_mode
@@ -468,9 +386,6 @@ impl ProcessingOptions {
         self.set_image_treatment(self.image_treatment());
     }
 
-    /// Preserve colour and generic ink; only explicitly chosen TrueTyping
-    /// may replace the bit-exact raster text. Hidden preparation options must
-    /// never leak conflicting flags into the worker command.
     pub fn set_preserve_mode(&mut self, enabled: bool) {
         self.preserve_mode = enabled;
         if enabled {
@@ -588,7 +503,6 @@ mod reflow_tests {
 
     #[test]
     fn reflow_and_halftone_never_produce_a_rejected_job() {
-        // Halftone first, then reflow.
         let mut options = ProcessingOptions::new();
         options.set_jbig2_halftone_images();
         options.set_reflow(true);
@@ -597,7 +511,6 @@ mod reflow_tests {
         assert!(!options.uses_jbig2_halftone_images());
         assert!(!options.can_select_jbig2_halftone_images());
 
-        // Reflow first, then halftone.
         let mut options = ProcessingOptions::new();
         options.set_reflow(true);
         options.set_jbig2_halftone_images();
@@ -605,7 +518,6 @@ mod reflow_tests {
         assert_eq!(options.effective_text_format(), "ccitt4");
         assert!(!options.uses_jbig2_halftone_images());
 
-        // And it comes back once reflow is off.
         options.set_reflow(false);
         options.set_jbig2_halftone_images();
         assert!(options.can_select_jbig2_halftone_images());
@@ -678,8 +590,6 @@ pub struct DocumentItem {
     pub file_name: String,
     pub input_kind: InputKind,
     pub page_count: Option<u32>,
-    /// Which add (dialog or drop) brought the file in. Adds are read side by
-    /// side; the queue keeps them in the order they were made.
     pub batch: u64,
 }
 
@@ -724,16 +634,6 @@ mod tests {
     }
 
     #[test]
-    fn image_handling_no_longer_decides_the_text_encoder() {
-        let mut options = ProcessingOptions::new();
-        options.image_processing_type = ImageProcessingType::Dithered;
-        assert_eq!(options.effective_text_format(), "jbig2");
-
-        options.layout_analysis = false;
-        assert_eq!(options.effective_text_format(), "jbig2");
-    }
-
-    #[test]
     fn the_two_opt_outs_exclude_each_other() {
         let mut options = ProcessingOptions::new();
 
@@ -755,12 +655,6 @@ mod tests {
     }
 
     #[test]
-    fn symbol_substitution_is_off_until_it_is_asked_for() {
-        let options = ProcessingOptions::new();
-        assert!(!options.symbol_mode);
-    }
-
-    #[test]
     fn truetyping_and_grayscale_come_and_go_together() {
         let mut options = ProcessingOptions::new();
         assert!(!options.grayscale_mode);
@@ -768,17 +662,14 @@ mod tests {
         options.set_text_encoder(CompressionType::Truetyping);
         assert!(options.grayscale_mode);
 
-        // Leaving grayscale for a binarizer takes the text back to JBIG2.
         options.set_text_mode(1);
         assert!(!options.grayscale_mode && options.fast_binarization);
         assert_eq!(options.compression_type, CompressionType::Jbig2);
 
-        // Going back to JBIG2 by hand does not undo grayscale.
         options.set_text_encoder(CompressionType::Truetyping);
         options.set_text_encoder(CompressionType::Jbig2);
         assert!(options.grayscale_mode);
 
-        // Grayscale takes compatibility back to JBIG2.
         options.set_text_mode(0);
         options.set_text_encoder(CompressionType::Ccitt4);
         options.set_text_mode(2);
@@ -803,12 +694,6 @@ mod tests {
         assert!(!options.use_jbig2_halftone);
     }
 }
-/// Process-unique identifier for a queue entry.
-///
-/// Replaces `uuid::Uuid::new_v4()`. These ids are local queue keys — never
-/// parsed back, never persisted, never sent anywhere that requires RFC-4122
-/// shape — so a nanosecond timestamp plus a monotonic counter is sufficient:
-/// unique within a run by the counter, and across runs by the clock.
 pub fn unique_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};

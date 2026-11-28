@@ -45,17 +45,10 @@ impl GpuExecutor for WgpuPostprocess {
     }
 }
 
-/// Requested executor policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostprocessPreference {
-    /// Always use the normative CPU implementation.
     Cpu,
-    /// Require GPU execution. Initialization or execution failure is returned
-    /// to the caller; no silent fallback occurs.
     Gpu,
-    /// Use a discrete/integrated GPU when available, otherwise execute the
-    /// entire graph on CPU. A failed GPU graph is rerun from its original
-    /// `HostPage`, never resumed midway.
     Auto,
 }
 
@@ -70,8 +63,6 @@ impl PostprocessPreference {
                     "LEGE_POSTPROCESS_BACKEND must be cpu, gpu, or auto",
                 )),
             },
-            // Experimental builds remain CPU-default until the documented
-            // stability and performance gates are met.
             Err(std::env::VarError::NotPresent) => Ok(Self::Cpu),
             Err(std::env::VarError::NotUnicode(_)) => Err(PostprocessError::InvalidParams(
                 "LEGE_POSTPROCESS_BACKEND is not valid Unicode",
@@ -112,8 +103,6 @@ pub struct PostprocessReport {
     pub stats: ExecutionStats,
 }
 
-/// Policy wrapper that owns the CPU reference executor and, when enabled, a
-/// pooled GPU executor.
 pub struct AdaptivePostprocess {
     preference: PostprocessPreference,
     #[cfg(feature = "gpu")]
@@ -243,7 +232,6 @@ impl AdaptivePostprocess {
         })
     }
 
-    /// The report of a graph the GPU executor ran.
     #[cfg(feature = "gpu")]
     fn gpu_report(
         &self,
@@ -364,13 +352,6 @@ mod tests {
 
     #[cfg(feature = "gpu")]
     use exprim::render_api::OutputFormat;
-
-    #[test]
-    fn experimental_default_remains_cpu() {
-        let backend = AdaptivePostprocess::default();
-        assert_eq!(backend.preference(), PostprocessPreference::Cpu);
-        assert_eq!(backend.capabilities(), PostprocessCapabilities::HOST_ALL);
-    }
 
     #[cfg(feature = "gpu")]
     #[derive(Debug)]

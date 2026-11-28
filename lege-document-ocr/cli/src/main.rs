@@ -434,8 +434,6 @@ fn run_batch(args: BatchArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// One batch worker: takes tasks off the shared queue until it is empty or
-/// the batch is cancelled, and reports every result.
 fn run_batch_worker(
     processor: &DocumentProcessor,
     store: &JobStore,

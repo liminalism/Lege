@@ -1,29 +1,17 @@
-//! CTC greedy decoding for PP-OCR text recognition.
-//!
-//! The recognition head emits per-timestep logits `[1, T, C]` over a character
-//! set. Greedy CTC: take the argmax at each timestep, collapse runs of the same
-//! index, and drop the blank (index 0). The character set follows the PP-OCR
-//! convention: index 0 is the CTC blank, indices `1..=n` are the dictionary
-//! lines in order, and the final index is a space.
+//! CTC greedy decoding for PP-OCR recognition. Class layout: 0 blank, `1..=n` dictionary lines, last a space.
 
 #[cfg(test)]
 use crate::vision::reference::Tensor;
 use crate::vision::runtime::compiled::CompactTop2;
 use std::ops::Range;
 
-/// Character set for a CTC recognizer.
 pub(crate) struct CtcDict {
     text: String,
     entries: Vec<Range<usize>>,
 }
 
 impl CtcDict {
-    /// Build from raw dictionary text (one character per line), adding the CTC
-    /// blank at index 0 and a trailing space (the PP-OCR layout, unchanged from
-    /// v5 to v6: for an N-line dictionary the head has N+2 classes).
     pub(crate) fn from_dict_text(text: &str) -> Self {
-        // Keep one owned dictionary buffer plus byte ranges instead of allocating
-        // a separate String for each of the 18k+ glyphs.
         let text = text.to_owned();
         let base = text.as_ptr() as usize;
         let entries = text
@@ -36,7 +24,6 @@ impl CtcDict {
         Self { text, entries }
     }
 
-    /// Number of classes (dictionary lines + blank + space).
     pub(crate) fn num_classes(&self) -> usize {
         self.entries.len() + 2
     }
@@ -54,13 +41,9 @@ impl CtcDict {
     }
 }
 
-/// One decoded character and the timestep at which it was emitted.
 pub(crate) struct CharSpan {
     pub(crate) class_index: usize,
-    /// Timestep index (0..T) of the argmax that produced this character.
     pub(crate) timestep: usize,
-    /// Recognition confidence derived from the emitted class probability or,
-    /// for raw logits, the top-two margin.
     pub(crate) confidence: f32,
 }
 
@@ -112,9 +95,6 @@ fn top2_confidence(best: f32, second: f32) -> f32 {
     }
 }
 
-/// Decode the compact device-side top-two output for one CTC line. The GPU has
-/// already performed the class scan, so CPU work is proportional to timesteps
-/// rather than `timesteps * classes`.
 pub(crate) fn ctc_greedy_decode_compact_spans(
     rows: &[CompactTop2],
     dict: &CtcDict,
@@ -138,9 +118,6 @@ pub(crate) fn ctc_greedy_decode_compact_spans(
     spans
 }
 
-/// Greedy CTC decode returning per-character spans plus the total timestep count
-/// `T`. The caller maps `timestep/T` to a horizontal position to reconstruct
-/// word boxes. Same collapse rule as [`ctc_greedy_decode`].
 #[cfg(test)]
 pub(crate) fn ctc_greedy_decode_spans(logits: &Tensor, dict: &CtcDict) -> (Vec<CharSpan>, usize) {
     let mut spans = Vec::new();
@@ -154,7 +131,6 @@ pub(crate) fn ctc_greedy_decode_spans(logits: &Tensor, dict: &CtcDict) -> (Vec<C
     (spans, timesteps)
 }
 
-/// Greedy CTC decode of recognition logits shaped `[1, T, C]` or `[T, C]`.
 #[cfg(test)]
 pub(crate) fn ctc_greedy_decode(logits: &Tensor, dict: &CtcDict) -> String {
     let mut out = String::new();

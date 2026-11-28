@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow, bail};
 use lege::encoding::Jbig2Mode;
 use lege::progress::{self, ProgressUpdate};
+// User-visible CLI text comes from language_service/<locale>/cli_text.json via CLI_TEXT, never hardcoded.
 use lege::text_loader::CLI_TEXT;
 use lege::{
     AppConfig, CoverFormat, DebugCropKind, ImageRegionDitherMode, PageRange, PageSelection,
@@ -17,56 +18,45 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use version::display_version;
 
-// ============================================================================
-// COLOR CONFIGURATION - Easily customize all CLI colors here
-// ============================================================================
 pub struct ColorConfig {
-    // Interactive prompts
-    pub prompt: &'static str,    // Prompt color (empty = terminal default)
-    pub info: &'static str,      // Info color (empty = terminal default)
-    pub highlight: &'static str, // Highlight color (empty = terminal default)
+    pub prompt: &'static str,
+    pub info: &'static str,
+    pub highlight: &'static str,
 
-    // Processing stages - subtle, muted colors for visual pleasure
-    pub page_start: &'static str,    // Soft blue for page starting
-    pub page_complete: &'static str, // Medium-bright green - MOST STRIKING
-    pub ocr: &'static str,           // Muted purple/gray for OCR operations
-    pub render: &'static str,        // Soft cyan for rendering
-    pub detect: &'static str,        // Soft yellow for detection/inference
-    pub encode: &'static str,        // Soft magenta for encoding
-    pub worker: &'static str,        // Dim cyan for worker/slot messages
-    pub dag: &'static str,           // Very dim for DAG internals
+    pub page_start: &'static str,
+    pub page_complete: &'static str,
+    pub ocr: &'static str,
+    pub render: &'static str,
+    pub detect: &'static str,
+    pub encode: &'static str,
+    pub worker: &'static str,
+    pub dag: &'static str,
 
-    // Status labels
-    pub status_label: &'static str, // Dim blue for "Status" label
-    pub detail_label: &'static str, // Dim cyan for "Detail" label
+    pub status_label: &'static str,
+    pub detail_label: &'static str,
 
-    pub reset: &'static str, // Reset to default
+    pub reset: &'static str,
 }
 
 pub const COLORS: ColorConfig = ColorConfig {
-    // Interactive prompts
-    // Keep prompt/info text uncolored so terminals choose their readable default.
     prompt: "",
     info: "",
     highlight: "",
 
-    // Processing stages - subtle palette
-    page_start: "\x1b[94m",    // Bright blue (soft)
-    page_complete: "\x1b[92m", // Bright green (STRIKING) - the star of the show
-    ocr: "\x1b[90m",           // Bright black (muted gray)
-    render: "\x1b[96m",        // Bright cyan (soft)
-    detect: "\x1b[93m",        // Bright yellow (soft)
-    encode: "\x1b[95m",        // Bright magenta (soft)
-    worker: "\x1b[2;36m",      // Dim cyan (very subtle)
-    dag: "\x1b[2;90m",         // Dim bright-black (almost invisible)
+    page_start: "\x1b[94m",
+    page_complete: "\x1b[92m",
+    ocr: "\x1b[90m",
+    render: "\x1b[96m",
+    detect: "\x1b[93m",
+    encode: "\x1b[95m",
+    worker: "\x1b[2;36m",
+    dag: "\x1b[2;90m",
 
-    // Status labels
-    status_label: "\x1b[2;34m", // Dim blue
-    detail_label: "\x1b[2;36m", // Dim cyan
+    status_label: "\x1b[2;34m",
+    detail_label: "\x1b[2;36m",
 
-    reset: "\x1b[0m", // Reset
+    reset: "\x1b[0m",
 };
-// ============================================================================
 
 fn cli_ansi_enabled() -> bool {
     if std::env::var_os("NO_COLOR").is_some() {
@@ -79,8 +69,6 @@ fn cli_ansi_enabled() -> bool {
 
     #[cfg(windows)]
     {
-        // Avoid printing raw ESC sequences on Windows consoles that have not
-        // opted into virtual terminal processing, such as some sandboxed VMs.
         std::env::var_os("WT_SESSION").is_some()
             || std::env::var_os("ANSICON").is_some()
             || std::env::var_os("ConEmuANSI")
@@ -119,31 +107,24 @@ use std::io;
 use std::time::{Instant, SystemTime};
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 
-/// Cleanup function specifically for CLI to ensure clean process exit
 fn cleanup_cli_resources() {
-    // Give background tasks a moment to complete
     std::thread::sleep(std::time::Duration::from_millis(200));
 }
 
-/// Terminate the process without running C atexit handlers.
-/// ORT's WebGPU/Dawn backend registers atexit hooks that can segfault during
-/// Vulkan teardown; `_exit` bypasses them while still flushing Rust I/O.
 fn fast_exit(code: i32) -> ! {
     lege::runtime_stats::dump();
-    // Flush stdout/stderr so all output is visible
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     #[cfg(unix)]
     unsafe {
+        // _exit skips atexit hooks, which can segfault in GPU/Vulkan teardown; stdout/stderr are flushed above.
         libc::_exit(code);
     }
     #[cfg(not(unix))]
     std::process::exit(code);
 }
 
-/// Number of processes attached to the current Windows console, or `None` if it
-/// could not be determined.
 #[cfg(windows)]
 fn windows_console_process_count() -> Option<u32> {
     use windows::Win32::System::Console::GetConsoleProcessList;
@@ -154,10 +135,6 @@ fn windows_console_process_count() -> Option<u32> {
     if count == 0 { None } else { Some(count) }
 }
 
-/// Decide whether to pause for a keypress before exiting, so a console window
-/// opened by double-clicking a shortcut doesn't vanish before the user can read
-/// the result. Never pauses for machine-readable modes or when explicitly
-/// disabled via `LEGE_NO_PAUSE`.
 fn should_pause_before_exit(gui_worker: bool, probe_json: bool, pause_on_exit: bool) -> bool {
     if gui_worker || probe_json {
         return false;
@@ -182,16 +159,13 @@ fn should_pause_before_exit(gui_worker: bool, probe_json: bool, pause_on_exit: b
             return false;
         }
 
-        // If Lege is the only process attached to this console, Windows created
-        // a temporary console for it (e.g. a double-clicked shortcut) and will
-        // destroy it the instant we exit.
         windows_console_process_count()
+            // Only Lege on this console: Windows made a temporary one (double-clicked) that vanishes on exit.
             .map(|count| count <= 1)
             .unwrap_or(false)
     }
 }
 
-/// Pause for Enter before exiting if `should_pause_before_exit` says to.
 fn pause_before_exit_if_needed(
     exit_code: i32,
     gui_worker: bool,
@@ -214,8 +188,6 @@ fn pause_before_exit_if_needed(
     let _ = std::io::stdin().read_line(&mut line);
 }
 
-/// --probe-json: print machine-readable metadata about a file then exit.
-/// stdout is exclusively JSON; errors go to stderr.
 fn probe_json(path: PathBuf) -> Result<()> {
     if path.is_dir() {
         let count = count_image_files_in_dir_probe(&path);
@@ -234,8 +206,6 @@ fn probe_json(path: PathBuf) -> Result<()> {
 
     match ext.as_str() {
         "pdf" => {
-            // Use the same reader as the processing pipeline so probing and
-            // rendering agree on nonstandard Internet Archive trailers.
             let bytes = std::fs::read(&path)
                 .map_err(|e| anyhow!("Cannot open PDF '{}': {}", path.display(), e))?;
             let pages = lege::pagerender::count_pdf_pages_from_bytes(&bytes)
@@ -257,7 +227,6 @@ fn probe_json(path: PathBuf) -> Result<()> {
     Ok(())
 }
 
-/// Count supported image files in a directory (non-recursive).
 fn count_image_files_in_dir_probe(dir: &PathBuf) -> usize {
     const IMG_EXTS: &[&str] = &[
         "png", "jpg", "jpeg", "ppm", "pbm", "pgm", "pnm", "tiff", "tif", "bmp", "jp2",
@@ -281,7 +250,6 @@ fn count_image_files_in_dir_probe(dir: &PathBuf) -> usize {
         .unwrap_or(0)
 }
 
-/// Count supported images inside a ZIP, including nested ZIPs (max depth 4).
 fn count_images_in_zip_probe<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     depth: u32,
@@ -325,12 +293,6 @@ fn count_images_in_zip_probe<R: std::io::Read + std::io::Seek>(
     count
 }
 
-// Binarization parsing moved to CliConfigBuilder in types.rs
-
-// IMPORTANT: CLI user-facing copy in this file must come from
-// `language_service/<locale>/cli_text.json` via `CLI_TEXT` (through
-// `text_loader.rs`). Do not introduce hardcoded user-visible strings in
-// `main.rs`; update the locale JSON files instead.
 fn fmt1(template: &str, a: impl std::fmt::Display) -> String {
     template.replacen("{}", &a.to_string(), 1)
 }
@@ -371,91 +333,72 @@ fn hardware_acceleration_status() -> (bool, String) {
     (true, "WGPU (Vulkan/Metal)".to_string())
 }
 
-/// All optional processing flags for non-interactive CLI mode.
 #[derive(Default)]
 struct CliOptions {
-    // --- Output format ---
-    text_format: Option<String>, // --text-format ccitt4|jbig2|jpeg|djvu|epub|truetyping
-    cover_format: Option<String>, // --cover-format jpeg|jp2|ccitt4|jbig2|none
+    text_format: Option<String>,
+    cover_format: Option<String>,
 
-    // --- Binarization ---
-    /// Bilevel text asked for by name: `Some("model")` (best, the default
-    /// binarizer) or `Some("fast")` (the adaptive algorithm).
     binarization: Option<String>,
 
-    // --- Quality ---
-    djvu_quality: Option<u8>, // --djvu-quality 100
-    high_quality: bool,       // --high-quality
+    djvu_quality: Option<u8>,
+    high_quality: bool,
 
-    // --- Target sizing (explicit flags; unambiguous alternative to the trailing
-    // positional, which cannot distinguish a small target height from a page
-    // number. The GUI worker always uses these.) ---
-    target_height: Option<u32>, // --target-height 1200
-    target_width: Option<u32>,  // --target-width 800
+    target_height: Option<u32>,
+    target_width: Option<u32>,
 
-    // --- Output ---
-    output_dir: Option<PathBuf>,          // --output <dir>
-    epub_sidecar_output: Option<PathBuf>, // internal GUI-only --epub-sidecar-output <file>
+    output_dir: Option<PathBuf>,
+    epub_sidecar_output: Option<PathBuf>,
 
-    // --- Processing toggles ---
-    dither: bool,                           // --dither
-    no_layout: bool,                        // --no-layout
-    layout_exclusion_pages: Option<String>, // --exclude-layout 1,3,7-10
-    ocr: Option<bool>,                      // --ocr / --no-ocr
-    ocr_mode: Option<OcrMode>,              // --ocr-mode fast|best / --best-ocr
-    auto_toc: bool,                         // --auto-toc
-    slow_ocr_scale: Option<f32>,            // --best-ocr-scale N
-    no_cover: bool,                         // --no-cover
-    invert: bool,                           // --invert
-    jbig2_mode: Option<Jbig2Mode>,          // --jbig2-mode generic|symbol|sym-unify
-    halftone: bool, // --halftone (JBIG2 halftone segments via jbig2halftone.rs; overrides --dither)
-    reflow: bool,   // --reflow (raster reflow; requires layout detection)
-    jpeg_compat: bool, // --jpeg-compat
-    center_margins: bool, // --center-margins
-    crop_margins: bool, // --crop-margins; always uses free-aspect crop
-    force_crop: bool, // --force-crop; crop plus footnote override, always free-aspect
-    crop_free_aspect: bool, // legacy alias: --crop-free-aspect / --no-preserve-crop-aspect
-    image_only: bool, // --image-only
-    original_images: bool, // --original-images (default is already original; explicit opt-in)
-    grayscale: bool, // --grayscale: MRC grayscale-clean text (JBIG2 mask + JP2 gray bg)
-    preserve: bool, // --preserve: colour MRC (JBIG2 ink mask + colour JPX background)
-    music_sheet: bool, // --music-sheet: sheet-music preset (no layout, OCR off, adaptive binarization default)
-    // Undocumented MRC tuning knobs for development/testing.
-    mrc_bg_quality: Option<u8>,    // --mrc-bg-quality <1-100>
-    mrc_bg_subsample: Option<u8>,  // --mrc-subsample <1-12>
-    mrc_ink_threshold: Option<u8>, // --mrc-ink-threshold <0-255>
-    mrc_adaptive_mask: bool,       // --mrc-adaptive-mask: Sauvola mask over cleaned-gray bg
-    flatten: bool,                 // --flatten: flatten photographed pages (folder/ZIP/PDF input)
-    flatten_pages: Option<u8>,     // --flatten-pages 1|2: every photo is one page, or a spread
-    flatten_fast: bool,            // --flatten-fast: one pass per page
-    fast_resize: bool,             // --fast-resize (force CPU fast_image_resize backend)
+    dither: bool,
+    no_layout: bool,
+    layout_exclusion_pages: Option<String>,
+    ocr: Option<bool>,
+    ocr_mode: Option<OcrMode>,
+    auto_toc: bool,
+    slow_ocr_scale: Option<f32>,
+    no_cover: bool,
+    invert: bool,
+    jbig2_mode: Option<Jbig2Mode>,
+    halftone: bool,
+    reflow: bool,
+    jpeg_compat: bool,
+    center_margins: bool,
+    crop_margins: bool,
+    force_crop: bool,
+    crop_free_aspect: bool,
+    image_only: bool,
+    original_images: bool,
+    grayscale: bool,
+    preserve: bool,
+    music_sheet: bool,
+    mrc_bg_quality: Option<u8>,
+    mrc_bg_subsample: Option<u8>,
+    mrc_ink_threshold: Option<u8>,
+    mrc_adaptive_mask: bool,
+    flatten: bool,
+    flatten_pages: Option<u8>,
+    flatten_fast: bool,
+    fast_resize: bool,
 
-    // --- Language ---
-    language: Option<String>, // --language <code>
+    language: Option<String>,
 
-    // --- Debug / data-generation modes ---
-    pdf_to_png: Option<u32>,          // --pdf-to-png HEIGHT
-    png_folder: bool,                 // --png-folder  (first positional arg is the folder)
-    crop_areas: Option<String>,       // --crop-areas text|image|both
-    debug_format: Option<String>,     // --format png|jpg  (for --crop-areas)
-    pdf_to_images: bool,              // --pdf-to-images
-    images_to_images: bool,           // --images-to-images
-    png_quantize: bool,               // --png-quantize
-    png_colors: u16,                  // --png-colors N
-    jp2_debug: Option<u32>,           // --jp2-debug HEIGHT  (render pages → JP2 + size log)
-    gray_jp2: bool,                   // --gray-jp2  (image regions → grayscale JP2 overlay)
-    layout_visualize: Option<u32>, // --layout-visualize HEIGHT  (render pages with detection bbox overlays)
-    image_debug: Option<Option<u32>>, // --image-debug [HEIGHT]  (single JPEG/PNG layout + binarize)
-    debug_runtime_stats: bool,     // --debug-runtime-stats (Phase 0 process/stage metrics)
+    pdf_to_png: Option<u32>,
+    png_folder: bool,
+    crop_areas: Option<String>,
+    debug_format: Option<String>,
+    pdf_to_images: bool,
+    images_to_images: bool,
+    png_quantize: bool,
+    png_colors: u16,
+    jp2_debug: Option<u32>,
+    gray_jp2: bool,
+    layout_visualize: Option<u32>,
+    image_debug: Option<Option<u32>>,
+    debug_runtime_stats: bool,
 
-    // --- GUI integration modes ---
-    /// Suppress human output and emit newline-delimited JSON progress events to stdout.
-    gui_worker: bool, // --gui-worker
-    /// Probe a file and print machine-readable metadata as JSON then exit.
-    probe_json: bool, // --probe-json
-    /// Pause for a keypress before exiting, so double-clicked shortcuts don't
-    /// instantly close the console window.
-    pause_on_exit: bool, // --pause-on-exit
+    gui_worker: bool,
+    probe_json: bool,
+    pause_on_exit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -481,14 +424,11 @@ impl OcrMode {
     }
 }
 
-/// Extract all `--flag` and `--key value` processing options from the arg list,
-/// returning the remaining positional args and the parsed options.
 fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
     let mut remaining: Vec<String> = Vec::with_capacity(args.len());
     let mut opts = CliOptions::default();
     opts.png_colors = 256;
 
-    // Always keep argv[0]
     remaining.push(
         args.first()
             .cloned()
@@ -499,13 +439,11 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
     while i < args.len() {
         let arg = &args[i];
         match arg.as_str() {
-            // --- key-value options ---
             "--text-format" => {
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| anyhow!("Missing value after --text-format"))?;
                 let normalized = val.trim().to_ascii_lowercase();
-                // `glyphfont` was truetyping's name while it was being built.
                 let normalized = match normalized.as_str() {
                     "glyphfont" => "truetyping".to_string(),
                     _ => normalized,
@@ -542,9 +480,6 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
                 opts.jbig2_mode = Some(parse_jbig2_mode_flag(val)?);
                 i += 2;
             }
-            // Spelled as its own flag because turning symbol substitution off
-            // is a correctness choice (bit-exact output), not a mode tweak.
-            // Equivalent to `--jbig2-mode generic`.
             "--no-symbol" | "--no-symbol-mode" => {
                 opts.jbig2_mode = Some(Jbig2Mode::Generic);
                 i += 1;
@@ -556,8 +491,6 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
                 let choice = match val.trim().to_ascii_lowercase().as_str() {
                     "best" | "model" | "heavy" | "sauvola-ai" | "sauvola_ai" | "onnx" => "model",
                     "fast" | "adaptive" => "fast",
-                    // The fixed threshold still parses, so existing command
-                    // lines keep working; it selects the default.
                     "threshold" | "fixed" => {
                         note_retired_binarization_flag(val);
                         "model"
@@ -671,7 +604,6 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
                 i += 2;
             }
 
-            // --- debug / data-generation key-value ---
             "--pdf-to-png" => {
                 let val = args
                     .get(i + 1)
@@ -745,7 +677,6 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
                 i += 2;
             }
 
-            // --- debug / data-generation boolean flags ---
             "--png-folder" => {
                 opts.png_folder = true;
                 i += 1;
@@ -767,7 +698,6 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
                 i += 1;
             }
 
-            // --- boolean flags ---
             "--dither" => {
                 opts.dither = true;
                 i += 1;
@@ -787,7 +717,7 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
             }
             "--best-ocr" => {
                 opts.ocr_mode = Some(OcrMode::Best);
-                opts.ocr = Some(true); // best OCR implies --ocr
+                opts.ocr = Some(true);
                 i += 1;
             }
             "--auto-toc" => {
@@ -968,13 +898,6 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
         apply_music_sheet_preset(&mut opts);
     }
 
-    // Truetyping draws the text as outlines over a background, so the ink
-    // mask only decides where those outlines go. The MRC clean path hands it
-    // a despeckled mask, while Sauvola on a raw scan keeps the paper grain and
-    // every speck becomes a glyph: on 41 pages of a 240-dpi book scan that was
-    // 0.77 MB and 1347 shapes against 2.56 MB and 13087. Grayscale is
-    // therefore how truetyping is rendered unless a bilevel mode was asked
-    // for by name.
     if opts.preserve {
         validate_preserve_options(&opts)?;
     }
@@ -983,15 +906,13 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
         && !opts.grayscale
         && opts.binarization.is_none()
     {
+        // Truetyping defaults to the MRC-clean grayscale mask: Sauvola keeps paper grain (13087 vs 1347 shapes on a 240-dpi scan).
         opts.grayscale = true;
     }
 
     Ok((remaining, opts))
 }
 
-/// The optional height after the debug flag `flag` at `args[i]`: `Some` when
-/// the next argument is a number, which must then lie in 100..=10000 pixels;
-/// `None` when it is absent or not a number (and so not consumed).
 fn optional_debug_height(args: &[String], i: usize, flag: &str) -> Result<Option<u32>> {
     let Some(height) = args.get(i + 1).and_then(|next| next.parse::<u32>().ok()) else {
         return Ok(None);
@@ -1002,9 +923,6 @@ fn optional_debug_height(args: &[String], i: usize, flag: &str) -> Result<Option
     Ok(Some(height))
 }
 
-/// `--preserve` writes the page as colour MRC layers, so it cannot be combined
-/// with options that pick another rendering of the page or of its pictures.
-/// These are hard errors rather than silent drops.
 fn validate_preserve_options(opts: &CliOptions) -> Result<()> {
     let mut conflicts: Vec<String> = Vec::new();
     for (flag, on) in [
@@ -1035,15 +953,6 @@ fn validate_preserve_options(opts: &CliOptions) -> Result<()> {
     }
 }
 
-/// Normalize `CliOptions` for the sheet-music preset:
-/// - Layout detection is disabled because DocLayout-YOLO misreads staff
-///   systems as figures and pastes un-cleaned raster crops over the
-///   normalized background (the "gray splotch" artifact).
-/// - OCR is off by default (staves aren't text; explicit `--ocr` still wins).
-/// - Pages are bilevel (the binarizer model) unless `--grayscale` is given.
-///
-/// Incompatible flags are dropped with a warning on stderr so `--gui-worker`
-/// stdout JSON stays clean.
 fn apply_music_sheet_preset(opts: &mut CliOptions) {
     let mut dropped: Vec<&str> = Vec::new();
     let drop = |flag: &'static str, on: &mut bool, list: &mut Vec<&str>| {
@@ -1081,7 +990,6 @@ fn apply_music_sheet_preset(opts: &mut CliOptions) {
     }
 
     opts.no_layout = true;
-    // Bilevel unless the user asked for grayscale.
     if opts.binarization.is_none() && !opts.grayscale {
         opts.binarization = Some("model".to_string());
     }
@@ -1208,13 +1116,6 @@ fn emit_worker_error_json(error: impl std::fmt::Display) {
     }
 }
 
-/// Minimal `log` sink writing to stderr.
-///
-/// Until this existed no logger was ever installed on desktop, so every
-/// `log::warn!`/`log::error!` in the library was silently discarded. This is
-/// deliberately not `env_logger`: a level, one line per record, no regex
-/// filtering, no dependencies. stdout is reserved for the GUI worker's
-/// newline-delimited progress JSON, so records go to stderr.
 mod stderr_logger {
     use std::io::Write;
     use std::str::FromStr;
@@ -1233,7 +1134,7 @@ mod stderr_logger {
             if !self.enabled(record.metadata()) {
                 return;
             }
-            // One locked write per record so concurrent workers cannot interleave.
+            // stdout is reserved for --gui-worker NDJSON; one locked write per record avoids interleaving.
             let mut stderr = std::io::stderr().lock();
             let _ = writeln!(
                 stderr,
@@ -1251,11 +1152,6 @@ mod stderr_logger {
 
     static LOGGER: OnceLock<StderrLogger> = OnceLock::new();
 
-    /// Level from `LEGE_LOG`, else `RUST_LOG`, else `warn`.
-    ///
-    /// Only a bare level is understood (`off`/`error`/`warn`/`info`/`debug`/
-    /// `trace`); per-module `RUST_LOG` directives are not, and fall back to the
-    /// default rather than erroring.
     fn configured_level() -> log::LevelFilter {
         std::env::var("LEGE_LOG")
             .or_else(|_| std::env::var("RUST_LOG"))
@@ -1264,8 +1160,6 @@ mod stderr_logger {
             .unwrap_or(log::LevelFilter::Warn)
     }
 
-    /// Install the logger. Idempotent, and a no-op if something else (the
-    /// Android logger, a test harness) already claimed the global slot.
     pub fn install() {
         let level = configured_level();
         let logger = LOGGER.get_or_init(|| StderrLogger { level });
@@ -1295,7 +1189,6 @@ fn main() -> Result<()> {
 }
 
 fn run_main() -> Result<()> {
-    // Configure dynamic runtime library paths early (before ORT/PDF pipelines initialize).
     lege::configure_runtime_env();
 
     #[cfg(target_os = "windows")]
@@ -1307,8 +1200,6 @@ fn run_main() -> Result<()> {
 
     let args: Vec<String> = std::env::args().collect();
 
-    // Special help: environment variables
-    // Version flag
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", fmt1(&CLI_TEXT.main.version_line, display_version()));
         println!(
@@ -1357,13 +1248,11 @@ fn run_main() -> Result<()> {
         return Ok(());
     }
 
-    // Licenses display mode
     if args.iter().any(|a| a == "--licenses") {
         print_licenses();
         return Ok(());
     }
 
-    // Status / system info mode
     if args.iter().any(|a| a == "--status") {
         show_system_status()?;
         return Ok(());
@@ -1405,7 +1294,6 @@ fn run_main() -> Result<()> {
         return Ok(());
     }
 
-    // Extract all --flag / --key value options, leaving only positional args.
     let (args, mut cli_opts) = extract_cli_options(args)?;
     if cli_opts.debug_runtime_stats && !lege::runtime_stats::enabled() {
         lege::runtime_stats::enable();
@@ -1415,7 +1303,6 @@ fn run_main() -> Result<()> {
         emit_worker_status_json(lege::progress::ProcessingStatus::Initializing);
     }
 
-    // Machine-readable probe mode: print JSON metadata and exit.
     if cli_opts.probe_json {
         let path_str = args
             .get(1)
@@ -1428,14 +1315,12 @@ fn run_main() -> Result<()> {
         eprintln!("{}", fmt1(&CLI_TEXT.main.history_log_warning, err));
     }
 
-    // Optional override for resize backend to help diagnose GPU shader regressions.
     if cli_opts.fast_resize {
         lege::resize::set_resize_backend_preference(lege::resize::ResizeBackendPreference::FastCpu);
     } else {
         lege::resize::set_resize_backend_preference(lege::resize::ResizeBackendPreference::Auto);
     }
 
-    // No extra positional args and no debug modes -> interactive CLI wizard
     if args.len() == 1
         && cli_opts.pdf_to_png.is_none()
         && cli_opts.jp2_debug.is_none()
@@ -1453,9 +1338,6 @@ fn run_main() -> Result<()> {
         return Ok(());
     }
 
-    // ----- Debug / data-generation modes -----
-
-    // PDF-to-PNG: lege <file.pdf> [page-range] --pdf-to-png HEIGHT
     if let Some(png_height) = cli_opts.pdf_to_png {
         let pdf_arg = args
             .get(1)
@@ -1475,8 +1357,6 @@ fn run_main() -> Result<()> {
                     None
                 }
             })
-            // "all" / "full" / "*" mean "every page" (None), consistent with the main
-            // pipeline and the documented `book.pdf all --crop-areas` example.
             .and_then(interpret_page_range_arg);
         return run_pdf_to_png_mode(
             pdf_path,
@@ -1489,7 +1369,6 @@ fn run_main() -> Result<()> {
         );
     }
 
-    // JP2 debug: lege <file.pdf> [page-range] --jp2-debug HEIGHT
     if let Some(jp2_height) = cli_opts.jp2_debug {
         let pdf_arg = args
             .get(1)
@@ -1509,8 +1388,6 @@ fn run_main() -> Result<()> {
                     None
                 }
             })
-            // "all" / "full" / "*" mean "every page" (None), consistent with the main
-            // pipeline and the documented `book.pdf all --crop-areas` example.
             .and_then(interpret_page_range_arg);
         return lege::pdf_to_png::run_pdf_to_jp2_debug_mode(
             pdf_path,
@@ -1520,7 +1397,6 @@ fn run_main() -> Result<()> {
         );
     }
 
-    // Layout visualize: PDF pages or a single raster image.
     if let Some(vis_height) = cli_opts.layout_visualize {
         let input_arg = args
             .get(1)
@@ -1543,13 +1419,10 @@ fn run_main() -> Result<()> {
                     None
                 }
             })
-            // "all" / "full" / "*" mean "every page" (None), consistent with the main
-            // pipeline and the documented `book.pdf all --crop-areas` example.
             .and_then(interpret_page_range_arg);
         return run_layout_visualize_mode(input_path, page_range, vis_height, AppConfig::default());
     }
 
-    // Single JPEG/PNG debug: layout overlay + binarized raster.
     if let Some(debug_height) = cli_opts.image_debug {
         let input_arg = args
             .get(1)
@@ -1570,17 +1443,12 @@ fn run_main() -> Result<()> {
         );
     }
 
-    // PNG-folder inference: lege <folder> --png-folder
     if cli_opts.png_folder {
         let folder_arg = args
             .get(1)
             .ok_or_else(|| anyhow!("Missing folder path for --png-folder"))?;
         let folder_path = PathBuf::from(sanitize_path_arg(folder_arg));
 
-        // `--png-folder --crop-areas` extracts regions from the folder's images rather
-        // than running the normal image->PDF pipeline. (Previously --crop-areas was
-        // silently dropped here and a PDF was produced.) Handled inside the crop-areas
-        // dispatch below via the folder path, so route there instead of falling through.
         if let Some(ref crop_mode) = cli_opts.crop_areas {
             let crop_kind = match crop_mode.as_str() {
                 "text" => DebugCropKind::Text,
@@ -1611,7 +1479,6 @@ fn run_main() -> Result<()> {
         return run_png_mode_with_config(folder_path, Some(output_path), pipeline_config, None);
     }
 
-    // Crop-areas debug: lege <file.pdf|folder> [page-range] --crop-areas text|image|both [--out DIR] [--format png|jpg]
     if let Some(ref crop_mode) = cli_opts.crop_areas {
         let input_arg = args
             .get(1)
@@ -1623,8 +1490,6 @@ fn run_main() -> Result<()> {
             "both" | _ => DebugCropKind::Both,
         };
 
-        // A directory input crops every image in the folder; a file input is treated
-        // as a PDF and rendered page-by-page.
         if input_path.is_dir() {
             return tokio::runtime::Builder::new_current_thread()
                 .max_blocking_threads(lege::runtime_stats::MAX_BLOCKING_THREADS)
@@ -1656,8 +1521,6 @@ fn run_main() -> Result<()> {
                     None
                 }
             })
-            // "all" / "full" / "*" mean "every page" (None), consistent with the main
-            // pipeline and the documented `book.pdf all --crop-areas` example.
             .and_then(interpret_page_range_arg);
         return tokio::runtime::Builder::new_current_thread()
             .max_blocking_threads(lege::runtime_stats::MAX_BLOCKING_THREADS)
@@ -1675,10 +1538,7 @@ fn run_main() -> Result<()> {
             ));
     }
 
-    // PDF-to-Images: lege <file.pdf> [page-range] --pdf-to-images [--no-layout]
-    // Or: lege --pdf-to-images <file.pdf> [page-range] [--no-layout]
     if cli_opts.pdf_to_images {
-        // Find PDF path - could be args[1] or args[2] depending on order
         let pdf_arg = if args.len() > 1
             && !args[1].starts_with('-')
             && args[1].to_lowercase().ends_with(".pdf")
@@ -1701,7 +1561,6 @@ fn run_main() -> Result<()> {
                 .ok_or_else(|| anyhow!("Invalid PDF path"))?,
         )?;
 
-        // Find page range - check both positions, preferring the non-PDF one
         let page_range = if args.len() > 2
             && !args[2].starts_with('-')
             && !args[2].to_lowercase().ends_with(".pdf")
@@ -1715,7 +1574,6 @@ fn run_main() -> Result<()> {
         } else {
             None
         }
-        // "all" / "full" / "*" -> every page (None), same as the other debug modes.
         .and_then(interpret_page_range_arg);
 
         let binarization = cli_binarization_config(&cli_opts);
@@ -1732,7 +1590,6 @@ fn run_main() -> Result<()> {
         );
     }
 
-    // Images-to-Images: lege <folder> --images-to-images [--no-layout]
     if cli_opts.images_to_images {
         let folder_arg = args
             .get(1)
@@ -1750,8 +1607,6 @@ fn run_main() -> Result<()> {
             binarization,
         );
     }
-
-    // ----- Normal processing mode -----
 
     if args.len() < 2 {
         return Ok(());
@@ -1787,16 +1642,12 @@ fn run_main() -> Result<()> {
     Ok(())
 }
 
-/// Take the trailing target (height/profile, or width and height) and page
-/// range off the positional arguments, leaving only the inputs. Returns
-/// `(page_range, target_arg)`.
 fn pop_trailing_target_and_page_range(
     positional: &mut Vec<String>,
 ) -> Result<(Option<String>, Option<String>)> {
     let mut page_range: Option<String> = None;
     let mut target_arg: Option<String> = None;
 
-    // Trailing target (height/profile) takes precedence over page range so numeric targets aren't misread.
     if positional.len() >= 2 {
         let last_idx = positional.len() - 1;
         let prev_idx = positional.len() - 2;
@@ -1815,9 +1666,6 @@ fn pop_trailing_target_and_page_range(
     if let Some(last) = positional.last()
         && !looks_like_input_arg(last)
     {
-        // A lone small number (e.g. "215") is a page, not a target height.
-        // Normalize it to a single-page range ("215" -> "215-215") so it passes
-        // the start-end page-range validation and processes just that page.
         if lone_number_is_page_like(last) {
             let candidate = positional.pop().unwrap();
             let range = canonicalize_page_range_token(&candidate);
@@ -1836,7 +1684,6 @@ fn pop_trailing_target_and_page_range(
         }
     }
 
-    // After removing target, check for a remaining page range hint.
     if let Some(last) = positional.last()
         && !looks_like_input_arg(last)
     {
@@ -1850,8 +1697,6 @@ fn pop_trailing_target_and_page_range(
     Ok((page_range, target_arg))
 }
 
-/// Normalize a page-range token and validate it; "all" / "full" / "*" give
-/// `None` (every page).
 fn validated_page_range_token(candidate: &str) -> Result<Option<String>> {
     let interpreted = interpret_page_range_arg(canonicalize_page_range_token(candidate));
     if let Some(ref range) = interpreted {
@@ -1937,8 +1782,6 @@ fn looks_like_target_dimension_number(input: &str) -> bool {
         .is_ok_and(|value| (100..=20000).contains(&value))
 }
 
-/// `HEIGHT WIDTH` as two bare numbers. A page-like first number plus a
-/// height (`lege book.pdf 195 2000`) is page+target, not a 2000×195 canvas.
 fn two_numbers_are_target_dimensions(prev: &str, last: &str) -> bool {
     looks_like_target_dimension_number(prev)
         && looks_like_target_dimension_number(last)
@@ -1955,11 +1798,6 @@ fn canonicalize_page_range_token(token: &str) -> String {
     trimmed.to_string()
 }
 
-/// A lone positional integer is ambiguous: it could be a target height or a page number.
-/// Anything below a usable page height can't be a target (no device renders a sub-500px
-/// page), so treat it as a page. This makes `lege book.pdf 215` mean "page 215" instead of
-/// silently processing the whole book at a 215px target. Larger bare numbers (e.g. 1200,
-/// 1600) stay target heights. Explicit ranges/lists ("1-10", "5,7") are handled elsewhere.
 const LONE_NUMBER_MIN_TARGET_HEIGHT: u32 = 500;
 
 fn lone_number_is_page_like(input: &str) -> bool {
@@ -1969,10 +1807,6 @@ fn lone_number_is_page_like(input: &str) -> bool {
         .is_ok_and(|value| (1..LONE_NUMBER_MIN_TARGET_HEIGHT).contains(&value))
 }
 
-/// Warning for the ambiguous case above the page-like cutoff: a lone integer
-/// read as a target height could equally be a page number, so say which way
-/// it went and name the unambiguous single-page form. `None` for anything
-/// that is not a lone positive integer (ranges, dimensions, presets).
 fn lone_integer_target_warning(arg: &str) -> Option<String> {
     let page: u32 = arg.trim().parse().ok()?;
     if page == 0 {
@@ -1983,9 +1817,6 @@ fn lone_integer_target_warning(arg: &str) -> Option<String> {
     ))
 }
 
-/// The retired method flags (`--binarization adaptive|threshold`,
-/// `--threshold`, `--sauvola-k`) say so once on stderr, which keeps
-/// `--gui-worker` stdout JSON clean.
 fn note_retired_binarization_flag(flag: &str) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -1995,7 +1826,6 @@ fn note_retired_binarization_flag(flag: &str) {
     });
 }
 
-/// The flatten settings the `--flatten*` flags ask for, or `None` when off.
 fn cli_flatten_settings(cli_opts: &CliOptions) -> Option<lege::dewarp::Settings> {
     cli_opts.flatten.then(|| {
         let mut settings = if cli_opts.flatten_fast {
@@ -2008,8 +1838,6 @@ fn cli_flatten_settings(cli_opts: &CliOptions) -> Option<lege::dewarp::Settings>
     })
 }
 
-/// `Some` when bilevel text was asked for by name. Shared by the normal
-/// pipeline and the `--pdf-to-images` / `--images-to-images` debug modes.
 fn cli_binarization_config(cli_opts: &CliOptions) -> Option<lege::color::BinarizationConfig> {
     cli_opts
         .binarization
@@ -2062,8 +1890,6 @@ fn parse_target_argument(spec: &str) -> Result<Option<TargetSelection>> {
         }));
     }
 
-    // Allow "height width" input for fixed custom sizing, e.g. "1600 1200"
-    // means height 1600, width 1200.
     let whitespace_parts: Vec<&str> = trimmed.split_whitespace().collect();
     if whitespace_parts.len() == 2 {
         let height: u32 = whitespace_parts[0].parse().map_err(|_| {
@@ -2170,7 +1996,6 @@ fn handle_simple_processing(
         bail!("No input files to process");
     }
 
-    // Normalize and validate inputs
     let mut input_jobs = Vec::with_capacity(input_paths.len());
     let mut display_inputs = Vec::with_capacity(input_paths.len());
     for raw in input_paths {
@@ -2180,22 +2005,18 @@ fn handle_simple_processing(
         input_jobs.push(job);
     }
 
-    // Create baseline pipeline config for simple CLI mode
     let mut pipeline_config = PipelineConfig::simple_cli_defaults()
         .map_err(|e| anyhow!("Failed to construct CLI defaults: {}", e))?;
 
-    // ----- Apply all CLI options to pipeline config -----
     apply_cli_text_and_page_mode(&mut pipeline_config, &cli_opts)?;
     apply_cli_image_region_mode(&mut pipeline_config, &cli_opts)?;
     apply_cli_layout_and_ocr_options(&mut pipeline_config, &cli_opts)?;
     apply_cli_output_options(&mut pipeline_config, &cli_opts)?;
     apply_cli_margin_options(&mut pipeline_config, &cli_opts);
 
-    // ----- Target sizing -----
     let target_description =
         apply_cli_target(&mut pipeline_config, &cli_opts, target_spec.as_deref())?;
 
-    // Set page range if provided
     if let Some(ref range) = page_range {
         validate_page_range(range)?;
         let page_range_obj = PageRange::parse(range)?;
@@ -2209,10 +2030,8 @@ fn handle_simple_processing(
     }
     pipeline_config.set_epub_sidecar_output(cli_opts.epub_sidecar_output.clone());
 
-    // Determine output directory
     let output_dir = determine_output_directory(cli_opts.output_dir, &display_inputs, &config)?;
 
-    // Show batch summary (suppressed in --gui-worker mode; all human output goes to stderr)
     if !cli_opts.gui_worker {
         print_simple_batch_summary(
             &input_jobs,
@@ -2285,13 +2104,10 @@ fn handle_simple_processing(
     fast_exit(exit_code);
 }
 
-/// Apply the OCR language, text and cover formats, binarization and page mode
-/// (grayscale or preserved MRC) options.
 fn apply_cli_text_and_page_mode(
     pipeline_config: &mut PipelineConfig,
     cli_opts: &CliOptions,
 ) -> Result<()> {
-    // Language. Only the Linux arm reads the value, so only it binds it.
     #[cfg(target_os = "linux")]
     if let Some(ref language) = cli_opts.language {
         pipeline_config.set_ocr_language(language)?;
@@ -2301,18 +2117,14 @@ fn apply_cli_text_and_page_mode(
         bail!("--language is supported on Linux builds only");
     }
 
-    // Text format (ccitt4 | jbig2 | djvu | epub)
     if let Some(ref fmt) = cli_opts.text_format {
         pipeline_config.set_text_format(fmt)?;
     }
 
-    // Preservation mode pins the mask format to JBIG2 unless the user chose
-    // one (truetyping stays allowed); the config default would be truetyping.
     if cli_opts.preserve && cli_opts.text_format.is_none() {
         pipeline_config.set_text_format("jbig2")?;
     }
 
-    // Cover / image format
     if let Some(ref fmt) = cli_opts.cover_format {
         let cover = match fmt.as_str() {
             "jpeg" => CoverFormat::Jpeg,
@@ -2325,23 +2137,14 @@ fn apply_cli_text_and_page_mode(
         pipeline_config.set_image_format(cover);
     }
 
-    // Binarization (--binarization)
     if let Some(bin_config) = cli_binarization_config(cli_opts) {
         pipeline_config.set_binarization(bin_config);
     }
 
-    // Grayscale-clean / MRC mode: text becomes a JBIG2 mask over a JP2 gray
-    // background. Overrides bilevel binarization. Image regions keep the
-    // cover-format default (Jpeg variant → JP2 for regions, or JPEG under
-    // --jpeg-compat) — jpeg-compat affects image regions only, never the
-    // grayscale text background.
     if cli_opts.grayscale {
         pipeline_config.set_page_mode(lege::pipeline::PageMode::Grayscale);
         pipeline_config.set_keep_original_images(true);
     }
-    // Preservation mode: colour MRC (colour JPX background under a JBIG2 ink
-    // mask). Ink is rendered black for now. The mask comes from the binarizer,
-    // as in --mrc-adaptive-mask.
     if cli_opts.preserve {
         pipeline_config.set_page_mode(lege::pipeline::PageMode::Preserved);
         pipeline_config.set_keep_original_images(true);
@@ -2360,21 +2163,16 @@ fn apply_cli_text_and_page_mode(
     }
     pipeline_config.set_flatten(cli_flatten_settings(cli_opts));
 
-    // DjVu quality
     if let Some(q) = cli_opts.djvu_quality {
         pipeline_config.set_djvu_iw44_quality(q)?;
     }
     Ok(())
 }
 
-/// Apply how image regions are rendered (halftone, gray JP2 or dithered).
 fn apply_cli_image_region_mode(
     pipeline_config: &mut PipelineConfig,
     cli_opts: &CliOptions,
 ) -> Result<()> {
-    // Boolean toggles — image-region dithering only (requires layout detection; see pipeline).
-    // `--halftone` wins over `--dither` (jbig2halftone.rs page encode vs symbol/generic JBIG2).
-    // CCITT4 + `--dither` uses clustered-dot 4×4 only (never Stucki); JBIG2/DjVu use Stucki.
     if cli_opts.halftone {
         pipeline_config.set_image_region_dither_mode(ImageRegionDitherMode::Halftone);
     } else if cli_opts.gray_jp2 {
@@ -2390,8 +2188,6 @@ fn apply_cli_image_region_mode(
         }
     }
 
-    // Halftone image regions are JBIG2 streams, but the page's text may be
-    // encoded either as JBIG2 or as a TrueType font.
     let tf = pipeline_config.text_format();
     if cli_opts.halftone && !matches!(tf, "jbig2" | "truetyping") {
         bail!(
@@ -2402,8 +2198,6 @@ fn apply_cli_image_region_mode(
     Ok(())
 }
 
-/// Apply the layout detection, OCR, table of contents, cover page and input
-/// inversion options.
 fn apply_cli_layout_and_ocr_options(
     pipeline_config: &mut PipelineConfig,
     cli_opts: &CliOptions,
@@ -2421,7 +2215,6 @@ fn apply_cli_layout_and_ocr_options(
     }
     if cli_opts.invert {
         pipeline_config.set_invert_input(true);
-        // Invert disables layout detection (model doesn't support inverted docs)
         if pipeline_config.enable_layout_detection() {
             pipeline_config.set_enable_layout_detection(false);
         }
@@ -2432,18 +2225,12 @@ fn apply_cli_layout_and_ocr_options(
     Ok(())
 }
 
-/// Apply the JBIG2 mode, reflow, output compatibility and quality options,
-/// and whether raster crops keep their original images.
 fn apply_cli_output_options(
     pipeline_config: &mut PipelineConfig,
     cli_opts: &CliOptions,
 ) -> Result<()> {
     if pipeline_config.text_format() == "jbig2" {
-        // The bit-exact generic region is the default. Symbol substitution
-        // compresses scanned text far better, but it is a lossy transform --
-        // near identical glyphs collapse to one shared bitmap, and a wrong
-        // match silently rewrites a word -- so it is opt-in, through
-        // `--sym-unify` (the GUI's checkbox) or `--symbol-mode`.
+        // Symbol substitution is lossy (a wrong match silently rewrites a word), so it stays opt-in.
         let selected_mode = cli_opts.jbig2_mode.clone().unwrap_or(Jbig2Mode::Generic);
         pipeline_config.set_jbig2_mode(selected_mode);
     }
@@ -2454,7 +2241,6 @@ fn apply_cli_output_options(
     if cli_opts.high_quality {
         pipeline_config.set_high_quality_output(true);
     }
-    // Default: keep raster crops as originals (PipelineConfig::new). Opt into re-encoding/dither paths.
     if cli_opts.halftone || cli_opts.dither {
         pipeline_config.set_keep_original_images(false);
     }
@@ -2464,7 +2250,6 @@ fn apply_cli_output_options(
     Ok(())
 }
 
-/// Apply margin processing (precedence: force-crop > crop > center).
 fn apply_cli_margin_options(pipeline_config: &mut PipelineConfig, cli_opts: &CliOptions) {
     if cli_opts.force_crop {
         pipeline_config.set_margin_settings(lege::margin::MarginSettings::CropAndResize);
@@ -2479,16 +2264,11 @@ fn apply_cli_margin_options(pipeline_config: &mut PipelineConfig, cli_opts: &Cli
     }
 }
 
-/// Apply the target size and the matching render height, and describe the
-/// target for the batch summary.
 fn apply_cli_target(
     pipeline_config: &mut PipelineConfig,
     cli_opts: &CliOptions,
     target_spec: Option<&str>,
 ) -> Result<String> {
-    // Explicit flags win over the trailing positional: a bare number below 500
-    // is interpreted as a page, so the GUI worker always passes the target via
-    // --target-height/--target-width to avoid that ambiguity entirely.
     let target_selection = if let Some(height) = cli_opts.target_height {
         Some(TargetSelection {
             width: cli_opts.target_width,
@@ -2537,7 +2317,6 @@ fn apply_cli_target(
     }
 }
 
-/// Print the queued files and the settings of a simple CLI batch.
 fn print_simple_batch_summary(
     input_jobs: &[SimpleInput],
     page_range: Option<&str>,
@@ -2575,7 +2354,6 @@ fn print_simple_batch_summary(
     info_println!("{}\n", CLI_TEXT.main.simple_mode_footer);
 }
 
-/// Print which input file of the batch is starting and where its output goes.
 fn print_simple_file_header(
     index: usize,
     total_files: usize,
@@ -2649,7 +2427,6 @@ fn handle_cli_mode(config: AppConfig, pause_on_exit: bool) -> Result<()> {
 }
 
 fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
-    // Combined input: file path and processing options
     println!("{}", CLI_TEXT.app.main_title);
     println!("{}", CLI_TEXT.app.file_prompt);
     print!(
@@ -2670,7 +2447,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
     let (input, epub_command) = split_trailing_epub_command(input);
     let input = input.as_str();
 
-    // Check for special modes
     if input.contains("--png-folder") {
         let folder_path_str = input.replace("--png-folder", "").trim().to_string();
         let folder_path = parse_quoted_path(&folder_path_str);
@@ -2689,7 +2465,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
         return handle_images_to_images(input);
     }
 
-    // Parse file paths and page range
     let (files, page_range) = parse_file_paths_with_range(input);
     if files.is_empty() {
         return Ok(None);
@@ -2710,7 +2485,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
         return Ok(Some((PathBuf::from(file_path), config)));
     }
 
-    // Check for OCR layer in the PDF right after validation
     if PathBuf::from(file_path)
         .extension()
         .and_then(|s| s.to_str())
@@ -2719,7 +2493,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
         report_pdf_ocr_layer(file_path)?;
     }
 
-    // Processing options selection
     let (
         text_format,
         cover_format,
@@ -2803,7 +2576,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
                 djvu_quality,
                 enable_reflow,
             )) => {
-                // No immediate rejection; we'll apply precedence rules below when building config
                 break (
                     text_format,
                     cover_format,
@@ -2832,7 +2604,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
         }
     };
 
-    // Step 3: bilevel text (the binarizer model) or grayscale/MRC.
     let binarization_method = {
         println!(
             "\n{}{}{}",
@@ -2874,14 +2645,9 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
         parse_binarization_method(binarization_input.trim())?
     };
 
-    // Apply precedence rules before constructing the final config
-
-    // 1) Margin processing precedence: force-crop ('f') > crop ('w') > center ('m')
     let (effective_center_margins, effective_crop_margins, effective_force_crop) =
         effective_margin_choices(center_margins, crop_margins, force_crop);
 
-    // 2) Layout detection is enabled by default, disabled by 'a' flag
-    // When disabled, margin processing uses pixel-based analysis
     let effective_layout_detection = layout_detection_enabled;
     if (effective_center_margins || effective_crop_margins) && !layout_detection_enabled {
         println!("{}", CLI_TEXT.main.margin_without_layout_note);
@@ -2890,24 +2656,19 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
         }
     }
 
-    // 3) Dithering logic: 'c' flag enables dithering, otherwise original images
     let effective_enable_dithering = final_enable_dithering;
 
-    // Create pipeline config with selected options (after precedence adjustments)
     let mut config = PipelineConfig::default();
 
-    // Set the configuration using the public setters
     if let Err(e) = config.set_text_format(&text_format) {
         error_println!("{}", fmt1(&CLI_TEXT.main.config_set_text_format_failed, e));
     }
-    // Set DjVu quality if specified
     if let Some(quality) = djvu_quality {
         if let Err(e) = config.set_djvu_iw44_quality(quality) {
             error_println!("{}", fmt1(&CLI_TEXT.main.config_set_djvu_quality_failed, e));
         }
     }
     config.set_high_quality_output(high_quality_output);
-    // Use unified image format setter for non-binarized images
     config.set_image_format(cover_format);
     if interactive_halftone {
         config.set_image_region_dither_mode(ImageRegionDitherMode::Halftone);
@@ -2930,7 +2691,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
     config.set_jbig2_mode(jbig2_mode);
     config.set_keep_original_images(original_image);
 
-    // Set margin processing settings
     let margin_settings = if effective_center_margins {
         lege::margin::MarginSettings::StandardizeAndCenter
     } else if effective_crop_margins {
@@ -2939,7 +2699,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
         lege::margin::MarginSettings::None
     };
     config.set_margin_settings(margin_settings);
-    // Force crop setting controls skipping footnote override logic in margin analysis
     config.set_crop_footnotes(effective_force_crop);
     if effective_crop_margins {
         config.set_crop_free_aspect(true);
@@ -2947,7 +2706,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
 
     let target_summary = prompt_target_device(&mut config)?;
 
-    // Log the selected options
     println!(
         "\n{}{}{}",
         cli_color(COLORS.info),
@@ -3103,12 +2861,7 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
         cli_reset()
     );
 
-    // Rendering mode: grayscale/MRC vs bilevel binarization.
     if binarization_method == "grayscale" {
-        // Text becomes a JBIG2/JB2 ink mask over a JP2/IW44 grayscale
-        // background. Overrides bilevel binarization; symbol mode is not used
-        // for the mask. Image regions keep the selected cover format (JP2 for
-        // regions by default; jpeg-compat affects image regions only).
         config.set_page_mode(lege::pipeline::PageMode::Grayscale);
         config.set_keep_original_images(true);
     } else if binarization_method == "fast" {
@@ -3126,7 +2879,6 @@ fn run_cli() -> Result<Option<(PathBuf, PipelineConfig)>> {
     Ok(Some((PathBuf::from(file_path), config)))
 }
 
-/// Tell the user whether the PDF at `file_path` already has an OCR text layer.
 fn report_pdf_ocr_layer(file_path: &str) -> Result<()> {
     let has_ocr = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(lege::runtime_stats::MAX_BLOCKING_THREADS)
@@ -3166,23 +2918,18 @@ fn report_pdf_ocr_layer(file_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the interactive margin choices by their precedence, force-crop
-/// ('f') > crop ('w') > center ('m'), and note any choice that is overridden.
-/// Returns the effective `(center_margins, crop_margins, force_crop)`.
 fn effective_margin_choices(
     center_margins: bool,
     crop_margins: bool,
     force_crop: bool,
 ) -> (bool, bool, bool) {
     if force_crop {
-        // Force crop overrides everything
         if crop_margins || center_margins {
             println!("{}", CLI_TEXT.main.precedence_force_crop_note);
         }
         return (false, true, true);
     }
     if crop_margins {
-        // Crop overrides center
         if center_margins {
             println!("{}", CLI_TEXT.main.precedence_crop_over_center_note);
         }
@@ -3223,7 +2970,6 @@ fn process_input_job(
     }
 }
 
-/// Like process_input_job but emits newline-delimited JSON to stdout instead of human text.
 fn process_input_job_json(
     input: SimpleInput,
     output_path: PathBuf,
@@ -3449,47 +3195,42 @@ fn parse_format_selection_with_options(
     bool,
     bool,
     bool,
-    bool,       // halftone (--halftone, JBIG2 halftone segments)
-    Option<u8>, // djvu_quality (None for non-DjVu formats, Some for DjVu)
-    bool,       // enable_reflow (raster reflow; requires layout detection)
+    bool,
+    Option<u8>,
+    bool,
 )> {
     if input.is_empty() {
-        // Default: Original images with JBIG2 text, JPEG cover, layout detection ENABLED.
-        // JBIG2 has broad enough decoder support to be the default; CCITT4 (option 1)
-        // remains the maximum-compatibility choice. Dithering is OFF by default.
         return Ok((
             "jbig2".to_string(),
             CoverFormat::Jpeg,
-            false, // enable_dithering
-            true,  // layout_detection enabled by default
-            false, // ocr_enabled
+            false,
+            true,
+            false,
             OcrMode::Fast,
-            true,  // original_image (no dithering)
-            false, // no_cover_page
-            false, // no_binarization
-            false, // invert_input
+            true,
+            false,
+            false,
+            false,
             Jbig2Mode::Generic,
-            false, // center_margins
-            false, // crop_margins
-            false, // force_crop
-            false, // high_quality_output
-            false, // halftone
-            None,  // djvu_quality (not DjVu)
-            false, // enable_reflow
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            false,
         ));
     }
 
     let parts: Vec<&str> = input.split_whitespace().collect();
     let main_part = parts[0];
 
-    // Standalone flags (same as non-interactive CLI; filtered out before letter-option parsing)
     let has_high_flag = parts
         .iter()
         .any(|&p| p == "--high" || p == "--high-quality");
     let has_unify_flag = parts.iter().any(|&p| p == "--unify");
     let has_halftone_flag = parts.iter().any(|&p| p == "--halftone");
 
-    // Parse main format option
     let (format_num, c_count, has_s_flag, has_u_flag, has_g_flag) = parse_main_format(main_part)?;
 
     if has_halftone_flag && !matches!(format_num, 2 | 4) {
@@ -3499,8 +3240,6 @@ fn parse_format_selection_with_options(
         ));
     }
 
-    // Map the numbered menu to text format
-    // 1: CCITT4, 2: JBIG2, 3: DJVU, 4: truetyping
     let text_format = match format_num {
         1 => "ccitt4".to_string(),
         2 => "jbig2".to_string(),
@@ -3513,9 +3252,7 @@ fn parse_format_selection_with_options(
         }
     };
 
-    // Determine cover format
     let cover_format = if text_format == "djvu" {
-        // Ignore any explicit cover token; no separate cover for DjVu
         CoverFormat::None
     } else if parts.len() > 1 {
         match parts[1] {
@@ -3527,29 +3264,21 @@ fn parse_format_selection_with_options(
         CoverFormat::Jpeg
     };
 
-    // Determine dithering:
-    // ALL formats default to original images (no dithering)
-    // 'c' flag ENABLES image-region dithering (JBIG2/DjVu: Stucki; CCITT4: clustered-dot 4×4 only).
     let enable_dithering = c_count > 0;
 
-    // Parse additional options from the remaining parts
-    // Also extract option letters that might be embedded in the first part (e.g., "1a" means format 1 with option 'a')
     let mut options_parts = Vec::new();
 
-    // Extract option letters from the first part (after the digit)
     let first_part_options: String = main_part.chars().filter(|c| !c.is_ascii_digit()).collect();
     if !first_part_options.is_empty() {
-        // Split individual option letters
         for ch in first_part_options.chars() {
             options_parts.push(ch.to_string());
         }
     }
 
-    // Add remaining parts as options
     let options_start_index = if parts.len() > 1 && matches!(parts[1], "jpeg" | "none") {
-        2 // Skip the cover format
+        2
     } else {
-        1 // Include everything after the format number
+        1
     };
 
     let remaining_parts: Vec<&str> = parts
@@ -3575,7 +3304,6 @@ fn parse_format_selection_with_options(
         enable_reflow,
     ) = parse_options(&options_str)?;
 
-    // Dithered / halftone figure regions require re-encoding (letters may not be in options_str).
     if enable_dithering || has_halftone_flag {
         original_image = false;
     }
@@ -3583,9 +3311,8 @@ fn parse_format_selection_with_options(
     let final_enable_dithering = enable_dithering;
 
     let jbig2_mode = if format_num == 2 {
+        // 'g' is a deliberate no-op alias (generic is the default), kept for option strings in circulation.
         if has_g_flag {
-            // The generic region is the default now, so 'g' is retained as an
-            // explicit no-op for the option strings already in circulation.
             let _ = layout_detection;
             Jbig2Mode::Generic
         } else if has_u_flag || has_unify_flag {
@@ -3599,20 +3326,12 @@ fn parse_format_selection_with_options(
         Jbig2Mode::Generic
     };
 
-    // Determine DjVu quality based on --high flag
     let djvu_quality = if format_num == 3 {
-        // DjVu format
-        if has_high_flag {
-            Some(100) // High quality mode (97 slices)
-        } else {
-            Some(75) // Default quality (85 slices)
-        }
+        if has_high_flag { Some(100) } else { Some(75) }
     } else {
-        None // Not DjVu format
+        None
     };
 
-    // Note: We do not offer "Original+JBIG2" because JBIG2's advantage is its superior dithering.
-    // Using JBIG2 without dithering negates file size benefits and offers no other clear advantage over CCITT4.
     Ok((
         text_format,
         cover_format,
@@ -3636,12 +3355,11 @@ fn parse_format_selection_with_options(
 }
 
 fn parse_main_format(input: &str) -> Result<(u32, usize, bool, bool, bool)> {
-    let c_count = input.chars().filter(|&c| c == 'c').count(); // 'c' enables dithering
-    let has_s_flag = input.contains('s'); // 's' symbol mode for JBIG2 (now the default)
-    let has_u_flag = input.contains('u'); // 'u' enables sym-unify for JBIG2
-    let has_g_flag = input.contains('g'); // 'g' forces the generic region (no symbols)
+    let c_count = input.chars().filter(|&c| c == 'c').count();
+    let has_s_flag = input.contains('s');
+    let has_u_flag = input.contains('u');
+    let has_g_flag = input.contains('g');
 
-    // Extract the numeric part
     let numeric_part: String = input.chars().filter(|c| c.is_ascii_digit()).collect();
     if numeric_part.is_empty() {
         return Err(anyhow!("No format number found"));
@@ -3654,7 +3372,6 @@ fn parse_main_format(input: &str) -> Result<(u32, usize, bool, bool, bool)> {
         ));
     }
 
-    // JBIG2-specific modifiers only work with format 2.
     if (has_s_flag || has_u_flag || has_g_flag) && format_num != 2 {
         return Err(anyhow!(
             "JBIG2 mode flags ('s' for symbol, 'u' for sym-unify, 'g' for generic) are only available with JBIG2 format (2)"
@@ -3686,7 +3403,6 @@ fn parse_options(
 )> {
     let options: Vec<&str> = input.split_whitespace().collect();
 
-    // 'a' now DISABLES layout detection (it's enabled by default)
     let layout_detection = !options.contains(&"a");
     let mut ocr_enabled = false;
     let mut ocr_mode = OcrMode::Fast;
@@ -3709,10 +3425,9 @@ fn parse_options(
             _ => {}
         }
     }
-    // 'c' now selects DITHERED images (quality-vs-size toggle). Original is default.
     let original_image = !options.contains(&"c");
     let no_cover_page = options.contains(&"d");
-    let no_binarization = options.contains(&"i"); // 'i' for image-only (no binarization)
+    let no_binarization = options.contains(&"i");
     let invert_input = options.contains(&"g");
     let center_margins = options.contains(&"m");
     let crop_margins = options.contains(&"w");
@@ -4069,7 +3784,6 @@ mod cli_parser_tests {
         assert!(opts.preserve);
         assert!(!opts.grayscale);
 
-        // Truetyping stays allowed and must not auto-enable grayscale.
         let opts = preserve_args(&["--text-format", "truetyping"])
             .expect("--preserve with truetyping should parse");
         assert!(opts.preserve);
@@ -4169,9 +3883,6 @@ mod cli_parser_tests {
     }
 }
 
-/// The interactive answer to the text-rendering step: `"model"` for bilevel
-/// text from the binarizer model, `"fast"` for the adaptive algorithm,
-/// `"grayscale"` for grayscale/MRC.
 fn parse_binarization_method(input: &str) -> Result<String> {
     let choice = input.split_whitespace().next().unwrap_or("").to_lowercase();
     match choice.as_str() {
@@ -4187,32 +3898,25 @@ fn parse_binarization_method(input: &str) -> Result<String> {
 }
 
 fn parse_file_paths_with_range(input: &str) -> (Vec<String>, Option<String>) {
-    // Split by space to separate files from page range
     let parts: Vec<&str> = input.split_whitespace().collect();
     if parts.is_empty() {
         return (Vec::new(), None);
     }
 
-    // Check if last part looks like a page range (contains numbers and dashes/commas)
     let mut page_range = None;
     let mut file_parts = parts.clone();
 
-    if let Some(last_part) = parts.last() {
-        // Simple heuristic: if it contains digits and page range characters, treat as page range
-        if last_part.chars().any(|c| c.is_ascii_digit())
-            && (last_part.contains('-')
-                || last_part.contains(',')
-                || last_part.chars().all(|c| c.is_ascii_digit()))
-        {
-            // Validate as page range
-            if validate_page_range(last_part).is_ok() {
-                page_range = Some(last_part.to_string());
-                file_parts.pop(); // Remove page range from file parts
-            }
-        }
+    if let Some(last_part) = parts.last()
+        && last_part.chars().any(|c| c.is_ascii_digit())
+        && (last_part.contains('-')
+            || last_part.contains(',')
+            || last_part.chars().all(|c| c.is_ascii_digit()))
+        && validate_page_range(last_part).is_ok()
+    {
+        page_range = Some(last_part.to_string());
+        file_parts.pop();
     }
 
-    // Parse remaining parts as file paths
     let file_input = file_parts.join(" ");
     let files = parse_file_paths(&file_input);
 
@@ -4419,13 +4123,10 @@ fn prompt_target_device(config: &mut PipelineConfig) -> Result<String> {
     }
 }
 
-/// Print why the target prompt could not use an answer, before it asks again.
 fn print_target_error(message: String) {
     println!("{}{}{}", cli_color(COLORS.highlight), message, cli_reset());
 }
 
-/// Apply a chosen target size and its render height to `config`. On a
-/// rejected value, print why and return `false` so the prompt asks again.
 fn apply_target_selection(config: &mut PipelineConfig, selection: TargetSelection) -> bool {
     let applied = match selection.width {
         Some(width) => config
@@ -4442,8 +4143,6 @@ fn apply_target_selection(config: &mut PipelineConfig, selection: TargetSelectio
     apply_render_height(config, selection.height)
 }
 
-/// Set the render height to `height`. On a rejected value, print why and
-/// return `false` so the prompt asks again.
 fn apply_render_height(config: &mut PipelineConfig, height: u32) -> bool {
     if let Err(e) = config.set_high_res_render_height(height) {
         print_target_error(fmt1(&CLI_TEXT.main.target_device_render_height_error, e));
@@ -4476,15 +4175,12 @@ fn handle_png_folder(folder_path: PathBuf) -> Result<Option<(PathBuf, PipelineCo
     );
     println!("{}", CLI_TEXT.main.image_folder_mode_description);
 
-    // Call the image processing function from the library
     run_png_mode(folder_path, None, AppConfig::default())?;
 
-    // Return None to indicate image mode was handled
     Ok(None)
 }
 
 fn handle_pdf_to_png(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>> {
-    // Parse input: "file.pdf [page_range] --pdf-to-png HEIGHT"
     let parts: Vec<&str> = input.split("--pdf-to-png").collect();
     if parts.len() != 2 {
         return Err(anyhow!(
@@ -4495,7 +4191,6 @@ fn handle_pdf_to_png(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>> {
     let file_and_range = parts[0].trim();
     let height_str = parts[1].trim();
 
-    // Parse height
     let height: u32 = height_str
         .parse()
         .map_err(|_| anyhow!("Invalid height: {}. Must be a positive number", height_str))?;
@@ -4504,7 +4199,6 @@ fn handle_pdf_to_png(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>> {
         return Err(anyhow!("Height must be between 100 and 10000 pixels"));
     }
 
-    // Parse file path and page range
     let (files, page_range) = parse_file_paths_with_range(file_and_range);
     if files.is_empty() {
         return Err(anyhow!("No PDF file specified"));
@@ -4528,7 +4222,6 @@ fn handle_pdf_to_png(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>> {
         println!("{}", CLI_TEXT.main.pdf_to_png_mode_all_pages);
     }
 
-    // Call the PDF-to-PNG processing function
     run_pdf_to_png_mode(
         pdf_path,
         page_range,
@@ -4539,12 +4232,10 @@ fn handle_pdf_to_png(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>> {
         None,
     )?;
 
-    // Return None to indicate PDF-to-PNG mode was handled
     Ok(None)
 }
 
 fn handle_pdf_to_images(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>> {
-    // Parse input: "file.pdf [page_range] --pdf-to-images [--no-layout]"
     let parts: Vec<&str> = input.split("--pdf-to-images").collect();
     if parts.len() != 2 {
         return Err(anyhow!(
@@ -4555,10 +4246,8 @@ fn handle_pdf_to_images(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>
     let file_and_range = parts[0].trim();
     let options_str = parts[1].trim();
 
-    // Parse options
     let enable_layout = !options_str.contains("--no-layout");
 
-    // Parse file path and page range
     let (files, page_range) = parse_file_paths_with_range(file_and_range);
     if files.is_empty() {
         return Err(anyhow!("No PDF file specified"));
@@ -4583,25 +4272,22 @@ fn handle_pdf_to_images(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>
         println!("Page range: all pages");
     }
 
-    // Call the PDF-to-Images processing function
     run_pdf_to_images_mode(
         pdf_path,
         page_range,
-        None, // Use default output directory
+        None,
         AppConfig::default(),
         enable_layout,
-        false, // image_only - default to false in interactive mode
+        false,
         false,
         256,
-        None, // default binarization
+        None,
     )?;
 
-    // Return None to indicate PDF-to-Images mode was handled
     Ok(None)
 }
 
 fn handle_images_to_images(input: &str) -> Result<Option<(PathBuf, PipelineConfig)>> {
-    // Parse input: "folder --images-to-images [--no-layout]"
     let parts: Vec<&str> = input.split("--images-to-images").collect();
     if parts.len() != 2 {
         return Err(anyhow!(
@@ -4612,7 +4298,6 @@ fn handle_images_to_images(input: &str) -> Result<Option<(PathBuf, PipelineConfi
     let folder_str = parts[0].trim();
     let options_str = parts[1].trim();
 
-    // Parse options
     let enable_layout = !options_str.contains("--no-layout");
 
     let folder_path = parse_quoted_path(folder_str);
@@ -4642,19 +4327,17 @@ fn handle_images_to_images(input: &str) -> Result<Option<(PathBuf, PipelineConfi
         }
     );
 
-    // Call the Images-to-Images processing function
     run_images_to_images_mode(
         folder_path,
-        None, // Use default output directory
+        None,
         AppConfig::default(),
         enable_layout,
-        false, // image_only - default to false in interactive mode
+        false,
         false,
         256,
-        None, // default binarization
+        None,
     )?;
 
-    // Return None to indicate Images-to-Images mode was handled
     Ok(None)
 }
 
@@ -4669,7 +4352,6 @@ pub fn validate_pdf_file(path: &str) -> Result<()> {
         return Err(anyhow!("Path is not a file: {}", path));
     }
 
-    // Check file extension
     if let Some(ext) = path_buf.extension() {
         if ext.to_string_lossy().to_lowercase() != "pdf" {
             return Err(anyhow!("File is not a PDF: {}", path));
@@ -4678,13 +4360,11 @@ pub fn validate_pdf_file(path: &str) -> Result<()> {
         return Err(anyhow!("File has no extension: {}", path));
     }
 
-    // Check if file is readable and has content
     let metadata = fs::metadata(&path_buf)?;
     if metadata.len() == 0 {
         return Err(anyhow!("PDF file is empty: {}", path));
     }
 
-    // Basic PDF header validation
     let mut file = fs::File::open(&path_buf)?;
     let mut header = [0u8; 5];
     use std::io::Read;
@@ -4698,8 +4378,6 @@ pub fn validate_pdf_file(path: &str) -> Result<()> {
 }
 
 fn validate_page_range(range: &str) -> Result<()> {
-    // Simple validation for page range format
-    // Supports formats like: "1-5", "1,3,5", "1-5,10,15-20"
     for part in range.split(',') {
         let part = part.trim();
         if part.contains('-') {
@@ -4743,15 +4421,12 @@ fn show_system_status() -> Result<()> {
     info_println!("{}", CLI_TEXT.system_status.title);
     info_println!("{}", CLI_TEXT.system_status.divider);
 
-    // OCR Status
     if is_ocr_available() {
         info_println!("{}", CLI_TEXT.system_status.tesseract_found);
     } else {
         info_println!("{}", CLI_TEXT.system_status.tesseract_missing);
     }
 
-    // System info. Refresh memory only — the CPU list is read for its length,
-    // which `cpus()` reports without a full per-process sweep.
     let sys = System::new_with_specifics(
         RefreshKind::nothing()
             .with_memory(MemoryRefreshKind::nothing().with_ram())
@@ -4793,7 +4468,6 @@ fn show_system_status() -> Result<()> {
         )
     );
 
-    // Disk space
     let disks = Disks::new_with_refreshed_list();
     info_println!("{}", CLI_TEXT.main.system_storage);
     for disk in &disks {
@@ -4813,7 +4487,6 @@ fn show_system_status() -> Result<()> {
         );
     }
 
-    // Configuration
     if let Some(config_path) = AppConfig::default_config_path() {
         let config_status = if config_path.exists() {
             CLI_TEXT.main.system_config_found.as_str()
@@ -4844,12 +4517,10 @@ fn determine_output_directory(
         return Ok(output);
     }
 
-    // Use config default if available
     if let Some(ref default_output) = config.default_output {
         return Ok(default_output.clone());
     }
 
-    // Try to find common directory of input files - output to same directory as input
     if !inputs.is_empty() {
         let first_path = PathBuf::from(&inputs[0]);
         if let Some(parent) = first_path.parent() {
@@ -4857,7 +4528,6 @@ fn determine_output_directory(
         }
     }
 
-    // Fallback to current directory
     Ok(PathBuf::from("."))
 }
 
@@ -4909,11 +4579,6 @@ fn generate_output_path(
     output_dir: &PathBuf,
     config: &PipelineConfig,
 ) -> Result<PathBuf> {
-    // If the caller supplied a full file path (has extension), use it as-is.
-    // This is the --gui-worker path where the GUI already generated the filename.
-    // An existing directory is always a directory even if its name contains a dot
-    // (e.g. `mktemp -d` yields `tmp.XXXXXX`) — otherwise we'd try to write the output
-    // file onto the directory and fail at finalize with "Is a directory".
     if output_dir.extension().is_some() && !output_dir.is_dir() {
         return Ok(output_dir.clone());
     }
@@ -4931,19 +4596,16 @@ fn generate_output_path(
         format!("{:04}-{:02}-{:02}_{:02}{:02}{:02}", y, mo, d, h, mi, s)
     };
 
-    // If DJVU is selected, output a .djvu file directly
     if config.text_format() == "djvu" {
         let output_filename = format!("{}_processed_djvu_{}.djvu", input_stem, timestamp);
         return Ok(output_dir.join(output_filename));
     }
 
-    // EPUB: reflowable text-only output
     if config.text_format() == "epub" {
         let output_filename = format!("{}_processed_{}.epub", input_stem, timestamp);
         return Ok(output_dir.join(output_filename));
     }
 
-    // For PDF: stem + timestamp only (no jbig2/ccitt4 format suffix)
     let output_filename = format!("{}_processed_{}.pdf", input_stem, timestamp);
     Ok(output_dir.join(output_filename))
 }
@@ -5019,11 +4681,7 @@ fn build_png_folder_pipeline_config(cli_opts: &CliOptions) -> Result<PipelineCon
     }
 
     if pipeline_config.text_format() == "jbig2" {
-        // The bit-exact generic region is the default. Symbol substitution
-        // compresses scanned text far better, but it is a lossy transform --
-        // near identical glyphs collapse to one shared bitmap, and a wrong
-        // match silently rewrites a word -- so it is opt-in, through
-        // `--sym-unify` (the GUI's checkbox) or `--symbol-mode`.
+        // Symbol substitution is lossy (a wrong match silently rewrites a word), so it stays opt-in.
         let selected_mode = cli_opts.jbig2_mode.clone().unwrap_or(Jbig2Mode::Generic);
         pipeline_config.set_jbig2_mode(selected_mode);
     }
@@ -5062,11 +4720,9 @@ fn resolve_png_folder_output_path(
     generate_output_path(folder_path, &output_dir, config)
 }
 
-/// Check if a PDF file has OCR/text layers by sampling pages
 async fn check_pdf_ocr_layer(pdf_path: &PathBuf) -> Result<bool> {
     use std::sync::Arc;
 
-    // Read PDF bytes
     let pdf_bytes = std::fs::read(pdf_path).map_err(|e| anyhow!("Failed to read PDF: {}", e))?;
     let pdf_bytes = Arc::from(pdf_bytes.into_boxed_slice());
 
@@ -5311,7 +4967,6 @@ fn process_single_file(
     output_path: PathBuf,
     config: PipelineConfig,
 ) -> Result<()> {
-    // Clone config so we can log settings after processing completes.
     let log_config = config.clone();
     let original_size = fs::metadata(&input_path).map(|m| m.len()).unwrap_or(0);
     let mut log_options = history_log::from_pipeline_config(&log_config);
@@ -5326,13 +4981,11 @@ fn process_single_file(
         eprintln!("{}", fmt1(&CLI_TEXT.main.history_log_warning, err));
     }
 
-    // Subscribe first, then spawn so we don't miss early events.
     let manager = progress::get_progress_manager();
     let receiver = manager.subscribe();
     let task_id =
         progress::spawn_file_processing_task(input_path.clone(), output_path.clone(), config);
 
-    // CLI always uses a line-by-line color stream. GUI has a separate renderer.
     let mut progress_error: Option<anyhow::Error> = None;
     let mut stage_snapshot = CliStageSnapshot::default();
     let mut last_status_lines: Option<(String, String, String)> = None;
@@ -5348,8 +5001,6 @@ fn process_single_file(
                     emit_cli_stage_progress(&mut stage_snapshot, m);
                 }
 
-                // Stage lines are emitted from metrics above. Avoid duplicate aggregate bars
-                // and duplicate encode lines from writer-actor append notifications.
                 if matches!(
                     status,
                     lege::progress::ProcessingStatus::LayoutProgress { .. }
@@ -5431,7 +5082,6 @@ fn process_single_file(
         return Err(err);
     }
 
-    // Record processing outcome in log history (best-effort, non-fatal on error).
     let compressed_size = fs::metadata(&output_path).map(|m| m.len()).unwrap_or(0);
     let page_range_used = log_config.page_range().is_some();
 

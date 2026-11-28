@@ -1,25 +1,12 @@
-//! Word segmentation within a row.
-//!
-//! Splits a row into "graphical words" — horizontal slices separated by
-//! blank-column gaps wide enough to be word breaks rather than inter-character
-//! spacing. The word-gap threshold is derived from the row's text height so it
-//! scales with the rendered glyph size. No recognized text is required; each
-//! span is a bitmap slice carrying only its source rectangle.
-
 use super::analyze::{self, blank_threshold};
 use super::config::RasterReflowConfig;
 use super::types::{PxRect, SourcePageImage, TextRow, WordSpan};
 
-/// The minimum blank-column run (px) that separates two words in a row of the
-/// given text height.
 pub fn word_gap_threshold(text_height: u32, cfg: &RasterReflowConfig) -> u32 {
     let rel = ((text_height as f32) * cfg.word_gap_factor).round() as u32;
     rel.max(cfg.min_word_gap)
 }
 
-/// Segment a row into word spans, left-to-right. Punctuation and accents stay
-/// attached to their neighbour because only gaps `>= word_gap_threshold` break a
-/// word; narrower (character) gaps are bridged.
 pub fn detect_words(
     page: &SourcePageImage,
     row: &TextRow,
@@ -31,9 +18,7 @@ pub fn detect_words(
     let blank = blank_threshold(&vproj, cfg.blank_ink_frac);
 
     let gap = word_gap_threshold(row.text_height, cfg);
-    // Bridge gaps strictly narrower than a word gap (i.e. character spacing).
     let min_gap = gap.saturating_sub(1);
-    // Keep even single-glyph words (e.g. "I", "a").
     let min_len = 1u32;
 
     let bands = analyze::find_bands(&vproj, blank, min_gap, min_len);
@@ -92,7 +77,6 @@ mod tests {
     use super::*;
     use image::{GrayImage, Luma};
 
-    /// Build a single-row page where ink columns are given as `[start,end)` runs.
     fn row_page(w: u32, h: u32, runs: &[(u32, u32)]) -> SourcePageImage {
         let mut img = GrayImage::from_pixel(w, h, Luma([255]));
         for &(x0, x1) in runs {
@@ -135,19 +119,12 @@ mod tests {
     #[test]
     fn word_gap_threshold_scales_with_height() {
         let c = cfg();
-        // 0.45 * 20 = 9
         assert_eq!(word_gap_threshold(20, &c), 9);
-        // floor at min_word_gap
         assert_eq!(word_gap_threshold(2, &c), 3);
     }
 
     #[test]
     fn splits_words_on_wide_gaps_bridges_char_gaps() {
-        // text height 20 → word gap threshold 9. Glyphs separated by 2px (chars)
-        // form a word; a 12px gap separates two words.
-        // word A: 0..4, 6..10, 12..16  (char gaps of 2 bridged)
-        // gap of 12
-        // word B: 28..32, 34..38
         let page = row_page(50, 20, &[(0, 4), (6, 10), (12, 16), (28, 32), (34, 38)]);
         let words = detect_words(&page, &row(50, 20), 0, &cfg());
         assert_eq!(words.len(), 2);

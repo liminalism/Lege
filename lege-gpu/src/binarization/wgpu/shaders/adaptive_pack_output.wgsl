@@ -1,7 +1,3 @@
-// Pack u32-per-pixel output (values 0 or 255) into byte-per-pixel packed buffer.
-// Each thread processes 4 consecutive pixels → 1 output u32 (little-endian bytes).
-// Reuses the existing BinarizeParams uniform so no separate uniform buffer is needed.
-
 struct BinarizeParams {
     width: u32, height: u32, mode: u32, invert_output: u32,
     fixed_threshold: u32, sauvola_window: u32, bg_window: u32, otsu_threshold: u32,

@@ -1,29 +1,9 @@
-//! Raster text → per-document glyph font (the `truetyping` text format).
-//!
-//! A printed book sets its text in a handful of typefaces, so the connected
-//! components of its binarized pages cluster into a modest set of glyph
-//! shapes. This module keeps one document-wide [`GlyphDictionary`] of those
-//! shapes, matches every page's components against it, and records where each
-//! glyph occurs. At the end of the document the dictionary becomes an embedded
-//! TrueType program and each page's text becomes a PDF text object that draws
-//! it — instead of a JBIG2 or CCITT raster.
-//!
-//! Glyph ids are shapes. When OCR ran, each page's recognized words are
-//! aligned with its glyph placements ([`GlyphDictionary::record_text`]) and
-//! the font gets a ToUnicode CMap from the resulting votes, so the visible
-//! text is also the searchable text and no invisible OCR layer is needed.
-//!
-//! Prototypes are majority votes over every instance matched to them, so
-//! scanning noise averages out; matching tolerates edge noise but rejects
-//! structural differences (a missing crossbar, serif or dot). Outlines trace
-//! the pixel edges of the prototype (a valid TrueType "staircase" outline
-//! that renders bit-exact at source resolution); a curve-fitting vectorizer
-//! is the next stage and nothing downstream of [`GlyphOutline`] has to change
-//! for it.
-//!
-//! The clustering kernel is jbig2enc-rust's: `analyze_page` for components and
-//! the SIMD alignment [`Comparator`] for similarity, the same code that drives
-//! JBIG2 symbol mode.
+//! Raster text -> per-document glyph font (the `truetyping` text format). Components of the
+//! binarized pages cluster into one document-wide dictionary; prototypes are majority votes over
+//! their instances. Matching tolerates edge noise but rejects structural differences (a missing
+//! crossbar, serif or dot). When OCR ran, words are aligned with placements and the font gets a
+//! ToUnicode CMap, so no invisible OCR layer is needed. Clustering is jbig2enc-rust's
+//! (`analyze_page`, SIMD `Comparator`), the same code as JBIG2 symbol mode.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher, Hash, Hasher};
@@ -46,85 +26,33 @@ use crate::truetype_writer::{
     GlyphComponent, GlyphOutline, OutlinePoint, TrueTypeSpec, build_truetype,
 };
 
-/// Font units per source pixel. With 1000 units per em this makes one em
-/// 62.5 source pixels; a line's text matrix scale is therefore
-/// `EM_PIXELS × (points per pixel)`.
-///
-/// The em is about twice the real type size of body text on a 2400-pixel
-/// page, which keeps text extractors' font-size-relative heuristics sane:
-/// poppler treats a glyph starting within 0.1 em of the previous one as
-/// overprinted duplicate text and breaks the word there, and breaks words
-/// at gaps over 0.1 em. At 62.5 pixels per em those thresholds are 6 pixels,
-/// above any glyph advance and below any word space.
+// 1 em = 62.5 px: poppler breaks words at gaps and overprints under 0.1 em, between glyph advance and word space.
 pub const UNITS_PER_PIXEL: i32 = 16;
 pub const UNITS_PER_EM: u16 = 1000;
-/// Source pixels per em (`UNITS_PER_EM / UNITS_PER_PIXEL`).
 pub const EM_PIXELS: f64 = UNITS_PER_EM as f64 / UNITS_PER_PIXEL as f64;
-/// Largest glyph dimension (pixels) whose outline coordinates fit `i16`.
 pub const MAX_GLYPH_PIXELS: usize = (i16::MAX as usize) / (UNITS_PER_PIXEL as usize);
-/// Contours a component's outline may have and still be a valid simple
-/// glyph, and points it may have. The `glyf` format allows `i16::MAX`
-/// contours and `u16::MAX` points; half of each leaves room for the
-/// prototype's majority shape drifting from the instance that created it.
+// Half the glyf limits: room for the majority shape to drift from the founding instance.
 pub const MAX_GLYPH_CONTOURS: usize = i16::MAX as usize / 2;
 pub const MAX_GLYPH_POINTS: usize = u16::MAX as usize / 2;
-/// Glyph ids are 16-bit CIDs; id 0 is `.notdef`.
 pub const MAX_GLYPHS: usize = u16::MAX as usize;
-/// Prototypes one dictionary may hold: what is left of a font's glyph ids
-/// once `.notdef` and the word space are taken. A document that needs more
-/// starts another dictionary, and its later pages draw from another font.
 pub const MAX_PROTOTYPES: usize = MAX_GLYPHS - FIRST_SHAPE_GID as usize;
-/// Glyph id of the blank word-space glyph.
 pub const SPACE_GID: u16 = 1;
-/// Advance of the space glyph, font units (a quarter em).
 pub const SPACE_ADVANCE: u16 = 250;
-/// Glyph id of dictionary prototype 0; prototype `i` is `i + FIRST_SHAPE_GID`.
 pub const FIRST_SHAPE_GID: u32 = 2;
 
-/// PostScript name of the embedded glyph font.
 pub const FONT_NAME: &str = "LegeGlyphs";
 
-/// Width/height slack (pixels) when looking for a matching prototype; grows
-/// by one per 16 pixels of glyph size. Narrowing it does not make matching
-/// safer: the search keeps the best candidate it is offered, so excluding the
-/// right prototype only hands the instance to the next best wrong one.
+// Narrowing is not safer: the best offered candidate wins, so excluding the right one hands the instance to a worse one.
 const DIM_LIMIT: u32 = 2;
-/// Alignment search radius (pixels) passed to the comparator.
 const SHIFT_LIMIT: i32 = 2;
-/// An occurrence whose baseline offset differs from its prototype's becomes
-/// a *position variant*: a composite glyph of the same shape at that exact
-/// offset. Every occurrence then sits where it was scanned while the shared
-/// outline remains deduplicated. The variant also avoids text rise, which
-/// keeps each line one string and keeps text extractors from breaking lines
-/// at rise changes.
-///
-/// Variants whose offset differs from the root's by more than this many
-/// pixels (or half the frame height, whichever is larger) are a different
-/// *character position* — the tittle of an `i` rather than a full stop, an
-/// apostrophe rather than a comma — and keep their own text votes.
+// Beyond this offset a position variant is a different character (tittle vs full stop) with its own text votes.
 const SEMANTIC_RISE_MIN_PX: i32 = 4;
-/// One vote from a word whose glyph cells and characters match one to one.
-/// Exact and loose votes are counted apart, each in its own half of a
-/// `u64` tally (see [`text_score`]).
+// Exact and loose votes share one u64: high and low halves (see text_score).
 const EXACT_ALIGNMENT_WEIGHT: u64 = 1 << 32;
-/// One vote from a word whose characters had to be shared out over its
-/// cells.
 const LOOSE_ALIGNMENT_WEIGHT: u64 = 1;
-/// How much one exact vote counts against loose ones when a glyph's text is
-/// decided. Loose alignments mislabel neighbours when OCR and segmentation
-/// disagree on where a word's pieces are, and a rare letter's few exact
-/// votes must not be outvoted by them.
+// Loose alignments mislabel neighbours when OCR and segmentation disagree.
 const EXACT_VOTE_FACTOR: u64 = 4;
 
-/// The weight of `text`'s tally, kept as exact and loose vote counts (see
-/// [`EXACT_ALIGNMENT_WEIGHT`]), when a glyph's text is decided.
-///
-/// A loose alignment's empty reading only says the word ran out of
-/// characters before its cells, not that the piece carries no text, so it
-/// weighs nothing: it still maps a glyph no word ever read (a broken
-/// letter's smaller piece) to no text, but never outweighs a reading.
-/// Counted, such votes beat the full stop on an 886-page scan (3609 to 616)
-/// and every full stop vanished from its text.
 fn text_score(text: &str, tally: u64) -> u64 {
     let exact = tally >> 32;
     let loose = tally & u64::from(u32::MAX);
@@ -134,27 +62,17 @@ fn text_score(text: &str, tally: u64) -> u64 {
         EXACT_VOTE_FACTOR * exact + loose
     }
 }
-/// Gaps beyond twice the page's typical letter gap plus this are word spaces.
 const LETTER_GAP_SLACK_PX: i32 = 3;
 
-/// Largest component side (pixels) eligible to become a font glyph. Larger
-/// connected components (illustrations, frames, page-wide rules) are painted
-/// into [`PageGlyphRuns::residual`] instead so they neither inflate the font's
-/// bounding box nor spend outline-fitting time on non-text art.
+// Larger components go to the residual raster: they would inflate the font bbox and waste fitting time.
 const MAX_COMPONENT_SIDE_PX: usize = 512;
 
-/// Whether a component can become a valid simple TrueType glyph: it must fit
-/// the glyph size cap, the outline coordinate range, and the `glyf`
-/// contour/point counts. Nothing that fails this is dropped — the page keeps
-/// it in a lossless residual raster instead (see [`PageGlyphRuns::residual`]).
 fn component_fits(bitmap: &BitImage) -> bool {
     let limit = MAX_COMPONENT_SIDE_PX.min(MAX_GLYPH_PIXELS);
     if bitmap.width > limit || bitmap.height > limit {
         return false;
     }
-    // Every traced point sits on a boundary edge and every boundary edge
-    // borders an ink pixel, so 4 · (ink pixels) bounds the point count and
-    // the pixel count bounds the ink. Small components need no tracing.
+    // Each traced point borders an ink pixel, so 4 x pixels bounds the point count.
     if bitmap.width * bitmap.height * 4 <= MAX_GLYPH_POINTS {
         return true;
     }
@@ -163,35 +81,20 @@ fn component_fits(bitmap: &BitImage) -> bool {
         && loops.iter().map(Vec::len).sum::<usize>() <= MAX_GLYPH_POINTS
 }
 
-/// Largest ink area (pixels) of a speck at `dpi`: 12 at 240 dpi, 3 at 120.
-/// A full stop in body text is bigger, and specks scale with the square of
-/// the resolution.
 fn speck_area(dpi: i32) -> usize {
+    // 12 px at 240 dpi, 3 at 120; a full stop in body text is bigger.
     (dpi * dpi / 4800).max(1) as usize
 }
 
-/// Ink area (pixels) below which nothing is printed matter wherever it
-/// sits: 2 at 240 dpi, 3 at 300, the rule cjb2 applies at 300 dpi. 0 at
-/// 120 dpi, where a two-pixel mark can be a full stop.
 fn tiny_area(dpi: i32) -> usize {
+    // cjb2's rule; 0 at 120 dpi, where a two-pixel mark can be a full stop.
     (dpi * dpi / 24000) as usize
 }
 
-/// How far (pixels) a speck must be from any other ink to be one: about
-/// 1.3 mm. A tittle sits closer to its stem, a full stop to its word, and
-/// the dots of a halftone to each other.
 fn speck_gap(dpi: i32) -> i32 {
     (dpi / 20).max(3)
 }
 
-/// Paper grain the binarizer kept: a component of at most [`speck_area`]
-/// ink pixels, no more than a quarter the size of the page's typical
-/// component (`typical`, the upper-quartile box side), with no other ink
-/// within [`speck_gap`] of its box. Text has no such marks, and a font that
-/// keeps them is mostly specks: on a 240-dpi book scan three shapes in four
-/// were used once. Dense marks (halftone dots, a dotted rule) have
-/// neighbours and stay; a lone small letter on an otherwise empty page is
-/// its own typical size and stays too.
 fn is_speck(page: &BitImage, bitmap: &BitImage, bbox: &BBox, dpi: i32, typical: i32) -> bool {
     let area = bitmap.count_ones();
     if area == 0 || area > speck_area(dpi) {
@@ -221,7 +124,6 @@ fn is_speck(page: &BitImage, bitmap: &BitImage, bbox: &BBox, dpi: i32, typical: 
     true
 }
 
-/// Paint a component's ink into a page-sized 8-bit raster (0 = ink).
 fn paint_residual(buf: &mut [u8], pw: usize, ph: usize, bitmap: &BitImage, x0: i32, y0: i32) {
     for y in 0..bitmap.height {
         let py = y0 + y as i32;
@@ -240,40 +142,17 @@ fn paint_residual(buf: &mut [u8], pw: usize, ph: usize, bitmap: &BitImage, x0: i
     }
 }
 
-/// The baseline offset beyond which a variant is a different character
-/// position rather than the same character wobbling.
 fn semantic_rise_limit(frame_h: usize) -> i32 {
     (frame_h as i32 / 2).max(SEMANTIC_RISE_MIN_PX)
 }
 
-/// Whether two pieces that overlap horizontally sit one above the other
-/// (the stem and dot of an `i`, a letter and its accent, the halves of a
-/// letter broken across) rather than side by side: their rows overlap by at
-/// most a third of the shorter one's height. Boxes are `top..bottom` rows,
-/// y down. A kerned comma after `]` or `y`, or a full stop tucked under an
-/// overhanging `f`, overlaps its neighbour in columns but shares its rows,
-/// and must stay its own character: as part of a compound it lost its text
-/// to the larger piece.
 fn stacked(top_a: i32, bottom_a: i32, top_b: i32, bottom_b: i32) -> bool {
     let overlap = bottom_a.min(bottom_b) - top_a.max(top_b);
     let shorter = (bottom_a - top_a).min(bottom_b - top_b);
+    // A kerned comma after `]` or a full stop under an `f` overlaps in columns but must stay its own character.
     overlap * 3 <= shorter
 }
 
-/// Share a word's `chars` out over fewer cells, in order, each cell taking
-/// one to three characters, so that each cell's width best matches the
-/// widths its characters typically run (`width_of`, learned from exact
-/// alignments; a character not seen yet counts as the word's average). The
-/// expected widths are scaled to the word's own total, so type size does
-/// not matter. `None` when the cells cannot hold the characters or no width
-/// is known yet.
-///
-/// Touching letters are one component, so in a heavy or tightly set scan
-/// most loose words are one cell short. Spreading characters evenly over
-/// the word's span put the extra letter in the wrong cell whenever the
-/// letters' widths differ: "Iron" set as "Ir", "o", "n" was read "I", "ro",
-/// "n", and every cell after the pair voted one letter off. On an 886-page
-/// scan two words in five were one cell short.
 #[allow(
     clippy::excessive_nesting,
     reason = "dynamic program over cells x characters x characters per cell; the triple loop is the recurrence"
@@ -298,23 +177,17 @@ fn share_by_width(
     let total: f32 = widths.iter().map(|&w| w.max(1) as f32).sum();
     let expected_sum = expected.iter().sum::<f32>().max(1.0);
     let scale = total / expected_sum;
-    // A word box that clipped off an edge letter leaves fewer cells than
-    // characters with a total width far narrower than the characters' normal
-    // widths; scaling down unconditionally would stuff two letters into one
-    // normal-width cell ("the" -> ["t", "he"]).
     if n == 1 && m > 1 && !(0.72..=1.40).contains(&scale) {
         return None;
     }
+    // A clipped word box leaves fewer cells than characters; scaling down would pack two letters per cell.
     if known_count * 2 >= m && scale < 0.65 {
         return None;
     }
-    // prefix[j]: scaled expected width of the first `j` characters.
     let mut prefix = vec![0.0f32; m + 1];
     for (j, w) in expected.iter().enumerate() {
         prefix[j + 1] = prefix[j] + w * scale;
     }
-    // cost[i][j]: least mismatch putting the first `j` characters in the
-    // first `i` cells; take[i][j]: how many the i-th cell took.
     let mut cost = vec![vec![f32::INFINITY; m + 1]; n + 1];
     let mut take = vec![vec![0usize; m + 1]; n + 1];
     cost[0][0] = 0.0;
@@ -346,7 +219,7 @@ fn share_by_width(
     Some(texts)
 }
 
-/// Printed ligatures, longest first: each is one glyph for its characters.
+// Longest first (ffi before fi).
 const LIGATURES: &[&[&str]] = &[
     &["f", "f", "i"],
     &["f", "f", "l"],
@@ -355,18 +228,11 @@ const LIGATURES: &[&[&str]] = &[
     &["f", "l"],
 ];
 
-/// `chars` regrouped so that exactly `cells` tokens remain, by reading some
-/// of its `f` sequences as printed ligatures (longest first), or `None`
-/// when no choice of ligatures gives that count. A book that prints `fi`,
-/// `fl` and `ff` as one glyph otherwise never aligns a word containing one
-/// exactly: on an 886-page scan those words were one in eight of the words
-/// its text lost, the ligature reading as its last letter or its first.
 fn ligature_tokens(chars: &[String], cells: usize) -> Option<Vec<String>> {
     fn split(chars: &[String], cells: usize, out: &mut Vec<String>) -> bool {
         if chars.is_empty() {
             return cells == 0;
         }
-        // Every token takes at least one character and at most three.
         if cells == 0 || chars.len() > 3 * cells || chars.len() < cells {
             return false;
         }
@@ -390,7 +256,6 @@ fn ligature_tokens(chars: &[String], cells: usize) -> Option<Vec<String>> {
     split(chars, cells, &mut out).then_some(out)
 }
 
-/// One recognized word on a page, in the page's pixel space (y down).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextWord {
     pub text: String,
@@ -400,18 +265,14 @@ pub struct TextWord {
     pub y1: f32,
 }
 
-/// A placed glyph's pixel box on a page, for text alignment.
 #[derive(Clone, Copy, Debug)]
 struct GlyphBox {
     glyph: u32,
-    /// Index of this placement in the page's glyphs, read line by line: how
-    /// `record_text` finds the occurrence again to give it its own CID.
     slot: usize,
     x0: i32,
     x1: i32,
     top: i32,
     bottom: i32,
-    /// Frame area: the largest glyph of a cell carries the cell's text.
     area: u32,
 }
 
@@ -424,13 +285,8 @@ impl GlyphBox {
     }
 }
 
-/// A cell of a word: `(x0, x1, glyphs)`, the glyphs stacked on one another
-/// over that horizontal extent.
 type StackedCell = (i32, i32, Vec<GlyphBox>);
 
-/// A word sits on one text line; discard any stray mark from a
-/// neighbouring line so cross-line glyphs never stack into a cell.
-/// `line_members` pairs each glyph with its line and must not be empty.
 fn keep_majority_line(line_members: &mut Vec<(usize, GlyphBox)>) {
     let first_line = line_members[0].0;
     if !line_members.iter().any(|(l, _)| *l != first_line) {
@@ -448,10 +304,6 @@ fn keep_majority_line(line_members: &mut Vec<(usize, GlyphBox)>) {
     }
 }
 
-/// Cells: runs of glyphs whose horizontal extents overlap by at
-/// least half the narrower one and that are stacked, as
-/// `merge_stacked` groups them. `members` come sorted by `(x0, x1)`; the
-/// cells are returned in the same order.
 fn stacked_cells(members: Vec<GlyphBox>) -> Vec<StackedCell> {
     let mut cells: Vec<StackedCell> = Vec::new();
     for b in members {
@@ -473,8 +325,6 @@ fn stacked_cells(members: Vec<GlyphBox>) -> Vec<StackedCell> {
     cells
 }
 
-/// Fewer cells than characters: each character goes to the cell under it.
-/// The word's cells span `span` pixels from `x0`.
 fn chars_to_cells_under_them(
     cells: &[StackedCell],
     chars: &[String],
@@ -495,7 +345,6 @@ fn chars_to_cells_under_them(
     cell_text
 }
 
-/// The index of the cell whose centre is nearest `cx` (the first of equals).
 fn nearest_cell(cells: &[StackedCell], cx: f32) -> usize {
     (0..cells.len())
         .min_by(|&a, &b| {
@@ -506,9 +355,6 @@ fn nearest_cell(cells: &[StackedCell], cx: f32) -> usize {
         .unwrap_or(0)
 }
 
-/// More cells than characters: each cell goes to the character under it;
-/// where several cells land on one character the largest carries it. The
-/// word's cells span `span` pixels from `x0`.
 fn cells_to_chars_under_them(
     cells: &[StackedCell],
     chars: &[String],
@@ -536,8 +382,6 @@ fn cells_to_chars_under_them(
     cell_text
 }
 
-/// Give the occurrences queued in `remap` as `(slot, glyph)` their own
-/// glyph ids; slots count the page's glyphs line by line.
 fn apply_glyph_remap(lines: &mut [GlyphLine], mut remap: Vec<(usize, u32)>) {
     if remap.is_empty() {
         return;
@@ -558,8 +402,6 @@ fn apply_glyph_remap(lines: &mut [GlyphLine], mut remap: Vec<(usize, u32)>) {
     }
 }
 
-/// A word's characters as the units glyphs are matched to: whitespace
-/// dropped, combining marks folded into the character before them.
 fn word_characters(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for ch in text.chars() {
@@ -578,77 +420,53 @@ fn word_characters(text: &str) -> Vec<String> {
     out
 }
 
-/// One glyph occurrence on a page, in page pixel coordinates (y down).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlyphInstance {
-    /// Index into the dictionary (glyph id = index + `FIRST_SHAPE_GID`).
     pub glyph: u32,
-    /// Top-left of the placed prototype bitmap.
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
 }
 
-/// A glyph placed on a text line: horizontal position plus the vertical
-/// correction against the prototype's own baseline offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacedGlyph {
     pub glyph: u32,
-    /// Left edge, page pixels.
     pub x: i32,
-    /// The glyph's advance, page pixels: its frame width plus the typical
-    /// gap to the next glyph.
     pub width: u32,
-    /// Pixels to raise this occurrence relative to where the font's baseline
-    /// would put it (negative lowers it). Zero for a consistent glyph.
+    // Pixels above the font baseline (negative lowers); group_lines first stores the glyph's own descent.
     pub rise_px: i32,
 }
 
-/// One text line: its baseline (page pixel row, y down) and the glyphs on it
-/// in left-to-right order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GlyphLine {
     pub baseline_y: i32,
     pub glyphs: Vec<PlacedGlyph>,
 }
 
-/// A page's components and its frame, computed without the dictionary.
 pub struct PageAnalysis {
     shapes: Vec<(BitImage, BBox, ShapeFeatures)>,
-    /// Components that cannot become valid glyphs, as a page-sized 8-bit
-    /// raster (0 = ink) in the page's own pixel space.
     residual: Option<Vec<u8>>,
     residual_components: usize,
-    /// Isolated specks dropped before matching (see [`is_speck`]).
     specks: usize,
     frame: PageFrame,
     components: Duration,
     frame_time: Duration,
     features_time: Duration,
-    /// Median component size (the larger of width and height) in pixels: how
-    /// big this page's type is in the raster the outlines are traced from.
     median_size: u32,
 }
 
 impl PageAnalysis {
-    /// Components found on the page, an upper bound on the prototypes it can
-    /// add to a dictionary.
     pub fn shape_count(&self) -> usize {
         self.shapes.len()
     }
 
-    /// Segment a binarized page (1 = ink) into components and find which way
-    /// its text reads and how far its lines are off level.
     pub fn of(page: &BitImage, dpi: i32) -> Self {
         let started = Instant::now();
-        // losslevel 1: erase isolated specks of at most `dpi²/20000 − 1`
-        // pixels (one pixel at ~220 dpi). Everything else becomes a glyph.
+        // losslevel 1 erases isolated specks of at most dpi^2/20000 - 1 px.
         let cc = analyze_page(page, dpi.max(72), 1);
         let shapes = cc.extract_shapes();
         drop(cc);
-        // A component that cannot become a valid glyph is not dropped: it
-        // goes into a lossless residual raster the page draws under its text.
         let (pw, ph) = (page.width, page.height);
         let mut residual: Option<Vec<u8>> = None;
         let mut residual_components = 0usize;
@@ -676,8 +494,6 @@ impl PageAnalysis {
             })
             .collect();
         let components = started.elapsed();
-        // Components are turned upright (losslessly) and their positions
-        // levelled against this frame, so every line is horizontal.
         let started = Instant::now();
         let frame = detect_frame(&shapes, page.width as u32, page.height as u32);
         let frame_time = started.elapsed();
@@ -687,9 +503,6 @@ impl PageAnalysis {
             .collect();
         sizes.sort_unstable();
         let median_size = sizes.get(sizes.len() / 2).copied().unwrap_or(0);
-        // Rotation and feature extraction do not need the shared dictionary.
-        // Do them while other pages are still rendering/analysing instead of
-        // holding the document-wide matching lock for every pixel walk.
         let started = Instant::now();
         let shapes = shapes
             .into_par_iter()
@@ -714,35 +527,18 @@ impl PageAnalysis {
         }
     }
 
-    /// How tall this page's type is, in the pixels the outlines come from.
-    /// Zero on a page with no components.
     pub fn median_size(&self) -> u32 {
         self.median_size
     }
 }
 
-/// A page's text as glyph placements, ready for the PDF artifact adapter.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageGlyphRuns {
-    /// The upright, straightened frame the lines are placed in.
     pub frame: PageFrame,
     pub lines: Vec<GlyphLine>,
-    /// Total glyph occurrences on the page.
     pub glyph_count: usize,
-    /// Which dictionary these glyph ids index. One TrueType font holds
-    /// 65536 ids, so a document with more shapes than that keeps several
-    /// dictionaries and a page draws from exactly one.
     pub bank: u16,
-    /// Ink no glyph can carry (a page rule wider than a glyph may be, a
-    /// connected grid with more contours than `glyf` can index), as a
-    /// page-sized 8-bit raster (0 = ink) in the same pixel space as the
-    /// page this was traced from. The PDF draws it as an image under the
-    /// text, so nothing on the page is lost.
     pub residual: Option<Arc<[u8]>>,
-    /// Glyphs that begin a recognized word, as positions in reading order
-    /// over `lines` (sorted). Filled by [`GlyphDictionary::record_text`];
-    /// empty when the page had no words. A word break there gets a space
-    /// even when the gap is narrower than a word space usually is.
     pub word_starts: Vec<usize>,
 }
 
@@ -752,66 +548,28 @@ impl PageGlyphRuns {
     }
 }
 
-/// A dictionary entry.
-///
-/// Every prototype has a fixed *frame*: the bitmap rectangle of its first
-/// instance. Placements on pages, the glyph's advance and its baseline
-/// offset are all expressed against that frame, so the shape inside it can
-/// keep improving while pages are already written. The shape is a vote map:
-/// every matched instance, aligned by the comparator, adds one vote to each
-/// of its ink pixels; the prototype's bitmap is the majority of those votes.
-/// The map is padded by [`FRAME_PAD`] on each side so instances that are a
-/// little larger or shifted still land in it.
 #[derive(Clone, Debug)]
 struct Prototype {
     frame_w: usize,
     frame_h: usize,
-    /// Ink votes over the padded frame, row-major,
-    /// `(frame_w + 2·PAD) × (frame_h + 2·PAD)`; frame origin at `(PAD, PAD)`.
     votes: Vec<u16>,
-    /// Instances folded into `votes` (saturates with `u16` votes).
     uses: u32,
-    /// The bitmap new instances are compared against: the current majority
-    /// shape, cropped to its ink, plus its top-left in frame coordinates.
     matcher: BitImage,
     matcher_offset: (i32, i32),
-    /// Ink pixels in `matcher`.
     black: u32,
-    /// `matcher`'s ink per row and column, the cheap pre-check.
     profile: InkProfile,
-    /// Whether `matcher`'s strokes have an interior (tolerant gate eligibility).
     stroked: bool,
-    /// Counters `matcher` encloses (see [`holes`]). The tolerant gate only
-    /// folds shapes that enclose the same number.
     counters: u32,
-    /// Pixels the frame's bottom edge sits below the text baseline
-    /// (positive = descender): the lower median over the glyph's instances on
-    /// the page that created it, fixed once that page is placed.
+    // Pixels the frame bottom sits below the baseline (positive = descender), fixed once placed.
     descent: Option<i32>,
-    /// Advance in pixels: the frame width plus the median gap to the next
-    /// glyph on the same line, fixed with `descent`. Later occurrences then
-    /// need no `TJ` adjustment.
     advance: Option<u32>,
-    /// `uses` at which the matcher is next rebuilt from the votes.
     next_refresh: u32,
-    /// Set when this prototype turned out to be another one's shape: the
-    /// target index and where the target's frame origin sits in this frame.
-    /// The glyph then renders as a composite of the target; its own frame,
-    /// advance and descent stay as pages already reference them.
     alias: Option<(u32, i32, i32)>,
-    /// Set when this prototype exists only to give one shape a second text
-    /// identity (an `O` and a `0` with the same outline): it renders as the
-    /// shape it aliases but keeps its own text votes.
     text_variant: bool,
-    /// Non-empty for a *compound*: pieces stacked on one another within a
-    /// line (the stem and dot of an `i`, a letter and its accent) that pages
-    /// place as one glyph. Each entry is a part prototype and where its
-    /// frame origin sits in this frame. Renders as a composite of the parts.
     parts: Vec<(u32, i32, i32)>,
 }
 
-/// Padding around a prototype frame in its vote map. Must cover the largest
-/// size difference plus alignment shift a matching instance can have.
+// Must cover the largest size difference plus shift (DIM_LIMIT, SHIFT_LIMIT) of a matching instance.
 const FRAME_PAD: usize = 6;
 impl Prototype {
     #[cfg(test)]
@@ -853,9 +611,6 @@ impl Prototype {
         }
     }
 
-    /// The same shape as `root` (prototype `root_idx`) sitting `descent`
-    /// pixels below the baseline instead of where the root sits. Renders as
-    /// a composite of the root and is never matched against.
     fn position_variant(root: &Prototype, root_idx: u32, descent: i32) -> Self {
         Self {
             frame_w: root.frame_w,
@@ -877,9 +632,6 @@ impl Prototype {
         }
     }
 
-    /// A compound of `parts` (prototype, frame origin in the compound's
-    /// frame) with the given frame size. `descent` and `advance` stay `None`
-    /// so `fix_new_prototype_metrics` computes both on the compound's first page.
     fn compound(frame_w: usize, frame_h: usize, parts: Vec<(u32, i32, i32)>) -> Self {
         Self {
             frame_w,
@@ -901,7 +653,6 @@ impl Prototype {
         }
     }
 
-    /// Owns an outline: neither an alias nor a compound.
     fn is_simple(&self) -> bool {
         self.alias.is_none() && self.parts.is_empty()
     }
@@ -914,8 +665,6 @@ impl Prototype {
         self.frame_h + 2 * FRAME_PAD
     }
 
-    /// Fold an instance in. `origin` is the instance bitmap's top-left in
-    /// frame coordinates; pixels outside the padded frame are dropped.
     fn accumulate(&mut self, instance: &BitImage, origin: (i32, i32)) {
         if self.uses >= u16::MAX as u32 {
             return;
@@ -935,8 +684,6 @@ impl Prototype {
         }
     }
 
-    /// The majority shape over the padded frame: a pixel is ink when at least
-    /// half of the folded instances had ink there.
     fn majority(&self) -> BitImage {
         let pw = self.padded_width();
         let ph = self.padded_height();
@@ -952,15 +699,9 @@ impl Prototype {
         out
     }
 
-    /// Rebuild the matcher from the votes. Returns `true` when its size
-    /// changed (so the bucket index must be updated).
     fn refresh_matcher(&mut self) -> bool {
         let shape = self.majority();
         let (Some(bounds), pw) = (ink_bounds(&shape), self.padded_width()) else {
-            // A glyph whose votes cancel out entirely cannot happen: its own
-            // first instance is always at least half the votes until uses > 2,
-            // and refreshes only happen at odd counts ≥ 3 where a majority
-            // exists. Keep the current matcher regardless.
             return false;
         };
         let _ = pw;
@@ -987,14 +728,10 @@ impl Prototype {
     }
 }
 
-/// Add one vote to `row` (a padded frame row `pw` wide) for every ink pixel
-/// of an instance row packed in `words`; `origin_x` is the instance's left
-/// edge in frame coordinates. Pixels outside the frame are dropped.
 fn vote_row(row: &mut [u16], words: &[u32], origin_x: i32, pw: i32) {
     for (i, &word) in words.iter().enumerate() {
         let mut v = word;
         while v != 0 {
-            // Most significant bit first: bit 31 is pixel 0.
             let k = v.leading_zeros();
             v &= !(1u32 << (31 - k));
             let fx = (i * 32) as i32 + k as i32 + origin_x + FRAME_PAD as i32;
@@ -1005,7 +742,6 @@ fn vote_row(row: &mut [u16], words: &[u32], origin_x: i32, pw: i32) {
     }
 }
 
-/// Sorts and returns the lower median, or `None` when empty.
 fn lower_median(values: &mut [i32]) -> Option<i32> {
     if values.is_empty() {
         return None;
@@ -1014,7 +750,6 @@ fn lower_median(values: &mut [i32]) -> Option<i32> {
     Some(values[(values.len() - 1) / 2])
 }
 
-/// Bounding box `(x0, y0, x1, y1)` of a bitmap's ink, inclusive.
 fn ink_bounds(bitmap: &BitImage) -> Option<(usize, usize, usize, usize)> {
     let mut bounds: Option<(usize, usize, usize, usize)> = None;
     for y in 0..bitmap.height {
@@ -1030,8 +765,6 @@ fn ink_bounds(bitmap: &BitImage) -> Option<(usize, usize, usize, usize)> {
     bounds
 }
 
-/// Whether a shape's strokes are thick enough for the tolerant gate; see
-/// `TOLERANT_INTERIOR_MIN_PERCENT`.
 #[cfg(test)]
 fn has_stroke_interior(bitmap: &BitImage) -> bool {
     has_stroke_interior_with_ink(bitmap, bitmap.count_ones() as u32)
@@ -1042,16 +775,12 @@ fn has_stroke_interior_with_ink(bitmap: &BitImage, ink: u32) -> bool {
     rows.interior_count() * 100 >= ink * TOLERANT_INTERIOR_MIN_PERCENT
 }
 
-/// How many counters a shape encloses: background regions (4-connected,
-/// so a diagonal pinch closes them) that the border cannot reach. `c` has
-/// none, `e` one, `g` two. A letter's counters are its identity as much as
-/// its outline is, and unlike its outline they survive a change of weight.
+// 4-connected background regions the border cannot reach (a diagonal pinch closes them).
 fn holes(bitmap: &BitImage) -> u32 {
     let (w, h) = (bitmap.width + 2, bitmap.height + 2);
     if bitmap.width == 0 || bitmap.height == 0 {
         return 0;
     }
-    // 0 = background, not yet reached; 1 = ink; 2 = reached from outside.
     let mut cell = vec![0u8; w * h];
     for y in 0..bitmap.height {
         for x in 0..bitmap.width {
@@ -1076,8 +805,6 @@ fn holes(bitmap: &BitImage) -> u32 {
     counters
 }
 
-/// Mark as reached (2) every unreached background cell (0) 4-connected to
-/// the cells on `stack`, which leaves it empty. `cell` is `w` x `h`.
 fn flood_background(cell: &mut [u8], w: usize, h: usize, stack: &mut Vec<usize>) {
     while let Some(i) = stack.pop() {
         let (x, y) = (i % w, i / w);
@@ -1103,18 +830,12 @@ fn flood_background(cell: &mut [u8], w: usize, h: usize, stack: &mut Vec<usize>)
     }
 }
 
-/// Ink per row and per column of a shape: a lower bound on how much two
-/// shapes differ that costs a few dozen subtractions, see
-/// [`profile_distance`].
 #[derive(Clone, Debug, Default)]
 struct InkProfile {
     rows: Vec<u16>,
     cols: Vec<u16>,
 }
 
-/// Shape facts shared by both matching gates. Computing stroke interiors and
-/// counters walks every glyph pixel, so an occurrence computes them once and
-/// carries them through strict matching, tolerant matching, and insertion.
 struct ShapeFeatures {
     profile: InkProfile,
     black: u32,
@@ -1148,7 +869,6 @@ impl InkProfile {
                 let mut v = word;
                 rows[y] += v.count_ones() as u16;
                 while v != 0 {
-                    // Most significant bit first: bit 31 is pixel 0.
                     let k = v.leading_zeros() as usize;
                     cols[i * 32 + k] += 1;
                     v &= !(1u32 << (31 - k));
@@ -1158,11 +878,6 @@ impl InkProfile {
         Self { rows, cols }
     }
 
-    /// The smallest, over the alignments the matcher may choose, of the
-    /// row-profile and column-profile distances to `other`: neither can
-    /// exceed the pixels the two shapes differ by once aligned, so a
-    /// candidate whose bound is over the gate's limit needs no comparison.
-    /// Stops early past `limit`.
     fn distance_bound(&self, other: &Self, limit: u32) -> u32 {
         let rows = profile_distance(&self.rows, &other.rows, SHIFT_LIMIT, limit);
         if rows > limit {
@@ -1177,15 +892,10 @@ impl InkProfile {
     }
 }
 
-/// The smallest L1 distance between two ink profiles with `b` shifted by
-/// up to `max_shift` against `a`, entries outside either profile counting
-/// in full. Returns as soon as a shift is within `limit` (the bound can
-/// then not reject), so the result is only exact above `limit`.
 fn profile_distance(a: &[u16], b: &[u16], max_shift: i32, limit: u32) -> u32 {
     let sum = |v: &[u16]| v.iter().map(|&x| x as u32).sum::<u32>();
     let mut best = u32::MAX;
     for shift in -max_shift..=max_shift {
-        // `b[i]` sits under `a[i + shift]`; the overlap in `a`'s index space.
         let lo = shift.max(0);
         let hi = (a.len() as i32).min(b.len() as i32 + shift);
         let d = if hi <= lo {
@@ -1194,7 +904,6 @@ fn profile_distance(a: &[u16], b: &[u16], max_shift: i32, limit: u32) -> u32 {
             let (lo, hi) = (lo as usize, hi as usize);
             let bo = (lo as i32 - shift) as usize;
             let n = hi - lo;
-            // The tight loop autovectorizes; the ends are short.
             let overlap: u32 = a[lo..hi]
                 .iter()
                 .zip(&b[bo..bo + n])
@@ -1210,83 +919,38 @@ fn profile_distance(a: &[u16], b: &[u16], max_shift: i32, limit: u32) -> u32 {
     best
 }
 
-/// Matching tolerances, all relative to the ink of the larger of the two
-/// shapes (area would let thin glyphs like `l` and `.` absorb anything).
-///
-/// Total difference: scanning noise perturbs stroke edges, and small glyphs
-/// are mostly edge, so the budget is generous. Thick difference: the part of
-/// the budget that may be structural, kept near zero. Far difference: ink
-/// that the other shape has nothing near, which is what a whole stroke looks
-/// like however thin it is.
+// Relative to the larger shape's ink, not area (area would let l and . absorb anything).
 const TOTAL_DIFF_PERCENT: u32 = 22;
 const TOTAL_DIFF_MIN: u32 = 3;
 const THICK_DIFF_DIVISOR: u32 = 40;
 const THICK_DIFF_MIN: u32 = 1;
-/// Far pixels the strict gate allows: ink with none of the other shape's
-/// within a pixel of it. A change of impression puts its difference along
-/// the strokes it thickens, so it is never far; a stroke one shape has and
-/// the other lacks is far along its length. Two shapes that agree everywhere
-/// have none, and a percent covers a broken edge on a large glyph.
 const STRICT_FAR_PERCENT: u32 = 1;
 const STRICT_FAR_MIN: u32 = 2;
-/// The largest group of far pixels the strict gate allows. A hairline bar —
-/// the crossing of an `e`, the foot of a `u` against an `n` — is a connected
-/// run this long even where it is one pixel thick, which no count of 2×2
-/// blocks can see.
+// A hairline bar (crossing of an e, foot of u vs n) is a far run even 1 px thick, invisible to 2x2 blocks.
 const STRICT_FAR_BLOB_MAX: u32 = 2;
-/// Ink-count pre-filter: shapes whose ink differs by more than this fraction
-/// are not compared (bold against regular, mostly).
 const BLACK_DIFF_PERCENT: u32 = 20;
 
-/// The tolerant gate. A printing press has one piece of type per letter,
-/// so a book's text is a fixed set of shapes inked a little heavier or
-/// lighter on every impression; the strict gate above keeps those apart
-/// (a one-pixel change of stroke weight is a large fraction of a small
-/// glyph's ink). The tolerant gate forgives ink within a pixel of the
-/// other shape and judges only what is left, and how it clusters.
-///
-/// Ink may differ by this much (a heavier impression; bold *type* is
-/// heavier still and stays apart).
 const TOLERANT_BLACK_DIFF_PERCENT: u32 = 30;
-/// Total difference sanity bound. A 1-px heavier impression around the whole
-/// perimeter of a small glyph adds ~40-50% one-sided ink, while `MUTUAL_DIFF`
-/// below keeps two-sided shape substitutions near zero.
+// A 1 px heavier impression adds ~40-50% one-sided ink on a small glyph.
 const TOLERANT_TOTAL_DIFF_PERCENT: u32 = 55;
-/// At most this share of ink may be missing from the heavier shape while
-/// simultaneously added elsewhere (`min(|a \ b|, |b \ a|)`). A heavier
-/// impression is one-sided; two different letters (`u` vs `n`, `1` vs `I`)
-/// trade ink in opposite places while keeping similar total ink counts.
+// Heavier impressions are one-sided; different letters (u vs n, 1 vs I) trade ink in opposite places.
 const TOLERANT_MUTUAL_DIFF_PERCENT: u32 = 13;
 const TOLERANT_MUTUAL_DIFF_MIN: u32 = 2;
-/// Far pixels allowed in all (specks and breaks), relative to ink.
 const TOLERANT_FAR_PERCENT: u32 = 5;
 const TOLERANT_FAR_MIN: u32 = 2;
-/// Largest group of far pixels allowed: anything bigger is a part of a
-/// letter that one shape has and the other lacks.
 const TOLERANT_FAR_BLOB_MAX: u32 = 2;
-/// The tolerant gate needs strokes to have an interior: the ink pixels
-/// whose four neighbours are all ink must be at least this share of the
-/// ink. On type so small that strokes are one or two pixels wide, a pixel
-/// of forgiveness swallows the letter's structure (an `s` against an `a`,
-/// a `c` against an `o`), so such shapes only ever match strictly.
+// With 1-2 px strokes a pixel of forgiveness swallows structure (s vs a, c vs o).
 const TOLERANT_INTERIOR_MIN_PERCENT: u32 = 20;
-/// Prototypes with at least this many instances are established enough
-/// (their majority shape is clean) for the tolerant gate to match against
-/// while pages are processed; the rest wait for the end-of-document pass.
+// Only established prototypes are tolerant targets mid-document; the rest wait for finalize.
 const ESTABLISHED_USES: u32 = 4;
 
-/// Which matching tolerance a search uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gate {
-    /// Edge noise only: the shape must agree everywhere.
     Strict,
-    /// A one-pixel change of stroke weight is forgiven; structure must agree.
     Tolerant,
 }
 
 impl Gate {
-    /// The differing pixels the gate allows between shapes with `ink`
-    /// (the larger count).
     fn total_limit(self, ink: u32) -> u32 {
         match self {
             Gate::Strict => (ink * TOTAL_DIFF_PERCENT / 100).max(TOTAL_DIFF_MIN),
@@ -1294,8 +958,6 @@ impl Gate {
         }
     }
 
-    /// The far pixels the gate allows, or `None` when it does not look at
-    /// them (the strict gate).
     fn far_limit(self, ink: u32) -> Option<u32> {
         match self {
             Gate::Strict => Some((ink * STRICT_FAR_PERCENT / 100).max(STRICT_FAR_MIN)),
@@ -1303,10 +965,7 @@ impl Gate {
         }
     }
 
-    /// Whether a difference is worth measuring the far pixels of: the tests
-    /// that cost nothing beyond the exclusive-or already done. The far
-    /// measures need two dilations and a blob search, so they are only paid
-    /// for by a candidate that has passed everything else.
+    // Cheap tests only: the far measures need two dilations and a blob search.
     fn accept_coarse(self, diff: Diff, ink: u32) -> bool {
         if diff.total > self.total_limit(ink) {
             return false;
@@ -1321,8 +980,6 @@ impl Gate {
         }
     }
 
-    /// Whether `diff` between two shapes with `ink` (the larger count)
-    /// passes, and the key that ranks passing matches (smaller is better).
     fn accept(self, diff: Diff, ink: u32) -> Option<(u32, u32, u32)> {
         if diff.total > self.total_limit(ink) {
             return None;
@@ -1330,9 +987,7 @@ impl Gate {
         match self {
             Gate::Strict => {
                 let thick_limit = (ink / THICK_DIFF_DIVISOR).max(THICK_DIFF_MIN);
-                // Ranked by structure first: a candidate that agrees
-                // everywhere beats one that is merely close, so a rejection
-                // never hands the instance to a worse match that survived.
+                // Structure ranks first, so a rejection never hands the instance to a worse survivor.
                 (diff.thick <= thick_limit && diff.far_blob <= STRICT_FAR_BLOB_MAX).then_some((
                     diff.far_blob,
                     diff.thick,
@@ -1365,18 +1020,13 @@ impl Gate {
         }
     }
 
-    /// The comparator's own error budget while it finds the alignment; its
-    /// word-wise count is loose, and the gate proper decides.
     fn comparator_budget(self, ink: u32) -> u32 {
         2 * self.total_limit(ink) + 4
     }
 }
 
-/// A multiplicative hasher for the small integer keys of the candidate
-/// index. A search touches some fifty `(width, height)` neighbours per
-/// component, so the keyed SipHash of the default map was a measurable
-/// share of matching; these keys are never attacker-chosen.
 #[derive(Default)]
+// ~50 (w, h) keys per component: SipHash was a measurable share of matching; keys are not attacker-chosen.
 struct KeyHasher(u64);
 
 impl Hasher for KeyHasher {
@@ -1410,32 +1060,20 @@ impl Hasher for KeyHasher {
 
 type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<KeyHasher>>;
 
-/// What a read-only search found for one component: the prototype it
-/// matches and how, or nothing. Pages probe all their components against
-/// the dictionary in parallel this way, and only folding the results in
-/// (votes, refreshes, new prototypes) runs in sequence.
 #[derive(Clone, Copy, Debug)]
 enum Probe {
-    /// Bit-for-bit the same as a prototype's matcher.
     Exact(u32),
-    /// Within the strict gate of a prototype, at `(dx, dy)`.
     Strict(u32, i32, i32),
-    /// Within the tolerant gate of an established prototype, at `(dx, dy)`.
     Tolerant(u32, i32, i32),
-    /// No prototype fits.
     Miss,
 }
 
-/// Candidates looked at and comparators run in one search.
 #[derive(Clone, Copy, Debug, Default)]
 struct SearchStats {
     candidates: u64,
     compared: u64,
 }
 
-/// The shape a search looks for and what every candidate is held to: the
-/// gate, the counters to agree on (`None` for a shape without stroke
-/// interior), and the ink window `ink_lo..=ink_hi` the pre-filter admits.
 #[derive(Clone, Copy)]
 struct SearchQuery<'a> {
     bitmap: &'a BitImage,
@@ -1447,11 +1085,8 @@ struct SearchQuery<'a> {
     ink_hi: u32,
 }
 
-/// A search's best match so far: (rank, index, dx, dy).
 type SearchBest = ((u32, u32, u32), u32, i32, i32);
 
-/// A prototype's place in the candidate and exact indexes, taken before
-/// its matcher changes so it can be moved afterwards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct IndexKeys {
     size: (u32, u32),
@@ -1460,34 +1095,21 @@ struct IndexKeys {
     exact: (u32, u32, u64),
 }
 
-/// Where the dictionary's time goes, for the diagnostic dump.
 #[derive(Clone, Copy, Debug, Default)]
 struct Profile {
-    /// Component analysis of the pages.
     components: Duration,
-    /// Orientation and skew detection.
     frame: Duration,
-    /// Bitmap rotation and structural features, outside the dictionary lock.
     features: Duration,
-    /// Strict matching of instances against prototypes.
     strict: Duration,
-    /// Tolerant matching (instances that missed strictly).
     tolerant: Duration,
-    /// Folding matched instances in: votes, matcher refreshes, aliasing.
     fold: Duration,
-    /// Line grouping, stacking, metrics.
     lines: Duration,
-    /// The end-of-document pass.
     finalize: Duration,
-    /// Outline fitting for the font.
     outlines: Duration,
-    /// Prototypes compared (comparator run) per gate.
     strict_compared: u64,
     tolerant_compared: u64,
-    /// Bucket candidates looked at per gate.
     strict_candidates: u64,
     tolerant_candidates: u64,
-    /// Instances matched per gate, and new prototypes.
     strict_hits: u64,
     exact_hits: u64,
     tolerant_hits: u64,
@@ -1522,61 +1144,26 @@ impl Profile {
     }
 }
 
-/// Document-wide glyph shapes. Not thread-safe by itself; see
-/// [`GlyphFontSession`] for the shared form.
 #[derive(Default)]
 pub struct GlyphDictionary {
     profile: Profile,
     protos: Vec<Prototype>,
-    /// Matcher (width, height) → `(ink, prototype index)` sorted by ink,
-    /// for cheap candidate lookup: a search starts at the first admissible
-    /// ink count and stops at the last, touching no other prototype.
     buckets: FastMap<(u32, u32, u32), Vec<(u32, u32)>>,
-    /// Matcher (width, height) -> populated structural classes. Class zero
-    /// has no stroke interior; a stroked shape uses `counters + 1`.
-    /// Matching a stroked occurrence can therefore skip every prototype
-    /// whose counter identity would reject it after comparison anyway.
     bucket_classes: FastMap<(u32, u32), Vec<u32>>,
-    /// Exact matcher bitmap -> prototype ids, before the similarity search.
-    /// Scanned books repeat many glyph bitmaps byte-for-byte; those need no
-    /// alignment or difference pass at all.
     exact: FastMap<(u32, u32, u64), Vec<u32>>,
     comparator: Comparator,
     instances: usize,
-    /// Components no glyph can represent, carried by the page residual.
     residual_components: usize,
-    /// Isolated specks dropped before matching (see [`is_speck`]).
     specks: usize,
-    /// Outline glyphs whose curve fit passed its check in the last build;
-    /// the rest were emitted as staircases.
     fitted: AtomicUsize,
-    /// Prototype → its position variants (see `SEMANTIC_RISE_MIN_PX`).
     variants: HashMap<u32, Vec<u32>>,
-    /// Part prototypes (in reading order) → the compounds made of them.
     compounds: HashMap<Vec<u32>, Vec<u32>>,
-    /// Shape identity → the first text it was recognized as. Occurrences
-    /// read as that text keep their own glyph ids; every other text gets a
-    /// text variant (see `text_variants`), so `O` and `0` extract as
-    /// themselves even when they share one outline.
     primary_text: HashMap<u32, String>,
-    /// (glyph, recognized text) → the text variant of exactly that glyph
-    /// which carries the text. Keyed by the occurrence's own glyph, not by
-    /// the shape: the shape's position variants each sit at their own
-    /// baseline offset, and an occurrence handed another variant's id would
-    /// be drawn at that other offset.
     text_variants: HashMap<(u32, String), u32>,
-    /// Prototype → text it stood for, with vote counts, from `record_text`.
     text_votes: HashMap<u32, HashMap<String, u64>>,
-    /// Character → (summed width, count) of the cells exact alignments
-    /// paired it with, pixels: how wide each letter runs in this document,
-    /// for sharing a loose word's characters out by width.
     char_widths: HashMap<String, (u64, u32)>,
-    /// Glyph ids the last build mapped to text.
     mapped: AtomicUsize,
-    /// Outline fitting time of the last build.
     outlines: std::sync::atomic::AtomicU64,
-    /// `(folded, into)` pairs the tolerant end-of-document pass made, for
-    /// the diagnostic dump.
     tolerant_folds: Vec<(u32, u32)>,
 }
 
@@ -1605,17 +1192,10 @@ impl GlyphDictionary {
         self.specks
     }
 
-    /// Segment a binarized page (1 = ink) into components, match each against
-    /// the dictionary (growing it as needed), and return the page's glyph
-    /// placements grouped into lines.
     pub fn process_page(&mut self, page: &BitImage, dpi: i32) -> PageGlyphRuns {
         self.process_analysis(PageAnalysis::of(page, dpi))
     }
 
-    /// Match an analysed page's components against the dictionary (growing
-    /// it as needed) and return the page's glyph placements grouped into
-    /// lines. The analysis needs no dictionary, so pages analyse in parallel
-    /// and only this step serializes on it.
     pub fn process_analysis(&mut self, analysis: PageAnalysis) -> PageGlyphRuns {
         let PageAnalysis {
             shapes,
@@ -1634,9 +1214,6 @@ impl GlyphDictionary {
         self.profile.frame += frame_time;
         self.profile.features += features_time;
 
-        // Every component looks for its prototype at once, against the
-        // dictionary as the page found it: the searches only read. Folding
-        // the answers in below is what mutates, and it is cheap.
         let started = Instant::now();
         let probes: Vec<(Probe, SearchStats, SearchStats)> = shapes
             .par_iter()
@@ -1652,9 +1229,6 @@ impl GlyphDictionary {
             self.profile.tolerant_compared += tolerant.compared;
         }
 
-        // Prototypes whose matcher changed, or that were retired, while this
-        // page folds in: a probe that found one of them is stale and searches
-        // again. Prototypes this page adds start at `first_new`.
         let first_new = self.protos.len() as u32;
         let mut dirty: HashSet<u32> = HashSet::new();
         let mut instances = Vec::with_capacity(shapes.len());
@@ -1672,10 +1246,8 @@ impl GlyphDictionary {
                 Probe::Tolerant(idx, dx, dy) if !dirty.contains(&idx) => {
                     self.fold_tolerant((idx, dx, dy), &bitmap, &features, first_new, &mut dirty)
                 }
-                // Nothing the page found fits: only what has changed since
-                // — the prototypes this page added and those it rebuilt —
-                // is worth searching again before the shape is added.
                 Probe::Miss => {
+                    // Probes ran against the dictionary as the page found it: recheck only prototypes added or rebuilt since.
                     let changed = dirty.clone();
                     self.match_or_insert_among(
                         bitmap,
@@ -1684,13 +1256,9 @@ impl GlyphDictionary {
                         &mut dirty,
                     )
                 }
-                // The probe named a prototype that has changed since; search
-                // everything again, as a page on its own would.
                 _ => self.match_or_insert(bitmap, features, &mut dirty),
             };
             let proto = &self.protos[glyph as usize];
-            // The component's bottom-left corner, levelled; its bottom is
-            // what sits on the baseline.
             let (lx, ly) = frame.deskew_point(bbox.xmin as f64, bbox.ymax as f64);
             instances.push(GlyphInstance {
                 glyph,
@@ -1708,10 +1276,6 @@ impl GlyphDictionary {
         self.fix_new_prototype_metrics(&lines);
         for line in &mut lines {
             for placed in &mut line.glyphs {
-                // `group_lines` leaves each glyph's own descent (bottom −
-                // baseline) in `rise_px`. The outline may be shared, but its
-                // vertical placement may not: use an exact position variant
-                // whenever the occurrence differs from the prototype.
                 let inst_descent = placed.rise_px;
                 let proto_descent = self.protos[placed.glyph as usize].descent.unwrap_or(0);
                 let glyph = if proto_descent != inst_descent {
@@ -1737,9 +1301,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// Fold a shape whose probe matched prototype `idx` tolerantly at
-    /// `(dx, dy)`. A prototype this page added may fit strictly, and a
-    /// strict match always wins over a tolerant one.
     fn fold_tolerant(
         &mut self,
         (idx, dx, dy): (u32, i32, i32),
@@ -1769,10 +1330,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// Give every prototype created on this page its descent and advance,
-    /// from the lower medians of what its instances on the page show. Lines
-    /// arrive from `group_lines` with each glyph's own descent in `rise_px`
-    /// and its frame width in `width`.
     fn fix_new_prototype_metrics(&mut self, lines: &[GlyphLine]) {
         let mut descents: HashMap<u32, Vec<i32>> = HashMap::new();
         let mut gaps: HashMap<u32, Vec<i32>> = HashMap::new();
@@ -1790,18 +1347,14 @@ impl GlyphDictionary {
                 if gap >= 0 {
                     page_gaps.push(gap);
                 }
-                // Keep small negative kerning gaps (letters tucked under
-                // an overhanging `f` or `T`) so overhanging letters do not
-                // learn only word-final spaces as their advance.
+                // Keep small negative kerning gaps (letters under an overhanging f or T).
                 if is_new && gap >= -4 {
                     gaps.entry(g.glyph).or_default().push(gap);
                 }
             }
         }
         let page_gap = lower_median(&mut page_gaps).unwrap_or(0);
-        // Word spaces must not count as letter gaps, or a letter that often
-        // ends a word (`f` in "of", `y`, `e`, `d`) would advance past the
-        // tight word space after it ("ofthe").
+        // Word spaces must not count as letter gaps, or word-final letters advance past the word space ("ofthe").
         let letter_gap_limit = page_gap + LETTER_GAP_SLACK_PX;
         for (idx, mut ds) in descents {
             let proto = &mut self.protos[idx as usize];
@@ -1813,35 +1366,20 @@ impl GlyphDictionary {
                 .filter(|&g| g <= letter_gap_limit)
                 .collect();
             let gap = lower_median(&mut gs).unwrap_or(page_gap);
-            // Sanity bound: never negative, and no glyph advances by more than
-            // its own height past its frame.
             let gap = gap.clamp(0, proto.frame_h as i32);
             proto.advance = Some(proto.frame_w as u32 + gap as u32);
         }
     }
 
-    /// Replace the pieces stacked on one another within each line — glyphs
-    /// whose horizontal extents overlap by at least half the narrower one
-    /// and that sit one above the other (see [`stacked`]) — with one
-    /// compound glyph. Pages then draw an `i` as one glyph with one
-    /// advance, text extraction sees one character, and the pen never has
-    /// to move back to draw a dot over a stem it has already passed.
-    ///
-    /// Lines arrive from `group_lines` with frame widths in `width` and each
-    /// glyph's own descent in `rise_px`; the compound's entry is in the same
-    /// convention.
     fn merge_stacked(&mut self, lines: &mut [GlyphLine]) {
         for line in lines {
-            // Collect `(x0, x1, top, bottom, Vec<PlacedGlyph>)` cells; check
-            // any still-overlapping recent cell on the line so an intervening
-            // non-stacked mark (like a kerned quote or overhang) cannot split
-            // a stem from its tittle.
             let mut cells: Vec<(i32, i32, i32, i32, Vec<PlacedGlyph>)> =
                 Vec::with_capacity(line.glyphs.len());
             for &g in &line.glyphs {
                 let x1 = g.x + g.width as i32;
                 let bottom = line.baseline_y + g.rise_px;
                 let top = bottom - self.protos[g.glyph as usize].frame_h as i32;
+                // Recent overlapping cells too, so a kerned quote cannot split a stem from its tittle.
                 let target = cells.iter_mut().rev().find(|(cx0, cx1, ctop, cbottom, _)| {
                     let overlap = (*cx1).min(x1) - (*cx0).max(g.x);
                     overlap * 2 >= (*cx1 - *cx0).min(g.width as i32)
@@ -1870,15 +1408,8 @@ impl GlyphDictionary {
         }
     }
 
-    /// The compound glyph for a stacked cell: an existing one whose parts
-    /// and offsets match exactly, else a new one. The parts' outlines may be
-    /// shared, but reusing a compound with different offsets would move an
-    /// accent or tittle away from where it was scanned. Returns the cell's
-    /// placement in `group_lines` convention.
+    // Reuse a compound only on exact parts and offsets, else an accent or tittle moves.
     fn compound_of(&mut self, cell: &[PlacedGlyph], baseline_y: i32) -> PlacedGlyph {
-        // Parts in reading order (top to bottom, then left to right), each
-        // canonicalized to its simple alias root and box in page pixels so
-        // aliased stems or tittles reuse one compound glyph id.
         let mut parts: Vec<(u32, i32, i32, i32, i32)> = cell
             .iter()
             .map(|g| {
@@ -1940,9 +1471,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// The glyph id for prototype `root`'s shape sitting `descent` pixels
-    /// below the baseline: the existing variant at that exact offset, else a
-    /// new one. The root owns the outline; the variant owns only placement.
     fn position_variant(&mut self, root: u32, descent: i32) -> u32 {
         let existing = self.variants.get(&root).and_then(|list| {
             list.iter()
@@ -1960,9 +1488,6 @@ impl GlyphDictionary {
         idx
     }
 
-    /// The glyph whose text tally an occurrence of `idx` votes in: itself
-    /// for a shape, a text variant or a variant far enough from its root to
-    /// be a different character position, else the root it aliases.
     fn tally_key(&self, idx: u32) -> u32 {
         if self.protos[idx as usize].text_variant {
             return idx;
@@ -1976,8 +1501,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// How wide `text` typically runs in this document (pixels), from the
-    /// exact alignments so far; `None` before any.
     fn char_width(&self, text: &str) -> Option<f32> {
         self.char_widths
             .get(text)
@@ -1985,26 +1508,11 @@ impl GlyphDictionary {
             .map(|(sum, count)| *sum as f32 / *count as f32)
     }
 
-    /// The glyph id that stands for `text` in glyph `idx`'s shape: `idx`
-    /// itself for the first text the shape is recognized as, else a text
-    /// variant of `idx` drawing the same outline at the same place with its
-    /// own text votes. Whatever comes back sits exactly where `idx` does.
-    ///
-    /// Only an exact alignment (a word's cells and characters paired one to
-    /// one) may name a shape's text or split off a variant. A loose one
-    /// shares characters out by position and is often a letter off; letting
-    /// it decide made the first misread the shape's text, sent every correct
-    /// reading after it to a variant, and left the shape's other occurrences
-    /// and every cluster folded into it at the end reading as the misread:
-    /// on an 886-page scan 62% of the glyph ids were such variants and the
-    /// extracted text kept 61% of the source's words. A loose reading keeps
-    /// the occurrence's id and only votes.
+    // Only exact alignments name text or split variants: loose ones made 62% of ids variants on an 886-page scan.
     fn text_identity(&mut self, idx: u32, text: &str, exact: bool) -> u32 {
         if !exact {
             return idx;
         }
-        // A text variant votes with the shape it came from, so the primary
-        // text is keyed by the shape, not by the occurrence.
         let owner = {
             let p = &self.protos[idx as usize];
             if p.text_variant {
@@ -2035,18 +1543,6 @@ impl GlyphDictionary {
         variant_idx
     }
 
-    /// Align a page's recognized words with its glyph placements and record,
-    /// per glyph, the text its occurrences stood for. Votes accumulate over
-    /// the document; [`to_unicode_entries`](Self::to_unicode_entries) turns
-    /// them into the font's ToUnicode mapping.
-    ///
-    /// Within a word, glyphs stacked on one another (the stem and dot of an
-    /// `i`, a letter and its accent) form one *cell*. Cells and characters
-    /// pair up one to one when their counts agree; otherwise characters are
-    /// shared out along the word by position, so touching letters vote for
-    /// both and a broken letter's pieces vote for it and for nothing. In a
-    /// cell the largest glyph carries the text; the rest vote for the empty
-    /// string, which keeps them out of extracted text.
     pub fn record_text(&mut self, runs: &mut PageGlyphRuns, words: &[TextWord]) {
         let mut remap: Vec<(usize, u32)> = Vec::new();
         let boxes: Vec<(usize, GlyphBox)> = runs
@@ -2081,22 +1577,13 @@ impl GlyphDictionary {
             .iter()
             .map(|word| upright_word(&runs.frame, word))
             .collect();
-        // Each glyph belongs to the word whose box holds its centre with the
-        // most room to spare. Word boxes are tight on the ink of letters
-        // without ascenders or descenders, so the vertical reach is
-        // generous (the next line's glyphs are a full line height away),
-        // and a box may stop a pixel or two short of its last letter. Taken
-        // first come, first served, that slack let a word take the next
-        // word's first letter, which then voted one letter off.
+        // Most room to spare wins: first-come-first-served let a word take the next word's first letter.
         let reach = |word: &TextWord, b: &GlyphBox| -> Option<f32> {
             let (cx, cy) = b.centre();
             let h = word.y1 - word.y0;
             let bh = (b.bottom - b.top) as f32;
             let reach_above = h * 0.5;
-            // Source text layers (e.g. archive.org) often place word boxes
-            // ~0.4h above the baseline; small marks (commas, full stops) get
-            // extra downward reach while body glyphs stay at 0.5h so a word
-            // never reaches into the next line's ascenders.
+            // Source text layers (archive.org) put word boxes ~0.4h above the baseline.
             let reach_below = if bh <= h * 0.65 { h * 0.85 } else { h * 0.5 };
             let right_slack = if !word.text.ends_with(|c: char| c.is_alphanumeric())
                 && (b.x1 - b.x0) as f32 <= h * 0.6
@@ -2151,12 +1638,9 @@ impl GlyphDictionary {
             if n > 2 * chars.len() + 2 {
                 continue;
             }
-            // Text extraction needs to know where the words begin.
             if let Some(first) = cells[0].2.first() {
                 runs.word_starts.push(first.slot);
             }
-            // A printed ligature is one cell for two or three characters;
-            // read as such it pairs the word up exactly.
             let chars = if n < chars.len() {
                 ligature_tokens(&chars, n).unwrap_or(chars)
             } else {
@@ -2174,10 +1658,6 @@ impl GlyphDictionary {
         apply_glyph_remap(&mut runs.lines, remap);
     }
 
-    /// The text each of a word's `cells` stands for, and the weight of its
-    /// votes, given the word's `chars`. When cells and characters pair up
-    /// one to one, also learns the characters' widths. `None` when the word
-    /// should not vote.
     fn align_cells(
         &mut self,
         cells: &[StackedCell],
@@ -2208,10 +1688,6 @@ impl GlyphDictionary {
         let cell_text = if let Some(texts) = by_width {
             texts
         } else if n < m && known_chars * 2 >= m {
-            // Letter widths are already known and the cells cannot
-            // plausibly hold all `m` characters (e.g. a clipped word
-            // box missed an edge letter): skip voting rather than
-            // stuffing extra letters into a normal-width cell.
             return None;
         } else if n < m {
             chars_to_cells_under_them(cells, chars, x0, span)
@@ -2221,9 +1697,6 @@ impl GlyphDictionary {
         Some((cell_text, LOOSE_ALIGNMENT_WEIGHT))
     }
 
-    /// Record one word's votes: in each cell the largest glyph votes for the
-    /// cell's text, the others for the empty string. Occurrences given a
-    /// text identity of their own are queued in `remap` by slot.
     fn vote_cells(
         &mut self,
         cells: &[StackedCell],
@@ -2251,9 +1724,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// The glyph id an occurrence votes under. A shape can stand for more
-    /// than one character. Give this occurrence the id that means what OCR
-    /// read, so the outline stays shared but the text does not.
     fn voting_glyph(
         &mut self,
         b: &GlyphBox,
@@ -2271,11 +1741,6 @@ impl GlyphDictionary {
         id
     }
 
-    /// The glyph → text mapping the recorded votes support, as `(glyph id,
-    /// text)` pairs in glyph id order, led by the space glyph when there is
-    /// anything to map. A shape alias shares its root's tally; a variant far
-    /// from the root's position keeps its own, since the same dot is a full
-    /// stop on the baseline and part of an `i` above it.
     pub fn to_unicode_entries(&self) -> Vec<(u16, String)> {
         let tally_key = |idx: u32| self.tally_key(idx);
         let mut tallies: HashMap<u32, HashMap<&str, u64>> = HashMap::new();
@@ -2316,7 +1781,6 @@ impl GlyphDictionary {
             let Some(tally) = tallies.get(&tally_key(idx)) else {
                 continue;
             };
-            // Most votes; then the shorter text; then the smaller one.
             let winner = tally.iter().max_by(|a, b| {
                 text_score(a.0, *a.1)
                     .cmp(&text_score(b.0, *b.1))
@@ -2325,9 +1789,7 @@ impl GlyphDictionary {
             });
             if let Some((text, _)) = winner {
                 let frame_h = self.protos[idx as usize].frame_h;
-                // A speck-sized mark (< 40% of normal letter height) can be
-                // punctuation (`.`, `,`, `'`, `-`), never an alphanumeric
-                // letter or digit from a stray box edge.
+                // A speck-sized mark can be punctuation, never an alphanumeric from a stray box edge.
                 let speck_alpha = med_alpha_h >= 10
                     && frame_h * 5 < med_alpha_h * 2
                     && text.chars().any(char::is_alphanumeric);
@@ -2342,9 +1804,6 @@ impl GlyphDictionary {
         out
     }
 
-    /// How far (pixels, positive = up) the root outline is shifted inside
-    /// glyph `idx` relative to the root's own baseline position: zero for a
-    /// plain shape alias, the baseline offset for a position variant.
     fn alias_rise(&self, idx: u32) -> i32 {
         let (root, _, oy) = self.resolve_alias(idx);
         if root == idx {
@@ -2357,9 +1816,6 @@ impl GlyphDictionary {
         own_baseline - root_baseline - oy
     }
 
-    /// Find the prototype this component belongs to, or add it as a new one.
-    /// Returns `(index, dx, dy)`: the prototype frame's offset relative to
-    /// the component's top-left.
     fn match_or_insert(
         &mut self,
         bitmap: BitImage,
@@ -2369,9 +1825,6 @@ impl GlyphDictionary {
         self.match_or_insert_among(bitmap, features, |_| true, dirty)
     }
 
-    /// [`Self::match_or_insert`] considering only the prototypes `among`
-    /// admits. A page whose parallel probe of a component found nothing
-    /// passes the prototypes that have changed since the probe.
     fn match_or_insert_among(
         &mut self,
         bitmap: BitImage,
@@ -2382,9 +1835,6 @@ impl GlyphDictionary {
         let w = bitmap.width as u32;
         let h = bitmap.height as u32;
 
-        // Exact agreement with any prototype first; failing that, the same
-        // type inked a little differently, judged only against prototypes
-        // established enough to have a clean majority shape.
         let started = Instant::now();
         let mut found = self
             .find_exact(&bitmap)
@@ -2430,9 +1880,6 @@ impl GlyphDictionary {
         (idx, 0, 0)
     }
 
-    /// The read-only half of [`Self::match_or_insert`]: what `bitmap` would
-    /// match right now, and the search counts, without touching the
-    /// dictionary. Safe to run for many components at once.
     fn probe(
         &self,
         comparator: &mut Comparator,
@@ -2468,12 +1915,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// Fold an instance that matched prototype `idx` with its matcher at
-    /// `(dx, dy)` in the instance. Returns `(idx, frame_dx, frame_dy)`, the
-    /// prototype frame's offset relative to the instance's top-left. A
-    /// prototype whose matcher is rebuilt here, or that is retired into
-    /// another, goes into `dirty`: earlier probes that named it no longer
-    /// describe it.
     fn fold(
         &mut self,
         idx: u32,
@@ -2484,9 +1925,6 @@ impl GlyphDictionary {
     ) -> (u32, i32, i32) {
         let started = Instant::now();
         let proto = &mut self.protos[idx as usize];
-        // The matcher sits at `matcher_offset` in the frame and at
-        // `(dx, dy)` in the instance, so the instance's origin in frame
-        // coordinates is `matcher_offset − (dx, dy)`.
         let origin = (proto.matcher_offset.0 - dx, proto.matcher_offset.1 - dy);
         proto.accumulate(bitmap, origin);
         let frame_dx = dx - proto.matcher_offset.0;
@@ -2495,8 +1933,6 @@ impl GlyphDictionary {
             proto.next_refresh = proto.next_refresh * 2 - 1;
             self.refresh(idx);
             dirty.insert(idx);
-            // With the noise voted out, a young cluster often turns out
-            // to be an established glyph whose first instance it missed.
             self.try_alias(idx, Gate::Strict);
         }
         self.profile.fold += started.elapsed();
@@ -2551,7 +1987,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// Put prototype `idx` with `black` ink into its bucket, in ink order.
     fn index(
         buckets: &mut FastMap<(u32, u32, u32), Vec<(u32, u32)>>,
         classes: &mut FastMap<(u32, u32), Vec<u32>>,
@@ -2569,7 +2004,6 @@ impl GlyphDictionary {
         bucket.insert(at, (black, idx));
     }
 
-    /// Take prototype `idx` out of the bucket for `key`.
     fn unindex(
         buckets: &mut FastMap<(u32, u32, u32), Vec<(u32, u32)>>,
         key: (u32, u32),
@@ -2581,9 +2015,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// The best prototype `bitmap` matches under `gate` among those
-    /// `accept` admits, as `(index, dx, dy)` with the prototype's matcher
-    /// placed at `(dx, dy)` in `bitmap`'s frame.
     fn find_match(
         &mut self,
         bitmap: &BitImage,
@@ -2607,9 +2038,6 @@ impl GlyphDictionary {
         found
     }
 
-    /// [`Self::find_match`] without the bookkeeping: reads the dictionary
-    /// only, so any number of searches can run at once, each with its own
-    /// comparator scratch.
     fn search(
         &self,
         comparator: &mut Comparator,
@@ -2621,22 +2049,10 @@ impl GlyphDictionary {
         let w = bitmap.width as u32;
         let h = bitmap.height as u32;
         let black = features.black;
-        // Both gates forgive ink: the strict one a fifth of it, the tolerant
-        // one everything within a pixel of the other shape — which at reading
-        // sizes is a whole hairline. A `c` and an `e` differ by a bar four
-        // pixels long whose ends touch the bowl, leaving two pixels to
-        // notice. What no impression can do is open or close a counter, so
-        // shapes that enclose a different number of them never fold together.
-        //
-        // Only where the strokes have an interior, though: a wall one pixel
-        // thick is opened or closed by one speck of dirt, and its counters
-        // say more about the scan than about the letter.
+        // No impression opens or closes a counter, so different counter counts never fold (only stroked shapes).
         let counters = features.stroked.then_some(features.counters);
         let dim_limit = DIM_LIMIT + w.max(h) / 16;
 
-        // The ink counts the pre-filter admits: a lighter prototype may be
-        // short by the fraction of the instance's ink, a heavier one by the
-        // fraction of its own.
         let percent = gate.ink_diff_percent();
         let query = SearchQuery {
             bitmap,
@@ -2644,6 +2060,7 @@ impl GlyphDictionary {
             gate,
             counters,
             percent,
+            // Lighter prototype: short by a fraction of the instance's ink; heavier: a fraction of its own.
             ink_lo: black.saturating_sub(black * percent / 100 + TOTAL_DIFF_MIN),
             ink_hi: (black + TOTAL_DIFF_MIN) * 100 / (100 - percent) + 1,
         };
@@ -2660,9 +2077,6 @@ impl GlyphDictionary {
         (best.map(|(_, idx, dx, dy)| (idx, dx, dy)), stats)
     }
 
-    /// Search the buckets of prototypes sized `bw` x `bh` for the query,
-    /// improving `best`. Returns `true` once a perfect match is found, which
-    /// ends the search.
     fn search_size(
         &self,
         comparator: &mut Comparator,
@@ -2710,9 +2124,6 @@ impl GlyphDictionary {
         false
     }
 
-    /// How well prototype `idx`, with `proto_black` ink, matches the query:
-    /// its rank and alignment, or `None` when a test rejects it. Counts the
-    /// candidates that reach the comparator in `stats`.
     fn rank_candidate(
         &self,
         comparator: &mut Comparator,
@@ -2742,25 +2153,19 @@ impl GlyphDictionary {
         if proto.stroked && counters.is_some_and(|c| c != proto.counters) {
             return None;
         }
-        // Shapes whose ink profiles alone differ by more than
-        // the gate allows cannot match at any alignment.
         let total_limit = gate.total_limit(ink);
         if features.profile.distance_bound(&proto.profile, total_limit) > total_limit {
             return None;
         }
         stats.compared += 1;
-        // The comparator only finds the alignment; its word-wise
-        // error is loose, so it gets a loose budget and the
-        // packed diff decides.
         let r = comparator.compare_for_refine_family(
             bitmap,
             &proto.matcher,
+            // The comparator only finds the alignment; its error is loose, so the packed diff decides.
             gate.comparator_budget(ink),
             SHIFT_LIMIT,
             SHIFT_LIMIT,
         )?;
-        // Two passes: the second measures the far pixels, and is
-        // only reached by a candidate the cheap tests admit.
         let coarse = bitrows::diff(bitmap, &proto.matcher, r.dx, r.dy, total_limit, None)?;
         if !gate.accept_coarse(coarse, ink) {
             return None;
@@ -2777,15 +2182,12 @@ impl GlyphDictionary {
         Some((rank, r.dx, r.dy))
     }
 
-    /// Rebuild prototype `idx`'s matcher from its votes, keeping the bucket
-    /// index in step.
     fn refresh(&mut self, idx: u32) {
         let old = self.index_keys(idx);
         self.protos[idx as usize].refresh_matcher();
         self.reindex(idx, old);
     }
 
-    /// Where prototype `idx` sits in the candidate and exact indexes.
     fn index_keys(&self, idx: u32) -> IndexKeys {
         let proto = &self.protos[idx as usize];
         IndexKeys {
@@ -2796,8 +2198,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// Move prototype `idx` from where `old` says it was indexed to where
-    /// its current matcher belongs.
     fn reindex(&mut self, idx: u32, old: IndexKeys) {
         let new = self.index_keys(idx);
         if new.size != old.size || new.class != old.class || new.black != old.black {
@@ -2817,10 +2217,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// If prototype `idx`'s current shape matches a heavier prototype under
-    /// `gate`, make it an alias of that one and retire it from matching.
-    /// "Heavier" breaks ties by index, so two shapes with equal counts can
-    /// still fold one into the other.
     fn try_alias(&mut self, idx: u32, gate: Gate) -> bool {
         let mut comparator = std::mem::take(&mut self.comparator);
         let (found, stats) = self.alias_target(&mut comparator, idx, gate);
@@ -2844,15 +2240,11 @@ impl GlyphDictionary {
         }
     }
 
-    /// Winning non-empty exact-alignment text recorded directly on `idx` when
-    /// backed by at least two independent 1:1 word alignments. A single
-    /// misread OCR word ("shaduw" for "shadow") only casts one vote and must
-    /// not keep a noisy impression from folding into its true letter, whereas
-    /// repeated exact alignments prove two shapes are different characters.
     fn exact_text_winner(&self, idx: u32) -> Option<&str> {
         let votes = self.text_votes.get(&idx)?;
         votes
             .iter()
+            // Two exact alignments: one misread OCR word must not keep a noisy impression from folding.
             .filter(|(text, tally)| !text.is_empty() && (*tally >> 32) >= 2)
             .max_by(|a, b| {
                 ((*a.1) >> 32)
@@ -2862,9 +2254,6 @@ impl GlyphDictionary {
             .map(|(text, _)| text.as_str())
     }
 
-    /// The read-only half of [`Self::try_alias`]: the heavier prototype
-    /// `idx`'s current shape matches under `gate`, with the target's matcher
-    /// at `(dx, dy)` in `idx`'s matcher, if there is one.
     fn alias_target(
         &self,
         comparator: &mut Comparator,
@@ -2897,14 +2286,9 @@ impl GlyphDictionary {
         self.search(comparator, &p.matcher, &features, gate, heavier)
     }
 
-    /// The mutating half of [`Self::try_alias`]: retire `idx` into `target`,
-    /// whose matcher sits at `(dx, dy)` in `idx`'s matcher.
     fn apply_alias(&mut self, idx: u32, target: u32, dx: i32, dy: i32, gate: Gate) {
         let keys = self.index_keys(idx);
         let offset = self.protos[idx as usize].matcher_offset;
-        // Target matcher pixel q is at `offset + (dx, dy) + q` in this frame
-        // and at `target.matcher_offset + q` in the target's; the difference
-        // is where the target's frame origin lands here.
         let t = &self.protos[target as usize];
         let origin = (
             offset.0 + dx - t.matcher_offset.0,
@@ -2918,13 +2302,6 @@ impl GlyphDictionary {
         }
     }
 
-    /// One aliasing pass of [`Self::finalize`] over `order`, in that order.
-    /// Every prototype looks for its target at once against the index as
-    /// the pass starts; a target that an earlier prototype in the order has
-    /// since retired is no longer there to fold into, so that prototype
-    /// searches again on its own. The result is what the sequential pass
-    /// would have produced: aliasing only ever removes candidates, and the
-    /// best of a set that is still present is the best of what remains.
     fn alias_pass(&mut self, order: &[u32], gate: Gate) {
         let probes: Vec<(Option<(u32, i32, i32)>, SearchStats)> = order
             .par_iter()
@@ -2951,6 +2328,7 @@ impl GlyphDictionary {
                 continue;
             }
             match found {
+                // Found against the pass-start index; a retirement since forces a re-search.
                 Some((target, dx, dy)) if !retired.contains(&target) => {
                     self.apply_alias(idx, target, dx, dy, gate);
                     retired.insert(idx);
@@ -2960,14 +2338,11 @@ impl GlyphDictionary {
                         retired.insert(idx);
                     }
                 }
-                // Nothing matched among more candidates than remain now.
                 None => {}
             }
         }
     }
 
-    /// Follow aliases to the prototype that owns the outline, accumulating
-    /// the frame-origin offset.
     fn resolve_alias(&self, idx: u32) -> (u32, i32, i32) {
         let (mut cur, mut ox, mut oy) = (idx, 0, 0);
         while let Some((target, dx, dy)) = self.protos[cur as usize].alias {
@@ -2978,17 +2353,11 @@ impl GlyphDictionary {
         (cur, ox, oy)
     }
 
-    /// End-of-document pass: bring every matcher up to its final majority
-    /// shape, fold prototypes that now match a heavier one exactly, then
-    /// fold the rest, lightest first, into any heavier prototype that is
-    /// the same type inked differently. Idempotent.
     pub fn finalize(&mut self) {
         let started = Instant::now();
         let live: Vec<u32> = (0..self.protos.len() as u32)
             .filter(|&i| self.protos[i as usize].is_simple())
             .collect();
-        // Every matcher is rebuilt from its votes independently; only the
-        // index moves have to follow one another.
         let refreshed: Vec<u32> = live
             .iter()
             .copied()
@@ -3009,36 +2378,25 @@ impl GlyphDictionary {
             self.reindex(idx, old);
         }
         let mut order = live;
+        // Heaviest first, so a tolerant fold is one hop (two "within a pixel" hops can reach another letter).
         order.sort_by_key(|&i| std::cmp::Reverse(self.protos[i as usize].uses));
         self.alias_pass(&order, Gate::Strict);
-        // Heaviest first, so that whatever a shape folds into has already
-        // had its turn and stays a root: a tolerant fold is only ever one
-        // hop, and two hops of "within a pixel" could add up to a different
-        // letter.
         self.alias_pass(&order, Gate::Tolerant);
         self.profile.finalize += started.elapsed();
     }
 
-    /// Outline glyphs the last [`build_embedded_font`](Self::build_embedded_font)
-    /// emitted as fitted curves rather than staircases.
     pub fn fitted(&self) -> usize {
         self.fitted.load(Ordering::Relaxed)
     }
 
-    /// Glyph ids the last [`build_embedded_font`](Self::build_embedded_font)
-    /// mapped to text.
     pub fn mapped(&self) -> usize {
         self.mapped.load(Ordering::Relaxed)
     }
 
-    /// Prototypes that own an outline (neither aliases nor compounds).
     pub fn distinct(&self) -> usize {
         self.protos.iter().filter(|p| p.is_simple()).count()
     }
 
-    /// The simple prototypes glyph `idx` draws, each with its frame origin
-    /// in `idx`'s frame: itself, its alias root, or its compound parts'
-    /// roots, alias chains followed.
     fn simple_parts(&self, idx: u32) -> Vec<(u32, i32, i32)> {
         let (target, ox, oy) = self.resolve_alias(idx);
         let t = &self.protos[target as usize];
@@ -3054,9 +2412,6 @@ impl GlyphDictionary {
             .collect()
     }
 
-    /// Diagnostic: write the outline-owning prototypes as a contact sheet
-    /// (`glyphs.png`, sorted by size so near-duplicates sit together, each
-    /// with a bar for its instance count) and a listing (`glyphs.txt`).
     pub fn dump(&mut self, dir: &std::path::Path) -> Result<()> {
         use std::io::Write;
         let mut inbound = vec![0u32; self.protos.len()];
@@ -3173,13 +2528,8 @@ impl GlyphDictionary {
         }
         sheet.save(dir.join("glyphs.png"))?;
 
-        // The tolerant folds, each as "folded shape | root shape" at 2×,
-        // with the pixels the gate had to forgive (within a pixel of the
-        // other shape) in blue and the far ones in red.
         let folds: Vec<(u32, u32)> = self.tolerant_folds.iter().copied().take(1200).collect();
         {
-            // What the gate saw for each fold, so a bad fold can be told
-            // from a good one by its numbers and not only by eye.
             let mut listing = std::fs::File::create(dir.join("folds.txt"))?;
             writeln!(
                 listing,
@@ -3215,8 +2565,6 @@ impl GlyphDictionary {
         self.dump_fold_sheet(&folds, (cell_w, cell_h), &dir.join("folds.png"))
     }
 
-    /// The tolerant folds as a picture, `cell` being the glyph sheet's cell
-    /// size; see [`dump`](Self::dump). Nothing is written without folds.
     fn dump_fold_sheet(
         &mut self,
         folds: &[(u32, u32)],
@@ -3279,15 +2627,11 @@ impl GlyphDictionary {
         Ok(())
     }
 
-    /// The final shape of prototype `idx` over its padded frame, and the
-    /// frame origin within it.
     #[cfg(test)]
     fn prototype_shape(&self, idx: usize) -> (BitImage, (usize, usize)) {
         (self.protos[idx].majority(), (FRAME_PAD, FRAME_PAD))
     }
 
-    /// Add a prototype as if `uses` identical instances of `bitmap` had been
-    /// matched to it, with the given descent, bypassing matching.
     #[cfg(test)]
     fn insert_prototype(&mut self, bitmap: BitImage, uses: u32, descent: i32) -> u32 {
         let key = (bitmap.width as u32, bitmap.height as u32);
@@ -3314,11 +2658,6 @@ impl GlyphDictionary {
         idx
     }
 
-    /// Build the embedded font: glyph 0 is `.notdef`, glyph [`SPACE_GID`] the
-    /// blank word space, glyph `i + FIRST_SHAPE_GID` prototype `i` with its
-    /// outline from the prototype's majority shape; aliases and compounds
-    /// become composites of the simple glyphs they draw. Call
-    /// [`finalize`](Self::finalize) first.
     pub fn build_embedded_font(&self) -> Result<EmbeddedFont> {
         if self.protos.len() + FIRST_SHAPE_GID as usize > MAX_GLYPHS {
             return Err(anyhow!(
@@ -3360,9 +2699,6 @@ impl GlyphDictionary {
                 .map_err(|_| anyhow!("glyph font: advance of {advance_px} px overflows"))?;
             widths.push(advance);
             if !proto.is_simple() {
-                // Draw each simple part's outline where its frame sits in
-                // ours. A part's y axis starts at its own baseline, so shift
-                // by the difference between the two frames' baseline rows.
                 let own_baseline = proto.frame_h as i32 - descent;
                 let components = self.composite_components(idx as u32, own_baseline)?;
                 glyphs.push(GlyphOutline::composite(advance, components));
@@ -3447,9 +2783,6 @@ impl GlyphDictionary {
         })
     }
 
-    /// The components of composite glyph `idx`, whose baseline row in its
-    /// frame is `own_baseline`: each simple part placed where its frame
-    /// sits in ours.
     fn composite_components(&self, idx: u32, own_baseline: i32) -> Result<Vec<GlyphComponent>> {
         let mut components = Vec::new();
         for (root, ox, oy) in self.simple_parts(idx) {
@@ -3471,8 +2804,6 @@ impl GlyphDictionary {
     }
 }
 
-/// Paint a bitmap's ink black onto `sheet` at `origin`, clipped to `max`
-/// (width, height).
 fn paint_bitmap(
     sheet: &mut image::RgbImage,
     bitmap: &BitImage,
@@ -3488,9 +2819,6 @@ fn paint_bitmap(
     }
 }
 
-/// Paint one side of a fold, `img` against `other` shifted by `(sx, sy)`,
-/// with `blot` at `origin`, clipped to `max` (width, height); see
-/// [`fold_pixel_colour`].
 fn paint_fold_side(
     blot: &mut impl FnMut(usize, usize, [u8; 3]),
     (img, other): (&BitImage, &BitImage),
@@ -3503,16 +2831,12 @@ fn paint_fold_side(
             if !img.get_usize(x, y) {
                 continue;
             }
-            // This pixel in the other shape's frame.
             let (qx, qy) = (x as i32 + sx, y as i32 + sy);
             blot(cx + x, oy + y, fold_pixel_colour(other, qx, qy));
         }
     }
 }
 
-/// A fold's ink pixel at `(x, y)` in `other`'s frame: black where `other`
-/// has ink too, blue within a pixel of its ink (forgiven by the gate), red
-/// beyond.
 fn fold_pixel_colour(other: &BitImage, x: i32, y: i32) -> [u8; 3] {
     if ink_at(other, x, y) {
         [0, 0, 0]
@@ -3523,7 +2847,6 @@ fn fold_pixel_colour(other: &BitImage, x: i32, y: i32) -> [u8; 3] {
     }
 }
 
-/// Whether `(x, y)` lies inside `img` and is ink.
 fn ink_at(img: &BitImage, x: i32, y: i32) -> bool {
     x >= 0
         && y >= 0
@@ -3532,24 +2855,10 @@ fn ink_at(img: &BitImage, x: i32, y: i32) -> bool {
         && img.get_usize(x as usize, y as usize)
 }
 
-/// Whether `img` has ink at `(x, y)` or one of its eight neighbours.
 fn ink_near(img: &BitImage, x: i32, y: i32) -> bool {
     (-1..=1).any(|ny| (-1..=1).any(|nx| ink_at(img, x + nx, y + ny)))
 }
 
-/// Group instances into text lines and order each line left to right.
-///
-/// Instances are swept in order of vertical centre; one joins the current
-/// line when its centre is within half a glyph height (the larger of its own
-/// and the line's running mean) of the line's running mean centre. The
-/// baseline is the lower median of member bottom edges — most glyphs sit on
-/// the baseline; descenders and raised punctuation are the minority.
-///
-/// The returned `rise_px` fields temporarily hold each glyph's own descent
-/// (bottom − baseline); `process_page` turns them into rises once prototype
-/// descents are known.
-/// A recognized word's box carried from the page as scanned into the
-/// frame its glyphs were placed in.
 fn upright_word(frame: &PageFrame, word: &TextWord) -> TextWord {
     let corners = [
         (word.x0, word.y0),
@@ -3574,8 +2883,6 @@ fn upright_word(frame: &PageFrame, word: &TextWord) -> TextWord {
     }
 }
 
-/// A text line as `group_lines` sweeps it together: its members and the
-/// running sums of their doubled vertical centres and of their heights.
 struct Line {
     members: Vec<GlyphInstance>,
     centre_sum: i64,
@@ -3590,7 +2897,6 @@ impl Line {
         self.height_sum as f64 / self.members.len() as f64
     }
 
-    /// The line's estimated `[top, baseline]` band and horizontal span.
     fn band(&self) -> LineBand {
         let mut bottoms: Vec<i32> = self.members.iter().map(|i| i.y + i.height as i32).collect();
         bottoms.sort_unstable();
@@ -3607,12 +2913,8 @@ impl Line {
     }
 }
 
-/// A body line's band: `(top, baseline, mean height, min x, max x)`.
 type LineBand = (f64, f64, f64, i32, i32);
 
-/// The closest of `lines` with a body glyph (at least half `ref_h` high)
-/// directly stacked over or under `mark` (an `i`/`j` stem under its
-/// tittle, or a letter over an accent), and the vertical gap to it.
 fn stacked_line_of(
     mark: &GlyphInstance,
     lines: &[Line],
@@ -3642,9 +2944,6 @@ fn stacked_line_of(
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// The vertical gap between body glyph `b` and `mark` when they overlap
-/// horizontally by at least half the narrower one, are stacked, and lie
-/// within `0.70 * h` of each other.
 fn stacked_gap(b: &GlyphInstance, mark: &GlyphInstance, h: f64) -> Option<f64> {
     let m_top = mark.y;
     let m_bottom = mark.y + mark.height as i32;
@@ -3659,8 +2958,6 @@ fn stacked_gap(b: &GlyphInstance, mark: &GlyphInstance, h: f64) -> Option<f64> {
         .then_some(vgap)
 }
 
-/// The line whose band `mark` lies in or just above or below (within a
-/// fifth of a line height above, a third below), nearest first.
 fn nearest_band_of(mark: &GlyphInstance, bands: &[LineBand]) -> Option<usize> {
     let m_x1 = mark.x + mark.width as i32;
     let m_cy = mark.y as f64 + mark.height as f64 * 0.5;
@@ -3692,14 +2989,11 @@ fn group_lines(instances: Vec<GlyphInstance>) -> Vec<GlyphLine> {
         return Vec::new();
     }
 
-    // Separate body-sized glyphs from small marks (tittles, quotes, periods,
-    // commas, hyphens) so tittles and commas never skew a line's running
-    // vertical centre — which split ascenders off x-height letters and left
-    // tittles on phantom lines whose baseline offset matched full stops.
     let mut heights: Vec<u32> = instances.iter().map(|i| i.height).collect();
     heights.sort_unstable();
     let ref_h = heights.get(heights.len() * 3 / 4).copied().unwrap_or(0);
 
+    // Marks stay out of line centres: they split ascenders off x-height letters and strand tittles.
     let (mut body, mut marks): (Vec<GlyphInstance>, Vec<GlyphInstance>) =
         instances.into_iter().partition(|i| i.height * 2 >= ref_h);
     if body.is_empty() {
@@ -3733,17 +3027,10 @@ fn group_lines(instances: Vec<GlyphInstance>) -> Vec<GlyphLine> {
     let mut lines = sweep_lines(body);
 
     if !marks.is_empty() {
-        // Estimate each body line's `[top, baseline]` band and horizontal span
-        // before attaching marks so tittles above x-height and commas below
-        // baseline land on their own line without affecting `mean_centre`, and
-        // marks in margins, illustrations, or adjacent columns stay separate.
         let bands: Vec<LineBand> = lines.iter().map(Line::band).collect();
 
         let mut unattached: Vec<GlyphInstance> = Vec::new();
         for mark in marks {
-            // Prefer the closest line with a body glyph directly stacked
-            // over/under this mark (an `i`/`j` stem under its tittle, or a
-            // letter over an accent).
             let chosen = stacked_line_of(&mark, &lines, &bands, ref_h)
                 .map(|(li, _)| li)
                 .or_else(|| nearest_band_of(&mark, &bands));
@@ -3763,8 +3050,6 @@ fn group_lines(instances: Vec<GlyphInstance>) -> Vec<GlyphLine> {
         .into_iter()
         .map(|mut line| {
             line.members.sort_by_key(|i| (i.x, i.y));
-            // Fit the baseline through body-sized members where available so
-            // tittles and descending commas do not tilt or shift it.
             let has_body = line.members.iter().any(|i| i.height * 2 >= ref_h);
             let points: Vec<(f64, f64)> = line
                 .members
@@ -3810,26 +3095,12 @@ fn group_lines(instances: Vec<GlyphInstance>) -> Vec<GlyphLine> {
     out
 }
 
-/// Trace the pixel edges of a bitmap into closed TrueType contours in font
-/// units: outer boundaries clockwise, holes counter-clockwise (y up), every
-/// point on-curve, collinear points removed. The glyph origin is the bitmap's
-/// left edge on the text baseline; `descent_px` is how far the bitmap's
-/// bottom edge sits below that baseline.
-///
-/// Each boundary edge is emitted with ink on its right, so linking edges
-/// head-to-tail yields the correct winding. Where two ink pixels touch only
-/// at a corner, the walk turns right (hugging the ink), which separates the
-/// two into distinct contours; under nonzero winding either choice renders
-/// identically.
+// Outer contours clockwise, holes counter-clockwise (y up); ink on the right of each edge.
 pub fn trace_pixel_outline(bitmap: &BitImage, descent_px: i32) -> Vec<Vec<OutlinePoint>> {
     trace_outline_at(bitmap, 0, bitmap.height as i32 - descent_px)
 }
 
-/// [`trace_pixel_outline`] with an explicit origin: the glyph origin is
-/// `origin_x` pixels right of the bitmap's left edge (negative = the bitmap
-/// starts left of the origin), and the baseline runs along the top edge of
-/// row `baseline_row` (so a bitmap whose bottom row is the last one above the
-/// baseline has `baseline_row == height`).
+// origin_x: px right of the bitmap's left edge; the baseline runs along the top edge of row baseline_row.
 pub fn trace_outline_at(
     bitmap: &BitImage,
     origin_x: i32,
@@ -3862,9 +3133,6 @@ pub fn trace_outline_at(
         .collect()
 }
 
-/// The closed pixel-corner polygons bounding a bitmap's ink, in pixel
-/// coordinates (y down), one vertex per boundary edge, in the walking order
-/// described at [`trace_pixel_outline`].
 pub(crate) fn trace_pixel_loops(bitmap: &BitImage) -> Vec<Vec<(i32, i32)>> {
     let w = bitmap.width;
     let h = bitmap.height;
@@ -3876,7 +3144,6 @@ pub(crate) fn trace_pixel_loops(bitmap: &BitImage) -> Vec<Vec<(i32, i32)>> {
             && bitmap.get_usize(x as usize, y as usize)
     };
 
-    // Directed edges between grid corners (c, r), y down.
     let mut edges: Vec<((i32, i32), (i32, i32))> = Vec::new();
     for y in 0..h as isize {
         for x in 0..w as isize {
@@ -3885,16 +3152,16 @@ pub(crate) fn trace_pixel_loops(bitmap: &BitImage) -> Vec<Vec<(i32, i32)>> {
             }
             let (c, r) = (x as i32, y as i32);
             if !ink(x, y - 1) {
-                edges.push(((c, r), (c + 1, r))); // top: east
+                edges.push(((c, r), (c + 1, r)));
             }
             if !ink(x, y + 1) {
-                edges.push(((c + 1, r + 1), (c, r + 1))); // bottom: west
+                edges.push(((c + 1, r + 1), (c, r + 1)));
             }
             if !ink(x - 1, y) {
-                edges.push(((c, r + 1), (c, r))); // left: north
+                edges.push(((c, r + 1), (c, r)));
             }
             if !ink(x + 1, y) {
-                edges.push(((c + 1, r), (c + 1, r + 1))); // right: south
+                edges.push(((c + 1, r), (c + 1, r + 1)));
             }
         }
     }
@@ -3927,7 +3194,7 @@ pub(crate) fn trace_pixel_loops(bitmap: &BitImage) -> Vec<Vec<(i32, i32)>> {
             let candidates = outgoing.get(&end).map(Vec::as_slice).unwrap_or(&[]);
             match next_boundary_edge(&edges, candidates, &used, d_in) {
                 Some(n) => cur = n,
-                None => break, // unreachable for a well-formed boundary graph
+                None => break,
             }
         }
         if points.len() >= 4 {
@@ -3938,9 +3205,6 @@ pub(crate) fn trace_pixel_loops(bitmap: &BitImage) -> Vec<Vec<(i32, i32)>> {
     contours
 }
 
-/// The edge a boundary walk arriving along `d_in` takes next among the
-/// `candidates` leaving the corner: the first unused right turn, else the
-/// first unused edge.
 fn next_boundary_edge(
     edges: &[((i32, i32), (i32, i32))],
     candidates: &[usize],
@@ -3954,7 +3218,6 @@ fn next_boundary_edge(
         }
         let (cs, ce) = edges[cand];
         let d_out = (ce.0 - cs.0, ce.1 - cs.1);
-        // Cross product in y-up space: negative = right turn.
         let cross = d_in.0 * (-d_out.1) - (-d_in.1) * d_out.0;
         if cross < 0 {
             return Some(cand);
@@ -3966,14 +3229,9 @@ fn next_boundary_edge(
     next
 }
 
-/// The document-wide dictionary shared by concurrently processed pages, plus
-/// counters for the run summary.
 pub struct GlyphFontSession {
-    /// One dictionary per font bank, in the order pages first drew from
-    /// them. All but the last are full.
     dicts: Mutex<Vec<GlyphDictionary>>,
     pages: AtomicUsize,
-    /// Prototypes a dictionary may hold before the next page starts another.
     max_prototypes: usize,
 }
 
@@ -3988,9 +3246,6 @@ impl GlyphFontSession {
         Self::with_prototype_cap(MAX_PROTOTYPES)
     }
 
-    /// A session whose dictionaries hold at most `max_prototypes` shapes.
-    /// Only the font's own id space justifies a lower cap in production; the
-    /// tests use it to reach a second bank without 65 000 shapes.
     pub fn with_prototype_cap(max_prototypes: usize) -> Self {
         Self {
             dicts: Mutex::new(vec![GlyphDictionary::new()]),
@@ -3999,8 +3254,6 @@ impl GlyphFontSession {
         }
     }
 
-    /// Process one binarized page in the pipeline's image convention (one
-    /// byte per pixel, `<= 128` is ink). `dpi` only tunes component cleanup.
     pub fn process_page_pixels(
         &self,
         pixels: &[u8],
@@ -4009,8 +3262,6 @@ impl GlyphFontSession {
         dpi: i32,
     ) -> Result<PageGlyphRuns> {
         let page = page_bitmap(pixels, width, height).map_err(|e| anyhow!("glyph font: {e}"))?;
-        // Components and frame need no dictionary: pages analyse in
-        // parallel and only the matching below waits for the lock.
         let analysis = PageAnalysis::of(&page, dpi);
         let type_size = analysis.median_size();
         drop(page);
@@ -4020,10 +3271,7 @@ impl GlyphFontSession {
                 .dicts
                 .lock()
                 .map_err(|_| anyhow!("glyph font dictionary poisoned"))?;
-            // A page's glyph ids all index one font, so a page that would
-            // carry the dictionary past a font's id space starts the next
-            // one instead. Every component can add a prototype, and a few
-            // add a position variant or a compound besides.
+            // Every component can add a prototype, a few a variant or compound too.
             let headroom = 2 * analysis.shape_count() + 64;
             if dicts
                 .last()
@@ -4055,8 +3303,6 @@ impl GlyphFontSession {
         Ok(runs)
     }
 
-    /// Record a page's recognized words against its glyph placements; see
-    /// [`GlyphDictionary::record_text`].
     pub fn record_text(&self, runs: &mut PageGlyphRuns, words: &[TextWord]) -> Result<()> {
         let mut dicts = self
             .dicts
@@ -4068,14 +3314,12 @@ impl GlyphFontSession {
         Ok(())
     }
 
-    /// One font program per bank, in bank order.
     pub fn build_embedded_fonts(&self) -> Result<Vec<EmbeddedFont>> {
         let mut dicts = self
             .dicts
             .lock()
             .map_err(|_| anyhow!("glyph font dictionary poisoned"))?;
         let dump = std::env::var_os("LEGE_GLYPH_DUMP");
-        // Banks are independent dictionaries: each folds its own shapes.
         dicts.par_iter_mut().for_each(GlyphDictionary::finalize);
         let mut fonts = Vec::with_capacity(dicts.len());
         for (bank, dict) in dicts.iter_mut().enumerate() {
@@ -4093,22 +3337,16 @@ impl GlyphFontSession {
         Ok(fonts)
     }
 
-    /// Glyph ids the last font build mapped to text.
     pub fn mapped_glyphs(&self) -> usize {
         let dicts = self.dicts.lock().unwrap_or_else(|e| e.into_inner());
         dicts.iter().map(|dict| dict.mapped()).sum()
     }
 
-    /// How many fonts the document's shapes needed.
     pub fn banks(&self) -> usize {
         let dicts = self.dicts.lock().unwrap_or_else(|e| e.into_inner());
         dicts.len()
     }
 
-    /// `(pages, distinct glyphs, glyph occurrences, components kept in page
-    /// residual rasters)`.
-    /// Distinct counts outline-owning shapes (not aliases or compounds);
-    /// after the font is built that excludes clusters folded into another.
     pub fn stats(&self) -> (usize, usize, usize, usize) {
         let dicts = self.dicts.lock().unwrap_or_else(|e| e.into_inner());
         (
@@ -4119,7 +3357,6 @@ impl GlyphFontSession {
         )
     }
 
-    /// Isolated specks dropped from the pages so far (see [`is_speck`]).
     pub fn specks(&self) -> usize {
         let dicts = self.dicts.lock().unwrap_or_else(|e| e.into_inner());
         dicts.iter().map(|dict| dict.specks()).sum()
@@ -4148,7 +3385,6 @@ mod tests {
         c.iter().map(|p| (p.x, p.y)).collect()
     }
 
-    /// Shoelace area in font units; negative = clockwise (y up).
     fn signed_area(c: &[OutlinePoint]) -> i64 {
         let c = xy(c);
         let n = c.len();
@@ -4161,8 +3397,6 @@ mod tests {
             .sum()
     }
 
-    /// Nonzero-winding scan at pixel centres, the way a rasterizer fills the
-    /// outline; must reproduce the source bitmap exactly.
     fn rasterize(contours: &[Vec<OutlinePoint>], w: usize, h: usize, descent: i32) -> Vec<bool> {
         let contours: Vec<Vec<(i16, i16)>> = contours.iter().map(|c| xy(c)).collect();
         let mut out = vec![false; w * h];
@@ -4176,8 +3410,6 @@ mod tests {
         out
     }
 
-    /// The winding number of the contours around `(px, py)`, counted along
-    /// a ray to the right.
     fn winding_number(contours: &[Vec<(i16, i16)>], px: f64, py: f64) -> i32 {
         let mut winding = 0i32;
         for contour in contours {
@@ -4241,7 +3473,6 @@ mod tests {
         assert_round_trip(&["#..", "#..", "###"], 1);
         assert_round_trip(&[".##.", "#..#", "#..#", ".##.", "...#", "..#."], 2);
         assert_round_trip(&["#.#.#", ".#.#.", "#.#.#"], 0);
-        // Pseudo-random speckle: the general case.
         let mut seed = 0x1234_5678u32;
         let mut rows = Vec::new();
         for _ in 0..9 {
@@ -4273,8 +3504,6 @@ mod tests {
         page
     }
 
-    /// Set the `#` pixels of `rows` on `page`, with the first row's first
-    /// character at `(x0, y0)`.
     fn stamp(page: &mut BitImage, rows: &[&str], x0: usize, y0: usize) {
         for (dy, row) in rows.iter().enumerate() {
             for (dx, ch) in row.bytes().enumerate() {
@@ -4293,16 +3522,11 @@ mod tests {
 
     #[test]
     fn isolated_specks_are_dropped_and_a_full_stop_beside_its_word_stays() {
-        // At 240 dpi a speck holds at most 12 pixels, is at most a quarter
-        // the size of the page's typical component (the 14-tall bar) and
-        // has no ink within 12 of its box. The 2x2 dot two pixels from the
-        // bar is punctuation.
         let page = page_with(
             &[
                 (&["###"; 14], 2, 2),
                 (&["##", "##"], 7, 14),
                 (&["###", "###", "###"], 60, 60),
-                // Two pixels is grain wherever it sits, even beside ink.
                 (&["##"], 6, 3),
             ],
             80,
@@ -4315,7 +3539,6 @@ mod tests {
 
     #[test]
     fn identical_shapes_share_a_prototype_and_lines_are_grouped() {
-        // Two lines: "H O H" then "O P" (P descends two pixels below the line).
         let page = page_with(
             &[
                 (GLYPH_H, 2, 2),
@@ -4347,8 +3570,6 @@ mod tests {
         assert_eq!(second.glyphs[1].glyph, 2);
         assert_eq!(second.glyphs[1].rise_px, 0, "P defines its own descent");
 
-        // A second page: the same P set two pixels higher, so its bottom sits
-        // on the baseline instead of two below it, must be raised by two.
         let page2 = page_with(
             &[(GLYPH_P, 2, 0), (GLYPH_H, 10, 2), (GLYPH_H, 18, 2)],
             40,
@@ -4373,7 +3594,7 @@ mod tests {
     #[test]
     fn near_identical_shapes_match_and_alignment_shifts_the_placement() {
         let mut noisy: Vec<String> = GLYPH_O.iter().map(|s| s.to_string()).collect();
-        noisy[2].replace_range(0..1, "."); // one pixel missing
+        noisy[2].replace_range(0..1, ".");
         let noisy_refs: Vec<&str> = noisy.iter().map(String::as_str).collect();
         let page = page_with(&[(GLYPH_O, 2, 2), (&noisy_refs, 20, 2)], 40, 12);
         let mut dict = GlyphDictionary::new();
@@ -4385,8 +3606,6 @@ mod tests {
 
     #[test]
     fn a_missing_crossbar_is_a_different_glyph() {
-        // An "e"-like ring with a two-pixel crossbar against the same ring
-        // without it: the total difference is small but two pixels thick.
         const RING: &[&str] = &[
             "..#####..",
             ".#.....#.",
@@ -4408,7 +3627,6 @@ mod tests {
         assert_eq!(dict.len(), 2, "crossbar must not be absorbed");
         assert_eq!(runs.glyph_count, 2);
 
-        // Edge noise of the same total size, one pixel thick, is absorbed.
         let mut ragged: Vec<String> = RING.iter().map(|s| s.to_string()).collect();
         ragged[2] = "##......#".into();
         ragged[3] = "#.......##".into();
@@ -4422,7 +3640,6 @@ mod tests {
 
     #[test]
     fn prototypes_are_the_majority_of_their_instances() {
-        // Three H's, one with a stray pixel: the prototype drops it.
         let mut noisy: Vec<String> = GLYPH_H.iter().map(|s| s.to_string()).collect();
         noisy[0] = "##..#".into();
         let noisy_refs: Vec<&str> = noisy.iter().map(String::as_str).collect();
@@ -4440,7 +3657,6 @@ mod tests {
         assert!(shape.get_usize(ox, oy) && shape.get_usize(ox + 4, oy + 4));
         assert_eq!(ink_bounds(&shape), Some((ox, oy, ox + 4, oy + 4)));
 
-        // The refreshed matcher still matches, and the font renders the H.
         let runs = dict.process_page(&page, 300);
         assert_eq!(dict.len(), 1);
         assert_eq!(runs.glyph_count, 3);
@@ -4450,9 +3666,6 @@ mod tests {
 
     #[test]
     fn instances_that_grow_the_shape_keep_the_frame_origin() {
-        // Two O's whose right column reaches one pixel further, against one
-        // plain O: the majority grows the shape by a column right of the
-        // frame, and placements still report the frame's origin.
         let mut wide: Vec<String> = GLYPH_O.iter().map(|s| s.to_string()).collect();
         for row in wide.iter_mut() {
             row.push(if row.ends_with('#') { '#' } else { '.' });
@@ -4576,9 +3789,6 @@ mod tests {
 
     #[test]
     fn a_new_glyph_takes_the_median_descent_of_its_first_page() {
-        // Four P's: the first sits on the baseline (a scan wobble), the other
-        // three descend by two. The prototype must adopt two, so the
-        // majority renders without a rise and the odd one out is snapped.
         let page = page_with(
             &[
                 (GLYPH_H, 2, 2),
@@ -4633,8 +3843,6 @@ mod tests {
             ".#.....#.",
             "..#####..",
         ];
-        // The same ring inside a frame one pixel larger on the left and top,
-        // as a cluster whose first instance carried a speck there.
         let mut padded: Vec<String> = RING.iter().map(|r| format!(".{r}")).collect();
         padded.insert(0, ".".repeat(10));
         let padded_refs: Vec<&str> = padded.iter().map(String::as_str).collect();
@@ -4664,11 +3872,6 @@ mod tests {
         assert_eq!(font.cid_widths.as_ref().unwrap().len(), 5);
         let face = exprim::read_face_metrics(&font.data, 0).expect("font parses");
         assert_eq!(face.num_glyphs, 5);
-        // The composite must put the ring where the light frame had it:
-        // one pixel right of its origin, and with descent 1 against the
-        // root's 0 the ring's bottom is one pixel below the baseline. The
-        // font bbox is therefore the ring's own bounds (fitted curves may
-        // bulge a pixel past the ink) grown by one pixel right and down.
         let mut alone = GlyphDictionary::new();
         alone.insert_prototype(bitmap(RING), 10, 0);
         let ring = alone.build_embedded_font().unwrap().bbox;
@@ -4695,9 +3898,7 @@ mod tests {
         assert_eq!(widths.len(), 4);
         assert_eq!(widths[0], 0);
         assert_eq!(widths[SPACE_GID as usize], SPACE_ADVANCE);
-        // H is 5 wide and O follows it 3 pixels on: advance 8.
         assert_eq!(widths[2], 8 * UNITS_PER_PIXEL as u16);
-        // O ends the line; it takes the page's typical gap.
         assert_eq!(widths[3], 8 * UNITS_PER_PIXEL as u16);
         let face = exprim::read_face_metrics(&font.data, 0).expect("font parses");
         assert_eq!(face.num_glyphs, 4);
@@ -4710,8 +3911,6 @@ mod tests {
     const GLYPH_DOT: &[&str] = &["##", "##"];
     const GLYPH_BLOCK: &[&str] = &["######"; 10];
 
-    /// "l l i ." on one baseline (row 20): two bars, a stem with a tittle
-    /// two pixels above it, and a full stop.
     fn word_page() -> BitImage {
         page_with(
             &[
@@ -4736,7 +3935,6 @@ mod tests {
         }
     }
 
-    /// The glyph id placed at pixel column `x` on the page.
     fn glyph_at(runs: &PageGlyphRuns, x: i32) -> Vec<u32> {
         let mut ids: Vec<u32> = runs
             .lines
@@ -4762,7 +3960,6 @@ mod tests {
         assert_eq!(dict.distinct(), 3, "bar, dot and stem own outlines");
         assert_eq!(dict.len(), 4);
         assert!(runs.lines[0].glyphs.iter().all(|g| g.rise_px == 0));
-        // The same page again reuses the compound.
         dict.process_page(&word_page(), 72);
         assert_eq!(dict.len(), 4);
         let font = dict.build_embedded_font().unwrap();
@@ -4772,8 +3969,6 @@ mod tests {
 
     #[test]
     fn a_shape_far_off_its_baseline_position_is_a_separate_glyph() {
-        // Three bars, a dot floating ten pixels up with nothing under it,
-        // and a full stop: the two dots share a shape but not a position.
         let page = page_with(
             &[
                 (GLYPH_BAR, 2, 0),
@@ -4790,7 +3985,6 @@ mod tests {
         let dots: Vec<u32> = [14, 20].iter().flat_map(|&x| glyph_at(&runs, x)).collect();
         assert_eq!(dots.len(), 2);
         assert_ne!(dots[0], dots[1], "the two dots get different glyph ids");
-        // One is the root, the other its position variant ten pixels away.
         let (a, b) = (
             &dict.protos[dots[0] as usize],
             &dict.protos[dots[1] as usize],
@@ -4858,7 +4052,6 @@ mod tests {
 
     #[test]
     fn a_broken_letter_votes_for_it_once() {
-        // Two pieces under one recognized character: the larger carries it.
         let page = page_with(&[(GLYPH_BLOCK, 2, 2), (GLYPH_DOT, 10, 10)], 16, 14);
         let mut dict = GlyphDictionary::new();
         let mut runs = dict.process_page(&page, 72);
@@ -4871,9 +4064,6 @@ mod tests {
 
     #[test]
     fn text_identities_keep_each_occurrence_at_its_own_baseline_offset() {
-        // The same shape twice on one line, the second three pixels lower:
-        // a position variant of the first. Whatever text OCR reads for
-        // either, each keeps drawing where it was scanned.
         let page = page_with(&[(GLYPH_BLOCK, 2, 2), (GLYPH_BLOCK, 12, 5)], 24, 20);
         let mut dict = GlyphDictionary::new();
         let mut runs = dict.process_page(&page, 72);
@@ -4891,7 +4081,6 @@ mod tests {
             "the lower occurrence is a position variant"
         );
 
-        // Read as the same letter: nothing is remapped onto the other's id.
         dict.record_text(
             &mut runs,
             &[
@@ -4902,7 +4091,6 @@ mod tests {
         let after: Vec<u32> = runs.lines[0].glyphs.iter().map(|g| g.glyph).collect();
         assert_eq!(before, after);
 
-        // Read as another letter: a text variant of that very occurrence.
         dict.record_text(
             &mut runs,
             &[
@@ -4933,8 +4121,6 @@ mod tests {
         assert!(word_characters(" ").is_empty());
     }
 
-    /// `rows` smeared one pixel to the right: the same type inked heavier
-    /// (a sixth more ink on a ring of three-pixel strokes).
     fn heavier(rows: &[&str]) -> Vec<String> {
         rows.iter()
             .map(|row| {
@@ -4949,7 +4135,6 @@ mod tests {
             .collect()
     }
 
-    /// A 24-pixel `o` with three-pixel strokes.
     const BIG_O: [&str; 24] = [
         "........########........",
         "......############......",
@@ -4977,7 +4162,6 @@ mod tests {
         "........########........",
     ];
 
-    /// `BIG_O` with an opening on the right: a `c`.
     fn glyph_c() -> Vec<String> {
         BIG_O
             .iter()
@@ -4998,8 +4182,6 @@ mod tests {
 
     #[test]
     fn counters_are_counted_not_guessed() {
-        // A ring encloses one counter; the same ring cut open encloses none;
-        // two rings stacked enclose two.
         assert_eq!(holes(&bitmap(&BIG_O)), 1);
         assert_eq!(holes(&bitmap(&strs(&glyph_c()))), 0);
         let mut two = BIG_O.iter().map(|r| r.to_string()).collect::<Vec<_>>();
@@ -5010,12 +4192,6 @@ mod tests {
 
     #[test]
     fn a_tolerant_fold_never_opens_or_closes_a_counter() {
-        // A ring three pixels thick — strokes with an interior, so the
-        // tolerant gate is allowed to look at it — and the same ring with a
-        // two-row opening cut in its side. The gate forgives the opening,
-        // being everywhere within a pixel of the ring's own ink, but one
-        // shape encloses a counter and the other does not, and no change of
-        // weight opens a counter.
         let ring: Vec<String> = (0..12)
             .map(|y| {
                 (0..12)
@@ -5067,8 +4243,6 @@ mod tests {
         let bold = dict.insert_prototype(bitmap(&strs(&heavy)), 1, 0);
         let c = glyph_c();
         let c_idx = dict.insert_prototype(bitmap(&strs(&c)), 1, 0);
-        // The strict gate keeps all three apart: a pixel of weight all
-        // round is a large share of the ink.
         dict.finalize();
         assert_eq!(
             dict.resolve_alias(bold).0,
@@ -5081,10 +4255,6 @@ mod tests {
 
     #[test]
     fn one_pixel_strokes_never_match_tolerantly() {
-        // A ring two pixels thick and a `c` cut from it with a three-row
-        // opening. The strict gate rejects the pair (the opening is two
-        // pixels thick); the tolerant gate would forgive all but the
-        // opening's middle row, and must not get to try.
         let ring: Vec<String> = (0..10)
             .map(|y| {
                 (0..10)
@@ -5140,10 +4310,6 @@ mod tests {
 
     #[test]
     fn a_full_dictionary_sends_the_next_page_to_the_next_font() {
-        // A page of one component reserves that component plus the fixed
-        // headroom, so a dictionary of exactly that size takes the first page
-        // and has no room for the second once the first has left a shape in
-        // it.
         let session = GlyphFontSession::with_prototype_cap(2 + 64);
         let (w, h) = (12usize, 8usize);
         let mut pixels = vec![255u8; w * h];
@@ -5159,15 +4325,10 @@ mod tests {
         assert_eq!(first.bank, 0);
         assert_eq!(second.bank, 1);
         assert_eq!(session.banks(), 2);
-        // Each bank is a font of its own, and each holds the shape its pages
-        // drew, so the glyph ids on both pages resolve.
         let fonts = session.build_embedded_fonts().unwrap();
         assert_eq!(fonts.len(), 2);
     }
 
-    /// Every `glyf` record's `numberOfContours`: `-1` for the composites the
-    /// dictionary emits for aliases and variants, `>= 0` for simple glyphs.
-    /// A narrowed count shows up here as a large negative number.
     fn glyf_contour_counts(font: &[u8]) -> Vec<i16> {
         let u16at = |p: usize| u16::from_be_bytes(font[p..p + 2].try_into().unwrap());
         let u32at = |p: usize| u32::from_be_bytes(font[p..p + 4].try_into().unwrap()) as usize;
@@ -5226,8 +4387,6 @@ mod tests {
         assert_eq!(runs.glyph_count, 0, "the grid is no glyph");
         assert_eq!(dict.residual_components(), 1);
         assert!(runs.residual.is_some(), "the grid must be preserved");
-        // A page of ordinary text through the same dictionary, so the font
-        // has real glyphs to check.
         let text = page_with(&[(GLYPH_H, 2, 2), (GLYPH_O, 10, 2)], 24, 12);
         assert!(dict.process_page(&text, 300).glyph_count > 0);
         dict.finalize();
@@ -5271,8 +4430,6 @@ mod tests {
         };
         assert_eq!(text_of(after[0]), "O");
         assert_eq!(text_of(after[1]), "0");
-        // The variant renders as the shape it aliases, so the outline is
-        // emitted once and the font still parses.
         dict.finalize();
         let font = dict.build_embedded_font().unwrap();
         exprim::read_face_metrics(&font.data, 0).expect("font parses");
@@ -5297,10 +4454,6 @@ mod tests {
 
     #[test]
     fn a_loose_misreading_neither_names_a_shape_nor_splits_it() {
-        // The first word read over a ring has two characters for one cell, a
-        // loose alignment. It used to become the ring's text, and the two
-        // exact readings after it a text variant, so the ring extracted as
-        // "xu" wherever no word covered it.
         let (mut dict, mut runs) = rings(3);
         dict.record_text(
             &mut runs,
@@ -5337,8 +4490,6 @@ mod tests {
     fn loose_empty_readings_never_outweigh_a_reading() {
         let (mut dict, runs) = rings(1);
         let glyph = runs.lines[0].glyphs[0].glyph;
-        // A hundred loose words ran out of characters over the ring; one
-        // read it as "o".
         dict.text_votes.insert(
             glyph,
             HashMap::from([
@@ -5347,15 +4498,12 @@ mod tests {
             ]),
         );
         assert_eq!(text_of_glyph(&dict, glyph), "o");
-        // Read as nothing else, the ring still maps to no text, which keeps
-        // it out of extracted text.
         dict.text_votes.insert(
             glyph,
             HashMap::from([(String::new(), 3 * LOOSE_ALIGNMENT_WEIGHT)]),
         );
         let entries = dict.to_unicode_entries();
         assert!(entries.contains(&((glyph + FIRST_SHAPE_GID) as u16, String::new())));
-        // An exact empty reading (the smaller piece of a cell) still counts.
         dict.text_votes.insert(
             glyph,
             HashMap::from([
@@ -5368,9 +4516,6 @@ mod tests {
 
     #[test]
     fn a_kerned_comma_is_not_stacked_onto_its_neighbour() {
-        // An `f`-like overhang with a comma tucked under its arm: the two
-        // overlap in columns but share their rows, so they are two
-        // characters, not one compound whose text the larger piece carries.
         const OVERHANG: &[&str] = &[
             "####", "#...", "#...", "#...", "#...", "#...", "#...", "#...", "#...", "#...", "#...",
             "#...", "#...", "#...", "#...", "#...", "#...", "#...", "#...", "#...",
@@ -5395,18 +4540,14 @@ mod tests {
         };
         assert_eq!(tokens("first", 4).unwrap(), ["fi", "r", "s", "t"]);
         assert_eq!(tokens("office", 4).unwrap(), ["o", "ffi", "c", "e"]);
-        // A scan that prints only the `ff`: the longer reading cannot fit.
         assert_eq!(tokens("office", 5).unwrap(), ["o", "ff", "i", "c", "e"]);
         assert_eq!(tokens("fleet", 4).unwrap(), ["fl", "e", "e", "t"]);
-        // No ligature explains the missing cell.
         assert_eq!(tokens("there", 4), None);
         assert_eq!(tokens("first", 2), None);
     }
 
     #[test]
     fn a_ligature_reads_as_its_letters_and_splits_off_no_variant() {
-        // "fi" printed as one ring-shaped glyph, then "r": two cells for
-        // the three characters of "fir".
         let page = page_with(&[(GLYPH_O, 2, 2), (GLYPH_H, 12, 2)], 24, 12);
         let mut dict = GlyphDictionary::new();
         let mut runs = dict.process_page(&page, 300);
@@ -5427,30 +4568,24 @@ mod tests {
             "n" => Some(19.0),
             _ => None,
         };
-        // "I" and "r" touch: the first cell is the pair.
         assert_eq!(
             share_by_width(&[20, 18, 19], &chars, learned).unwrap(),
             ["Ir", "o", "n"]
         );
-        // "r" and "o" touch instead.
         assert_eq!(
             share_by_width(&[9, 29, 19], &chars, learned).unwrap(),
             ["I", "ro", "n"]
         );
-        // Twice the type size, same letters: the scale does not matter.
         assert_eq!(
             share_by_width(&[40, 36, 38], &chars, learned).unwrap(),
             ["Ir", "o", "n"]
         );
-        // Nothing learned yet, or more characters than the cells can hold.
         assert_eq!(share_by_width(&[20, 18, 19], &chars, |_| None), None);
         assert_eq!(share_by_width(&[57], &chars, learned), None);
     }
 
     #[test]
     fn stacking_needs_pieces_one_above_the_other() {
-        // A tittle two pixels above its stem; an accent touching the top
-        // row; a comma beside a letter's descending stroke.
         assert!(stacked(8, 10, 12, 20));
         assert!(stacked(0, 3, 2, 20));
         assert!(!stacked(17, 20, 0, 20));
@@ -5458,12 +4593,6 @@ mod tests {
 
     #[test]
     fn tittles_ascenders_and_commas_stay_on_one_line_and_preserve_periods() {
-        // Mirrors the Crusades scan geometry (baseline y = 40):
-        // ascender `l` (h=34, y=6..40), x-height `o` (h=21, y=19..40),
-        // `i` stem (h=21, y=19..40) + tittle (h=6, y=8..14),
-        // comma (h=10, y=35..45), then a second word ending with a period
-        // (h=6, y=34..40). Tittles and commas must not split the line or
-        // strand tittles on a phantom baseline where they collide with `.`.
         let asc: Vec<&str> = vec!["####"; 34];
         let xh: Vec<&str> = vec!["######"; 21];
         let stem: Vec<&str> = vec!["####"; 21];
@@ -5488,7 +4617,6 @@ mod tests {
         assert_eq!(runs.lines[0].baseline_y, 40);
         assert_eq!(runs.lines[0].glyphs.len(), 6, "tittle merged with stem");
 
-        // High archive.org-style word boxes (sitting ~8 px above baseline 40).
         dict.record_text(
             &mut runs,
             &[
@@ -5565,10 +4693,6 @@ mod tests {
 
     #[test]
     fn small_bold_u_and_n_and_1_and_i_stay_distinct_under_finalize() {
-        // 12x14 small bold `u` and `n` with 4-pixel stems and a 4-pixel gap:
-        // both pass `has_stroke_interior`, have identical ink counts, and
-        // 1-px dilation bridges much of the interior, yet they trade ink in
-        // opposite arches (`only_a` and `only_b` both large) and must never fold.
         const BOLD_U: &[&str] = &[
             "####....####",
             "####....####",
@@ -5654,8 +4778,6 @@ mod tests {
 
     #[test]
     fn oversized_illustration_goes_to_residual() {
-        // 600x600 thin border: simple enough for `glyf` point limits, but far
-        // larger than any character glyph.
         let (w, h) = (640usize, 640usize);
         let mut page = BitImage::new(w as u32, h as u32).unwrap();
         for i in 20..620 {

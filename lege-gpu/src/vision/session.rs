@@ -1,10 +1,4 @@
-//! Generic ONNX session for prepared `scene_image` graphs.
-//!
-//! OCR adapters stay in [`super::api`]. This type is the narrow public
-//! surface raw-autotune needs: load a prepared FLOAT NCHW model and run it
-//! either on the resident wgpu executor or the deterministic CPU reference
-//! executor. Adapter selection follows the shared Lege compute policy and can
-//! be constrained with `WGPU_ADAPTER_NAME` when testing a particular device.
+//! Generic ONNX session for prepared `scene_image` graphs (used by raw-autotune). `WGPU_ADAPTER_NAME` pins a device.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -82,13 +76,7 @@ impl OnnxSession {
         self.graph.run_cpu(input)
     }
 
-    /// Run one inference pass through Lege's resident compiled wgpu executor.
-    ///
-    /// The compiled graph is deliberately scoped to this call for now: generic
-    /// sessions may be used concurrently, while `CompiledGraph` is
-    /// single-flight because its resident/readback buffers are reused. Callers
-    /// that need repeated high-throughput inference should own a dedicated
-    /// compiled session in a later API rather than hiding a mutex here.
+    // CompiledGraph is single-flight and sessions may be shared across threads: do not cache it here without a mutex.
     pub fn run_gpu(&self, input: &Tensor) -> Result<HashMap<String, Tensor>> {
         pollster::block_on(async {
             let compiled = CompiledGraph::build(&self.graph)
@@ -98,8 +86,6 @@ impl OnnxSession {
         })
     }
 
-    /// Runs many inputs through one compiled graph, in order, handing each
-    /// result to `sink` (evaluation harnesses; single-flight like `run_gpu`).
     pub fn run_gpu_each(
         &self,
         inputs: impl IntoIterator<Item = Result<Tensor>>,
@@ -120,7 +106,6 @@ impl OnnxSession {
         })
     }
 
-    /// Per-dispatch GPU timing report (timestamp queries), grouped by op kind.
     #[cfg(feature = "layout-detection")]
     pub fn profile_report_gpu(&self, input: &Tensor) -> Result<String> {
         pollster::block_on(async {
@@ -132,8 +117,6 @@ impl OnnxSession {
         })
     }
 
-    /// Latency probe for model screening: compiles the graph once, then runs
-    /// `runs` warm inferences. Returns the compile time and each run's time.
     pub fn bench_gpu(
         &self,
         input: &Tensor,

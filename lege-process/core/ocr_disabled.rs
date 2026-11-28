@@ -39,8 +39,6 @@ pub fn get_tessdata_path_for_language(_language: &str) -> Option<String> {
     None
 }
 
-/// The page-orientation type the pipelines hand to OCR; without OCR only
-/// the frame itself is needed.
 pub mod orient {
     pub use crate::encoding::straighten::PageFrame;
 }

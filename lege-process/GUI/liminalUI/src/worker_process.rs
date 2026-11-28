@@ -1,10 +1,4 @@
 use std::collections::VecDeque;
-/// Subprocess-based processing worker for the GUI.
-///
-/// Each queue item spawns a hidden `lege` CLI process in `--gui-worker` mode.
-/// Progress events arrive as newline-delimited JSON on the child's stdout and
-/// are deserialized into local protocol types, then forwarded to a merged
-/// flume channel that the GUI progress loop consumes exactly as before.
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -19,10 +13,6 @@ use crate::models::{
     CompressionType, CoverImageType, ImageProcessingType, OcrMode, OutputFormat, PageTreatment,
     ProcessingOptions,
 };
-
-// ── Protocol types ────────────────────────────────────────────────────────────
-// These mirror lege::progress::* exactly so that serde can round-trip the
-// newline-delimited JSON emitted by `lege --gui-worker`.
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 pub enum WorkerProgressMode {
@@ -53,8 +43,6 @@ pub struct WorkerProgressMetrics {
     pub eta_seconds: Option<u32>,
 }
 
-/// Mirror of lege::progress::ProcessingStatus — variants must match the
-/// `#[serde(tag = "kind", rename_all = "snake_case")]` representation.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkerProcessingStatus {
@@ -134,10 +122,6 @@ pub enum WorkerReflowStage {
 }
 
 impl WorkerProcessingStatus {
-    /// The status line beside the progress bar. The page counters are not
-    /// repeated here: they are the bar. `None` keeps the line already shown
-    /// (a page-appended notice, or one that arrives as a popup), an empty
-    /// string clears it (a counter update after a phase message).
     pub fn gui_detail(&self) -> Option<String> {
         use crate::gui_text::tr;
         match self {
@@ -147,7 +131,6 @@ impl WorkerProcessingStatus {
             Self::Complete { message } => Some(message.clone()),
             Self::Error { error } => Some(error.clone()),
             Self::PipelineMessage { message, .. } => Some(message.clone()),
-            // The reflow stage is on the bar.
             Self::ReflowProgress { .. }
             | Self::EpubProgress { .. }
             | Self::LayoutProgress { .. }
@@ -162,7 +145,6 @@ impl WorkerProcessingStatus {
     }
 }
 
-/// Mirror of lege::progress::ProgressUpdate.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkerProgressUpdate {
@@ -184,7 +166,6 @@ pub enum WorkerProgressUpdate {
 }
 
 impl WorkerProgressUpdate {
-    /// Rewrite the task_id embedded in the event (so GUI-assigned IDs match tracker_infos).
     pub fn with_task_id(self, new_id: u64) -> Self {
         match self {
             Self::Status {
@@ -210,10 +191,6 @@ impl WorkerProgressUpdate {
     }
 }
 
-// ── CLI arg generation ────────────────────────────────────────────────────────
-
-/// Map GUI ProcessingOptions to CLI arguments.
-/// Set `gui_worker = true` for JSON-event mode; `false` for the normal human CLI.
 pub fn gui_options_to_cli_args(
     input_path: &PathBuf,
     output_path: &PathBuf,
@@ -230,10 +207,8 @@ pub fn gui_options_to_cli_args(
     }
     args.push(input_path.as_os_str().into());
     args.push("--output".into());
-    // Pass the full output file path; the CLI passes through paths with extensions.
     args.push(output_path.as_os_str().into());
 
-    // Text / output format
     let text_format = options.effective_text_format();
     args.push("--text-format".into());
     args.push(text_format.into());
@@ -245,7 +220,6 @@ pub fn gui_options_to_cli_args(
 
     push_cover_args(&mut args, options);
 
-    // Layout detection
     if !options.layout_analysis {
         args.push("--no-layout".into());
     }
@@ -259,7 +233,6 @@ pub fn gui_options_to_cli_args(
 
     push_ocr_args(&mut args, options);
 
-    // Reflow
     if options.reflow {
         args.push("--reflow".into());
     }
@@ -271,9 +244,8 @@ pub fn gui_options_to_cli_args(
     match options.page_treatment() {
         PageTreatment::Preserved => args.push("--preserve".into()),
         PageTreatment::Grayscale => args.push("--grayscale".into()),
-        // Named so that truetyping stays bilevel: without it the worker
-        // renders truetyping text in grayscale.
         PageTreatment::Binarized => args.extend([
+            // Named so truetyping stays bilevel; without it the worker renders truetyping text in grayscale.
             "--binarization".into(),
             if options.fast_binarization {
                 "fast"
@@ -287,11 +259,8 @@ pub fn gui_options_to_cli_args(
         args.push("--flatten".into());
     }
 
-    // Target dimensions via explicit flags. The trailing-positional form is
-    // ambiguous: the CLI reads a bare number below 500 as a *page number*, so a
-    // small target height (e.g. a stale preset "300") silently became the page
-    // range "300-300" and processed nothing (or crashed on short documents).
     if let Some(height) = options.target_height {
+        // Explicit flag: a trailing positional below 500 parses as a page number (a stale preset "300" became range 300-300).
         args.push("--target-height".into());
         args.push(OsString::from(height.to_string()));
         if let Some(width) = options.target_width.filter(|_| !options.crop_free_aspect) {
@@ -300,7 +269,6 @@ pub fn gui_options_to_cli_args(
         }
     }
 
-    // Page range stays positional (its format is unambiguous).
     if let Some(ref range) = options.page_range
         && !range.trim().is_empty()
     {
@@ -310,7 +278,6 @@ pub fn gui_options_to_cli_args(
     args
 }
 
-/// Cover / image format
 fn push_cover_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
     let preserve_cover = options.original_cover
         && !options.no_front_cover
@@ -333,7 +300,6 @@ fn push_cover_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
     }
 }
 
-/// OCR
 fn push_ocr_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
     if !options.use_ocr {
         args.push("--no-ocr".into());
@@ -347,16 +313,10 @@ fn push_ocr_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
         }
         .into(),
     );
-    // In the desktop GUI, document analysis is one OCR feature: both
-    // recognition modes generate the search overlay, synthesized outline,
-    // and inferred metadata.
     args.push("--auto-toc".into());
 }
 
-/// Image processing
 fn push_image_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
-    // JBIG2 halftone is an image-region codec choice, independent of whether
-    // the page's text plane is truetyping or JBIG2.
     let use_jbig2_halftone = matches!(options.output_format, OutputFormat::Pdf)
         && options.layout_analysis
         && options.uses_jbig2_halftone_images();
@@ -369,14 +329,10 @@ fn push_image_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
     }
 }
 
-/// Quality
 fn push_quality_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
     if options.jpeg_compat {
         args.push("--jpeg-compat".into());
     }
-    // Mirrors the toggle's own visibility condition: symbol substitution only
-    // exists while JBIG2 is the text encoder, so the flag is only sent then.
-    // Without it the worker writes the bit-exact generic region.
     if options.symbol_mode
         && matches!(options.output_format, OutputFormat::Pdf)
         && !options.jpeg_compat
@@ -393,7 +349,6 @@ fn push_quality_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
     }
 }
 
-/// Margin processing
 fn push_margin_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
     if options.center_margins {
         args.push("--center-margins".into());
@@ -408,10 +363,7 @@ fn push_margin_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
     }
 }
 
-// ── Worker handle and subprocess spawning ────────────────────────────────────
-
-/// A cancellation address for one child. Only its owner thread signals the
-/// OS process, so a delayed cancellation can never target a reused PID.
+// Only the owner thread signals the OS process, so a delayed cancel can never hit a reused PID.
 #[derive(Clone)]
 pub struct WorkerStop {
     pid: u32,
@@ -474,7 +426,6 @@ impl WorkerHandle {
     }
 }
 
-/// Child ownership persists through graceful termination and forced kill.
 fn wait_for_child(
     child: &mut std::process::Child,
     stop: flume::Receiver<()>,
@@ -541,13 +492,6 @@ fn kill_pid(pid: u32) {
     }
 }
 
-/// Append a line to the persistent worker diagnostics log
-/// (`<app-data>/Lege/worker.log`).
-///
-/// A Finder-launched macOS bundle has no terminal, so worker stderr and spawn
-/// failures are otherwise invisible; this file is the after-the-fact record a
-/// tester can send back. Best-effort: logging must never break processing.
-/// The file is truncated once it grows beyond ~2 MB.
 pub fn append_worker_log(line: &str) {
     use std::io::Write;
 
@@ -572,7 +516,6 @@ pub fn append_worker_log(line: &str) {
 }
 
 fn resolve_cli_path() -> Result<PathBuf> {
-    // Look for lege.exe next to lege-gui.exe first (installed / release layout).
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
@@ -581,7 +524,6 @@ fn resolve_cli_path() -> Result<PathBuf> {
             return Ok(candidate);
         }
     }
-    // Dev fallback: assume `lege` is on PATH (cargo run layout).
     Ok(PathBuf::from(if cfg!(windows) {
         "lege.exe"
     } else {
@@ -621,9 +563,6 @@ fn configure_cli_command(cmd: &mut std::process::Command, cli_path: &Path) {
     }
 }
 
-/// Append a timestamped line to a run's own full log file. Best-effort like
-/// `append_worker_log`; the file is what a click on the run's history row
-/// opens, so it must never block or fail processing.
 fn append_run_log(path: &std::path::Path, line: &str) {
     use std::io::Write;
 
@@ -641,8 +580,6 @@ fn append_run_log(path: &std::path::Path, line: &str) {
     let _ = writeln!(file, "[{timestamp}] {line}");
 }
 
-/// Spawn a hidden `lege --gui-worker` child process and stream its
-/// newline-delimited JSON progress events into `events_tx`.
 pub fn spawn_lege_worker(
     gui_task_id: u64,
     input_path: PathBuf,
@@ -654,14 +591,11 @@ pub fn spawn_lege_worker(
     let cli_path = resolve_cli_path()?;
     let cli_args = gui_options_to_cli_args(&input_path, &output_path, options, true);
 
-    // One full log file per run, keyed by the (unique) output name. History
-    // rows in the log viewer open this file; pruned with the entry list.
     let run_log_path =
         lege_ipc::processing_log::run_log_path_for_output(&output_path.to_string_lossy());
     if let Some(parent) = run_log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    // Fresh file per run: a rerun to the same output replaces the stale log.
     let _ = std::fs::remove_file(&run_log_path);
 
     let spawn_line = format!(
@@ -701,16 +635,11 @@ pub fn spawn_lege_worker(
     monitor_worker(child, gui_task_id, events_tx, log_tx, run_log_path)
 }
 
-/// stdout owns the protocol state; the process owner publishes its one final
-/// outcome only after process exit and complete stdout/stderr drainage.
 enum WorkerProtocolState {
     Streaming,
     Terminal(WorkerProgressUpdate),
 }
 
-/// Read the worker's JSON event stream to its end: progress events are
-/// forwarded as they arrive, the first terminal event is kept and returned,
-/// and lines that are not events are skipped.
 fn read_worker_protocol(
     stdout: std::process::ChildStdout,
     task_id: u64,
@@ -828,8 +757,6 @@ fn monitor_worker(
     }))
 }
 
-/// The async future owns the stop sender. Cancelling that future disconnects
-/// the process owner's receiver, including while the child is starting.
 async fn probe_output(
     mut command: std::process::Command,
     timeout: std::time::Duration,
@@ -858,7 +785,6 @@ async fn probe_output(
             stderr.read_to_end(&mut bytes).map(|_| bytes)
         });
         let status = wait_for_child(&mut child, stop, Some(std::time::Instant::now() + timeout));
-        // Join both readers even on timeout or cancellation.
         let stdout = read_stdout
             .join()
             .map_err(|_| std::io::Error::other("probe stdout reader panicked"));
@@ -877,8 +803,6 @@ async fn probe_output(
     result
 }
 
-/// Probe a file using `lege --probe-json` and return the parsed JSON value.
-/// Runs the subprocess on a blocking thread so the async executor is not touched.
 pub async fn probe_file_json(path: &PathBuf) -> Result<serde_json::Value> {
     let cli_path = resolve_cli_path()?;
     let path = path.clone();
@@ -902,9 +826,6 @@ pub async fn probe_file_json(path: &PathBuf) -> Result<serde_json::Value> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
-        // Probe failures are swallowed by callers (a file just shows no page
-        // count), so record them here — a broken worker binary first shows up
-        // as failing probes, well before Process is ever clicked.
         append_worker_log(&format!(
             "probe FAILED for '{}': status {} {}",
             path_display,
@@ -1033,7 +954,6 @@ mod tests {
                 .unwrap(),
             WorkerProgressUpdate::Completed { task_id: 41, .. }
         ));
-        // Late cancellation has no OS target once the owner has reaped it.
         handle.kill();
         assert!(
             events

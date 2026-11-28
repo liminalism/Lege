@@ -96,7 +96,6 @@ fn all_clear_requires_no_findings_and_no_pending() {
     );
 }
 
-/// One contextual review indicator, for exercising the policy directly.
 fn review_indicator() -> Finding {
     Finding {
         code: FindingCode::new("test.review_indicator"),
@@ -138,7 +137,6 @@ fn evidence_pngs_are_written_with_deterministic_names_and_bytes() {
     let _ = std::fs::remove_dir_all(&second);
 }
 
-/// A scratch directory unique to this test process and name.
 fn work_dir(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "pdf-forensics-findings-{}-{name}",

@@ -1,19 +1,8 @@
-//! Page flattening ("Flatten page"): a photographed book page or two-page
-//! spread goes in, one flat image per page comes out. Pages that are already
-//! flat (scans) are detected and returned untouched.
-//!
-//! The Lege-Dewarp model serves every pass. It takes a view of the photo
-//! squeezed to 576x384 (portrait) or 384x576 (landscape) and returns the
-//! correction to the identity map, a page mask with a gutter heat map, and
-//! two scores: `bend` (the page is not flat) and `spread` (two pages).
-//!
-//! This is a port of the model's standalone tester (`dewarp-tester`, kept
-//! with the training photos outside this repository). Every constant in
-//! [`Settings`] was tuned or verified with these exact functions; the
-//! measurements are in the ledger under `lege-ecosystem.work.integrate-lege-dewarp`.
-//!
-//! Flattening never fails a page: on a model error, a non-finite or folded
-//! grid, or a grid with no extent, the photo is returned as it came.
+//! Port of the model's standalone tester (`dewarp-tester`, kept with the training photos outside this
+//! repository). Every constant in [`Settings`] was tuned or verified with these exact functions;
+//! change them only against the tester (measurements: ledger `lege-ecosystem.work.integrate-lege-dewarp`).
+//! Compare with the ignored test `the_grids_match_the_tester_on_real_photos` (env `LEGE_FLATTEN_PHOTOS`,
+//! `LEGE_FLATTEN_RECORDS`, needs a GPU). Flattening never fails a page: on any error the photo passes through.
 
 pub mod geom;
 pub mod imgops;
@@ -25,45 +14,23 @@ use lege_gpu::vision::{DewarpNet, DewarpOutput};
 use geom::{Grid, P2};
 use imgops::RgbRef;
 
-/// Margin around the predicted page for the crop pass, per side.
 const MARGIN: f64 = 0.05;
-/// Long side of the working copy a refinement round looks at.
 const REFINE_LONG_SIDE: f64 = 1100.0;
-/// A spread is cut at the gutter peak when its mean heat reaches this.
 const GUTTER_PEAK: f64 = 0.15;
-/// A page pass of a spread is kept when it stays this close to the cut grid
-/// (median drift over the page diagonal); beyond it the pass has wandered
-/// onto the facing page.
+// Beyond this median drift a spread's page pass has wandered onto the facing page; the cut grid is kept.
 const PAGE_PASS_DRIFT: f64 = 0.06;
-/// A final grid with more flipped cells than this is a folded map: the photo
-/// is passed through. 252 good pages of the test sets peak at 0.003.
+// Folded map: pass the photo through. 252 good pages of the test sets peak at 0.003.
 const MAX_FOLDED_CELLS: f64 = 0.05;
 
-/// The tested values of every setting (the tester's defaults).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    /// The page is left untouched when the 99th percentile of the
-    /// whole-frame correction is below this share of the photo's diagonal and
-    /// the bend score is below 0.5.
     pub gate_share: f64,
-    /// The limit (share of the diagonal) for pages whose bend score is under
-    /// 0.1: a flat page lying slightly off.
     pub flat_share: f64,
-    /// A page that fills the frame is left alone when its measured bend
-    /// (largest non-affine displacement, share of the diagonal) is under this.
     pub fill_bend: f64,
-    /// The largest turn (degrees) of a page that fills the frame and is left
-    /// untouched.
     pub fill_turn: f64,
-    /// Extra passes on the flattened page itself, each composed onto its map.
     pub refine: usize,
-    /// A refinement is kept only if it moves the page by less than this share
-    /// of its diagonal (99th percentile).
     pub refine_limit: f64,
-    /// Degrees (across, down) of the polynomial surface fitted to each
-    /// page's map; `None` switches smoothing off.
     pub smooth: Option<(usize, usize)>,
-    /// 0 decides per photo; 1 treats every photo as one page, 2 as a spread.
     pub force_pages: u8,
 }
 
@@ -83,9 +50,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// One pass per page: no refinement, no smoothing. Four model calls per
-    /// spread instead of ten and about half the time; measured a little less
-    /// straight on hand-held photos.
+    // One pass per page, no refine/smooth: 4 model calls per spread instead of 10.
     pub fn fast() -> Self {
         Self {
             refine: 0,
@@ -95,12 +60,9 @@ impl Settings {
     }
 }
 
-/// What the survey decided for one photo.
 #[derive(Clone, Debug)]
 pub enum PhotoPlan {
-    /// The page is flat (or flattening failed): use the photo as it came.
     Untouched,
-    /// One grid per output page, left to right.
     Pages(Vec<Grid>),
 }
 
@@ -116,25 +78,19 @@ impl PhotoPlan {
 struct Prediction {
     rows: usize,
     cols: usize,
-    /// Photo positions each cell reads (already placed in the photo).
     q: Vec<P2>,
-    /// Gutter heat sampled along the predicted page, per cell.
     gutter_on_page: Vec<f32>,
     bend: f32,
     spread: f32,
 }
 
-/// A crop of the photo in pixel edges (left, top, right, bottom), inside it.
 type View = [f64; 4];
 
-/// The resident model and the passes over it.
 pub struct Flattener {
     net: DewarpNet,
 }
 
 impl Flattener {
-    /// Load the model: runtime assets beside the executable (or in
-    /// `LEGE_DATA_DIR`) override the embedded files.
     pub fn load() -> Result<Self> {
         let asset = |stem: &str| {
             crate::runtime_asset_path_if_exists(&format!("{stem}.onnx"))
@@ -165,8 +121,6 @@ impl Flattener {
         }
     }
 
-    /// The process-wide flattener, or why there is none (no hardware GPU, no
-    /// model). The first call loads and compiles the model.
     pub fn shared() -> std::result::Result<&'static Flattener, &'static str> {
         static SHARED: std::sync::OnceLock<std::result::Result<Flattener, String>> =
             std::sync::OnceLock::new();
@@ -209,7 +163,6 @@ impl Flattener {
         for i in 0..rows {
             for j in 0..cols {
                 let k = i * cols + j;
-                // View positions, then photo positions.
                 let vx = geom::center_position(j, cols) + flow[k] as f64;
                 let vy = geom::center_position(i, rows) + flow[plane + k] as f64;
                 q.push([
@@ -229,8 +182,6 @@ impl Flattener {
         })
     }
 
-    /// Decide what to do with one decoded, upright photo at its native size.
-    /// Never fails: an error leaves the photo untouched and is logged.
     pub fn survey(
         &self,
         photo: &RgbImage,
@@ -259,20 +210,14 @@ impl Flattener {
         let whole: View = [0.0, 0.0, photo.width as f64, photo.height as f64];
         let first = self.predict(photo, whole)?;
         let grid0 = centred_to_grid(&first);
-        // How far the whole-frame answer is from "do nothing".
         let moved = geom::grid_displacement(&grid0, size);
         let diagonal = (photo.width as f64).hypot(photo.height as f64);
-        // A page the model itself calls flat (bend near 0) is left alone
-        // unless it would be moved a long way (it lies turned or in
-        // perspective); otherwise the strict limit.
         let limit = if first.bend < 0.1 {
             settings.flat_share.max(settings.gate_share)
         } else {
             settings.gate_share
         } * diagonal;
-        // Independent of the bend score: a page that already fills the frame
-        // (hardly any zoom or turn) and whose measured bend is small is a
-        // scan, perhaps with a dark surround; correcting it would only trim it.
+        // Independent of the bend score: a page already filling the frame with small bend is a scan.
         let fills_frame = moved.bend_max_px < settings.fill_bend * diagonal
             && (moved.zoom - 1.0).abs() < 0.08
             && moved.rotation_deg.abs() < settings.fill_turn;
@@ -282,7 +227,6 @@ impl Flattener {
             return Ok(PhotoPlan::Untouched);
         }
 
-        // The page's own crop.
         let view1 = view_of(&grid0, size, MARGIN);
         let second = self.predict(photo, view1)?;
         let grid1 = centred_to_grid(&second);
@@ -305,7 +249,6 @@ impl Flattener {
                 let page = self.predict(photo, view)?;
                 let refined = centred_to_grid(&page);
                 let drift = geom::median_drift(&resample(&half, &refined), &refined, size);
-                // A page pass that wanders onto the facing page moves a whole side.
                 let keep = drift <= PAGE_PASS_DRIFT && refined.is_finite();
                 grids.push(if keep { refined } else { half });
             }
@@ -314,9 +257,6 @@ impl Flattener {
         }
 
         let focal_px = focal_length_35mm.map(|f| geom::focal_px_from_35mm(f, size));
-        // Refinement: flatten the page, ask the model what is still bent in
-        // the result, and compose that correction onto the page's map. The
-        // working copies are model input only.
         for _ in 0..settings.refine {
             for grid in grids.iter_mut() {
                 let plan = geom::plan_output(grid, size, focal_px)
@@ -367,9 +307,6 @@ impl Flattener {
     }
 }
 
-/// One page rendered from the photo through its grid: sampled exactly once,
-/// bilinear, white where the map leaves the photo. `None` when the grid has
-/// no extent (the survey rules that out).
 pub fn render_page(
     photo: &RgbImage,
     grid: &Grid,
@@ -388,11 +325,10 @@ pub fn render_page(
     ))
 }
 
-/// Bilinear read of a (rows, cols) map at view positions (x, y); 0 outside.
 fn sample_map(map: &[f32], rows: usize, cols: usize, x: f64, y: f64) -> f32 {
     let fx = (x + 1.0) / 2.0 * cols as f64 - 0.5;
     let fy = (y + 1.0) / 2.0 * rows as f64 - 0.5;
-    // Written to reject NaN as well as positions off the map.
+    // Negated so NaN is rejected too.
     if !(fx >= -0.5 && fy >= -0.5 && fx <= cols as f64 - 0.5 && fy <= rows as f64 - 0.5) {
         return 0.0;
     }
@@ -422,9 +358,6 @@ fn bilinear(a: P2, b: P2, c: P2, d: P2, wx: f64, wy: f64) -> P2 {
     node
 }
 
-/// The cell-centred map as an edge-aligned grid of (rows + 1, cols + 1)
-/// nodes: bilinear between cell centres, linearly extended over the outer
-/// half cell.
 fn centred_to_grid(prediction: &Prediction) -> Grid {
     let (rows, cols) = (prediction.rows, prediction.cols);
     let taps = |node: usize, n: usize| -> (usize, f64) {
@@ -455,9 +388,6 @@ fn centred_to_grid(prediction: &Prediction) -> Grid {
     }
 }
 
-/// `grid` replaced by the least-squares polynomial surface of degrees
-/// (`across`, `down`) through its nodes (Chebyshev basis, Huber reweighting).
-/// A single page is smooth, so the fit removes the model's cell-to-cell wobble.
 fn smooth_grid(grid: &Grid, across: usize, down: usize) -> Grid {
     let (rows, cols) = (grid.rows, grid.cols);
     let (nx, ny) = (across + 1, down + 1);
@@ -528,9 +458,6 @@ fn smooth_grid(grid: &Grid, across: usize, down: usize) -> Grid {
     }
 }
 
-/// Add one node's weighted equation to the normal equations of the fit:
-/// `row` holds its basis values, `node` its position, `w` its weight.
-/// `normal` is `n × n` and `right` has `n` entries, `n` being `row.len()`.
 fn add_normal_row(normal: &mut [f64], right: &mut [[f64; 2]], w: f64, row: &[f64], node: P2) {
     let n = row.len();
     for a in 0..n {
@@ -542,9 +469,6 @@ fn add_normal_row(normal: &mut [f64], right: &mut [[f64; 2]], w: f64, row: &[f64
     }
 }
 
-/// Solve the `n × n` normal equations for both axes at once, by Gaussian
-/// elimination with partial pivoting (both inputs are consumed);
-/// `None` when they are singular. The basis is well conditioned.
 fn solve_normal_equations(normal: &mut [f64], right: &mut [[f64; 2]]) -> Option<Vec<[f64; 2]>> {
     let n = right.len();
     for k in 0..n {
@@ -585,7 +509,6 @@ fn solve_normal_equations(normal: &mut [f64], right: &mut [[f64; 2]]) -> Option<
     Some(solution)
 }
 
-/// The fitted surface's position at a node whose basis values are `row`.
 fn evaluate_basis(row: &[f64], solution: &[[f64; 2]]) -> P2 {
     let mut node = [0.0; 2];
     for a in 0..row.len() {
@@ -595,8 +518,6 @@ fn evaluate_basis(row: &[f64], solution: &[[f64; 2]]) -> P2 {
     node
 }
 
-/// Bilinear read of an edge-aligned grid at flat-page positions (x, y), where
-/// -1 and +1 are its outer nodes; linear continuation outside.
 fn sample_grid(grid: &Grid, x: f64, y: f64) -> P2 {
     let fx = (x + 1.0) / 2.0 * (grid.cols - 1) as f64;
     let fy = (y + 1.0) / 2.0 * (grid.rows - 1) as f64;
@@ -612,7 +533,6 @@ fn sample_grid(grid: &Grid, x: f64, y: f64) -> P2 {
     )
 }
 
-/// `grid` resampled to the node count of `like` (the two passes may differ in shape).
 fn resample(grid: &Grid, like: &Grid) -> Grid {
     if grid.rows == like.rows && grid.cols == like.cols {
         return grid.clone();
@@ -642,8 +562,6 @@ fn resample(grid: &Grid, like: &Grid) -> Grid {
     }
 }
 
-/// The bounds of a grid's outline plus a margin, clipped to the photo, in
-/// whole pixels.
 fn view_of(grid: &Grid, size: (usize, usize), margin: f64) -> View {
     let (low, high) = geom::bounds_of(&geom::outline_points(grid, size));
     let (w, h) = (high[0] - low[0], high[1] - low[1]);
@@ -662,8 +580,6 @@ fn view_of(grid: &Grid, size: (usize, usize), margin: f64) -> View {
     [left, top, right, bottom]
 }
 
-/// The page column where the gutter heat, read along the predicted page,
-/// peaks, within the middle of the spread; and the peak's mean heat.
 fn gutter_column(prediction: &Prediction) -> (f64, f64) {
     let (rows, cols) = (prediction.rows, prediction.cols);
     let mut profile = vec![0f64; cols];
@@ -679,7 +595,6 @@ fn gutter_column(prediction: &Prediction) -> (f64, f64) {
             best = j;
         }
     }
-    // Sub-cell position from the peak's neighbours.
     let (a, b, c) = (
         profile[best.saturating_sub(1)],
         profile[best],
@@ -693,9 +608,6 @@ fn gutter_column(prediction: &Prediction) -> (f64, f64) {
     (best as f64 + offset.clamp(-0.5, 0.5), profile[best])
 }
 
-/// Decode a photo with its EXIF orientation applied, and read the 35 mm
-/// focal length from the same block. The model expects upright pages, and a
-/// phone or camera stores a turned photo as a flag, not as turned pixels.
 pub fn decode_upright<R: std::io::BufRead + std::io::Seek>(
     reader: image::ImageReader<R>,
 ) -> Result<(RgbImage, Option<f64>)> {
@@ -717,8 +629,6 @@ pub fn decode_upright<R: std::io::BufRead + std::io::Seek>(
     Ok((decoded.into_rgb8(), focal_length_35mm))
 }
 
-/// The 35 mm equivalent focal length from a raw EXIF (TIFF) block, for the
-/// aspect estimate. `None` when the tag is absent or the block is malformed.
 pub fn focal_length_35mm_from_exif(exif: &[u8]) -> Option<f64> {
     const EXIF_IFD: u16 = 0x8769;
     const FOCAL_LENGTH_IN_35MM_FILM: u16 = 0xA405;
@@ -743,7 +653,6 @@ pub fn focal_length_35mm_from_exif(exif: &[u8]) -> Option<f64> {
             u32::from_le_bytes(b)
         })
     };
-    // (type, first value) of `tag` in the directory at `ifd`.
     let find = |ifd: usize, tag: u16| -> Option<(u16, usize)> {
         let count = u16_at(ifd)? as usize;
         (0..count)
@@ -759,8 +668,8 @@ pub fn focal_length_35mm_from_exif(exif: &[u8]) -> Option<f64> {
     let exif_ifd = u32_at(pointer)? as usize;
     let (kind, value) = find(exif_ifd, FOCAL_LENGTH_IN_35MM_FILM)?;
     let focal = match kind {
-        3 => u16_at(value)? as u32, // SHORT
-        4 => u32_at(value)?,        // LONG
+        3 => u16_at(value)? as u32,
+        4 => u32_at(value)?,
         _ => return None,
     };
     (focal > 0).then_some(focal as f64)
@@ -790,8 +699,6 @@ mod tests {
         }
     }
 
-    /// A zero correction is the identity map: its edge-aligned grid has its
-    /// corners on the image corners and moves nothing.
     #[test]
     fn a_zero_correction_is_the_identity_grid() {
         let grid = centred_to_grid(&identity_prediction(72, 48));
@@ -807,8 +714,6 @@ mod tests {
         let moved = geom::grid_displacement(&grid, (3200, 2000));
         assert!(moved.p99_px < 1e-6 && moved.bend_max_px < 1e-6);
         assert!((moved.zoom - 1.0).abs() < 1e-9 && moved.rotation_deg.abs() < 1e-9);
-        // The identity plans the photo's own size (an aspect that is not near
-        // a paper format, which would snap).
         let plan = geom::plan_output(&grid, (3200, 2000), None).unwrap();
         assert_eq!((plan.height, plan.width), (3200, 2000));
         assert_eq!(geom::folded_cell_fraction(&grid), 0.0);
@@ -825,8 +730,6 @@ mod tests {
         assert_eq!(page.as_raw(), photo.as_raw());
     }
 
-    /// Halving a grid gives two pages that meet at the cut; smoothing a
-    /// smooth grid leaves it where it was.
     #[test]
     fn a_spread_splits_at_the_cut_and_smoothing_keeps_a_smooth_grid() {
         let grid = centred_to_grid(&identity_prediction(48, 72));
@@ -844,8 +747,6 @@ mod tests {
 
     #[test]
     fn the_focal_length_is_read_from_a_little_endian_exif_block() {
-        // IFD0 at 8 with one entry (ExifIFD -> 26); the Exif IFD holds
-        // FocalLengthIn35mmFilm = 35 as a SHORT.
         let mut exif = Vec::new();
         exif.extend_from_slice(b"II");
         exif.extend_from_slice(&42u16.to_le_bytes());
@@ -869,10 +770,6 @@ mod tests {
         assert_eq!(focal_length_35mm_from_exif(&exif[..20]), None);
     }
 
-    /// The port computes the tester's grids. Point `LEGE_FLATTEN_PHOTOS` at a
-    /// folder of photos and `LEGE_FLATTEN_RECORDS` at the folder of per-photo
-    /// JSON records the tester wrote for them (`dewarp-tester own --out DIR`),
-    /// on a machine with a GPU.
     #[test]
     #[ignore = "needs the photo sets, the tester's records and a GPU"]
     fn the_grids_match_the_tester_on_real_photos() {

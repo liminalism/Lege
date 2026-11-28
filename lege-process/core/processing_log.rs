@@ -1,16 +1,10 @@
-//! Processing-log types shared with the GUI front-ends.
-//!
-//! The type/serialization surface now lives in the standalone `lege-ipc` crate
-//! (so the GUIs can use it without linking all of `lege`). This module
-//! re-exports it and adds `from_pipeline_config`, the one builder that needs the
-//! CLI's `PipelineConfig` and therefore stays here.
+//! Re-exports the processing-log types of `lege-ipc` and adds `from_pipeline_config`,
+//! which needs the CLI's `PipelineConfig`.
 
 pub use lege_ipc::processing_log::*;
 
 use crate::{CoverFormat, PipelineConfig, margin::MarginSettings};
 
-/// Build [`ProcessingOptions`] from a live [`PipelineConfig`]. CLI-side only —
-/// the GUI builds its options from its own UI state.
 pub fn from_pipeline_config(config: &PipelineConfig) -> ProcessingOptions {
     let mut options = ProcessingOptions::new();
 
@@ -41,7 +35,6 @@ pub fn from_pipeline_config(config: &PipelineConfig) -> ProcessingOptions {
     } else {
         ImageProcessingType::Original
     };
-    // Infer checkbox value: when text is CCITT4 and dithering is enabled, we treat it as "CCITT4 text with dithered images".
     options.ccitt4_dithered_images =
         matches!(options.image_processing_type, ImageProcessingType::Dithered)
             && matches!(config.text_format(), "ccitt4");

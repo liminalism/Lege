@@ -29,8 +29,8 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    // Outputs are separate from all corpus inputs, including symlink aliases.
     let result = (|| {
+        // Canonicalized so symlink aliases cannot place an output inside the corpus.
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let parent = path
             .parent()

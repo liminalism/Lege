@@ -1,48 +1,25 @@
-//! Bitmap → quadratic Bézier outlines for the glyph font.
-//!
-//! The prototype bitmaps are staircases: their pixel-edge polygons carry one
-//! vertex per pixel step, and a font made of them is large and renders with
-//! visible steps at any size other than the source resolution. This module
-//! fits the boundary with straight lines and quadratic Béziers (the TrueType
-//! curve type) to within [`FIT_TOLERANCE`] pixels, keeps corners sharp, and
-//! checks its own result by rasterizing the outline back over the bitmap.
-//! When the check fails the caller falls back to the staircase, so a bad fit
-//! can cost bytes but never fidelity.
-//!
-//! Pipeline per boundary loop: corner detection on the pixel-corner polygon
-//! (turning angle over a short window), then each arc between corners is
-//! fitted with a least-squares quadratic under chord-length
-//! parametrization, split at the worst point until the fit is within
-//! tolerance; arcs that are straight within tolerance become lines.
+//! Staircase outlines are large and show steps at any size but the source's. Boundaries are fitted
+//! with lines and quadratics to within [`FIT_TOLERANCE`], corners kept sharp, and the result is
+//! rasterized back over the bitmap; on failure the caller keeps the staircase, so a bad fit costs
+//! bytes, never fidelity.
 
 use jbig2enc_rust::jbig2sym::BitImage;
 
 use crate::encoding::glyphfont::{UNITS_PER_PIXEL, trace_pixel_loops};
 use crate::truetype_writer::OutlinePoint;
 
-/// Largest distance (pixels) a fitted curve may stray from the pixel
-/// corners it represents. The true boundary lies within half a pixel of the
-/// staircase, so a little over that lets a curve pass through the middle of
-/// the steps without chasing them.
+// The true boundary is within half a pixel of the staircase; a bit more lets a curve cross mid-step.
 pub const FIT_TOLERANCE: f64 = 0.6;
-/// Corners are judged over this many polygon vertices on each side.
 const CORNER_WINDOW: usize = 3;
-/// Turning angle (degrees) over the window that marks a corner.
 const CORNER_ANGLE_DEG: f64 = 70.0;
-/// Loops with fewer pixel corners than this stay staircases: a dot or a
-/// speck has no curve worth fitting.
+// Smaller loops stay staircases: a dot or speck has no curve worth fitting.
 const MIN_LOOP_CORNERS: usize = 12;
-/// Segments per quadratic when flattening for the fidelity check.
 const FLATTEN_STEPS: usize = 8;
 
-/// Pixel-space point with its TrueType on/off-curve flag, y down.
+// Pixel space (x, y, on_curve), y down.
 type FitPoint = (f64, f64, bool);
 
-/// Fit `bitmap`'s boundary with lines and quadratics, in font units with the
-/// glyph origin `origin_x` pixels right of the bitmap's left edge and the
-/// baseline along the top edge of row `baseline_row` (the conventions of
-/// [`trace_outline_at`](crate::encoding::glyphfont::trace_outline_at)).
-/// `None` when the fitted outline does not reproduce the bitmap.
+// origin_x/baseline_row as in glyphfont::trace_outline_at; None when the fit does not reproduce the bitmap.
 pub fn vectorize(
     bitmap: &BitImage,
     origin_x: i32,
@@ -70,8 +47,6 @@ pub fn vectorize(
     )
 }
 
-/// The fitted contours in pixel coordinates (y down), verified against the
-/// bitmap.
 fn fit_bitmap(bitmap: &BitImage) -> Option<Vec<Vec<FitPoint>>> {
     let loops = trace_pixel_loops(bitmap);
     let contours: Vec<Vec<FitPoint>> = loops
@@ -90,10 +65,7 @@ fn fit_bitmap(bitmap: &BitImage) -> Option<Vec<Vec<FitPoint>>> {
     faithful(bitmap, &contours).then_some(contours)
 }
 
-/// Snap a point to the grid the font will carry: on-curve points to half
-/// pixels (pixel corners and edge midpoints already are), control points to
-/// whole pixels. Coarser coordinates deflate far better in the PDF, and a
-/// control point moved by half a pixel bends its curve by at most a quarter.
+// On-curve to half pixels, controls to whole pixels: coarser coordinates deflate far better.
 fn quantize((x, y, on_curve): FitPoint) -> FitPoint {
     let step = if on_curve { 0.5 } else { 1.0 };
     (
@@ -103,7 +75,6 @@ fn quantize((x, y, on_curve): FitPoint) -> FitPoint {
     )
 }
 
-/// The polygon itself, collinear vertices removed, every point on-curve.
 fn staircase(pts: &[(f64, f64)]) -> Vec<FitPoint> {
     let n = pts.len();
     (0..n)
@@ -117,13 +88,10 @@ fn staircase(pts: &[(f64, f64)]) -> Vec<FitPoint> {
         .collect()
 }
 
-/// Corner detection plus per-arc fitting over one closed polygon.
 fn fit_loop(pts: &[(f64, f64)]) -> Vec<FitPoint> {
     let n = pts.len();
     let mut corners = detect_corners(pts);
     if corners.len() < 2 {
-        // A smooth loop (an `o`) is fitted as two arcs; a single corner gets
-        // its opposite point as the second split.
         let first = corners.first().copied().unwrap_or(0);
         corners = vec![first, (first + n / 2) % n];
         corners.sort_unstable();
@@ -132,28 +100,22 @@ fn fit_loop(pts: &[(f64, f64)]) -> Vec<FitPoint> {
     let mut out: Vec<FitPoint> = vec![(start.0, start.1, true)];
     for (k, &c0) in corners.iter().enumerate() {
         let c1 = corners[(k + 1) % corners.len()];
-        // Samples between two corners are the midpoints of the pixel edges,
-        // not the pixel corners: on a slanted edge the corners zigzag half a
-        // pixel either side of the true boundary while the midpoints sit on
-        // it, and the corners at the ends are kept exact.
         let steps = if c1 > c0 { c1 - c0 } else { c1 + n - c0 };
         let mut arc: Vec<(f64, f64)> = Vec::with_capacity(steps + 1);
         arc.push(pts[c0]);
         for j in 0..steps {
             let a = pts[(c0 + j) % n];
             let b = pts[(c0 + j + 1) % n];
+            // Edge midpoints, not corners: on a slanted edge corners zigzag, midpoints sit on the boundary.
             arc.push(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0));
         }
         arc.push(pts[c1]);
         fit_arc(&arc, &mut out);
     }
-    // The last arc ends where the contour started; TrueType closes it.
     out.pop();
     out
 }
 
-/// Indices of vertices where the boundary turns sharply, non-maximum
-/// suppressed within the window.
 fn detect_corners(pts: &[(f64, f64)]) -> Vec<usize> {
     let n = pts.len();
     let k = CORNER_WINDOW.min(n / 4).max(1);
@@ -171,10 +133,7 @@ fn detect_corners(pts: &[(f64, f64)]) -> Vec<usize> {
         let cos = ((v1.0 * v2.0 + v1.1 * v2.1) / (l1 * l2)).clamp(-1.0, 1.0);
         cos.acos().to_degrees()
     };
-    // The turning angle says whether a corner is near; on a staircase the
-    // vertex next to a true corner can turn even more sharply over the
-    // window than the corner itself, so the corner's exact vertex is the
-    // one farthest from the chord across the window.
+    // Turning angle only says a corner is near; the exact corner is the vertex farthest from the chord.
     let strength = |i: usize| -> f64 {
         let a = pts[(i + n - k) % n];
         let b = pts[(i + k) % n];
@@ -201,7 +160,6 @@ fn detect_corners(pts: &[(f64, f64)]) -> Vec<usize> {
         .collect()
 }
 
-/// Append the fit of `arc` (its first point already emitted) to `out`.
 fn fit_arc(arc: &[(f64, f64)], out: &mut Vec<FitPoint>) {
     let n = arc.len();
     let p0 = arc[0];
@@ -211,7 +169,6 @@ fn fit_arc(arc: &[(f64, f64)], out: &mut Vec<FitPoint>) {
         return;
     }
 
-    // Chord-length parametrization.
     let mut t = vec![0.0f64; n];
     for i in 1..n {
         let d = ((arc[i].0 - arc[i - 1].0).powi(2) + (arc[i].1 - arc[i - 1].1).powi(2)).sqrt();
@@ -224,7 +181,6 @@ fn fit_arc(arc: &[(f64, f64)], out: &mut Vec<FitPoint>) {
         }
     }
 
-    // Least-squares control point with the ends fixed.
     let (mut sa2, mut sx, mut sy) = (0.0f64, 0.0f64, 0.0f64);
     for i in 1..n - 1 {
         let ti = t[i];
@@ -251,8 +207,6 @@ fn fit_arc(arc: &[(f64, f64)], out: &mut Vec<FitPoint>) {
         }
     }
     if worst <= FIT_TOLERANCE {
-        // A control point this close to the chord bends the curve by at
-        // most half that: call it a line and save the point.
         if max_distance_to_segment(&[p1], p0, p2) > FIT_TOLERANCE / 2.0 {
             out.push((p1.0, p1.1, false));
         }
@@ -287,16 +241,12 @@ fn max_distance_to_segment(pts: &[(f64, f64)], a: (f64, f64), b: (f64, f64)) -> 
         .fold(0.0, f64::max)
 }
 
-/// Flatten contours into closed polylines.
 fn flatten(contours: &[Vec<FitPoint>]) -> Vec<Vec<(f64, f64)>> {
     contours.iter().map(|c| flatten_contour(c)).collect()
 }
 
-/// Flatten one contour into a closed polyline.
 fn flatten_contour(c: &[FitPoint]) -> Vec<(f64, f64)> {
     let n = c.len();
-    // Rotate so the polyline starts on-curve (an implied midpoint if
-    // no point is on-curve).
     let start = c.iter().position(|p| p.2);
     let first: (f64, f64) = match start {
         Some(i) => (c[i].0, c[i].1),
@@ -317,7 +267,6 @@ fn flatten_contour(c: &[FitPoint]) -> Vec<(f64, f64)> {
             }
             cur = pt;
         } else if let Some(prev) = pending_off {
-            // Two off-curve points imply an on-curve midpoint.
             let mid = ((prev.0 + pt.0) / 2.0, (prev.1 + pt.1) / 2.0);
             push_flattened_curve(&mut poly, cur, prev, mid);
             cur = mid;
@@ -329,8 +278,6 @@ fn flatten_contour(c: &[FitPoint]) -> Vec<(f64, f64)> {
     poly
 }
 
-/// Append the quadratic curve from `from` (not repeated) through control
-/// point `ctrl` to `to` as `FLATTEN_STEPS` points.
 fn push_flattened_curve(
     poly: &mut Vec<(f64, f64)>,
     from: (f64, f64),
@@ -343,7 +290,6 @@ fn push_flattened_curve(
     }
 }
 
-/// Nonzero-winding fill of the contours sampled at pixel centres.
 pub(crate) fn rasterize(contours: &[Vec<FitPoint>], width: usize, height: usize) -> Vec<bool> {
     let polys = flatten(contours);
     let mut out = vec![false; width * height];
@@ -355,7 +301,6 @@ pub(crate) fn rasterize(contours: &[Vec<FitPoint>], width: usize, height: usize)
             push_crossings(&mut crossings, poly, py);
         }
         crossings.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        // Winding at a pixel centre counts crossings to its right.
         let mut idx = 0;
         let mut winding: i32 = crossings.iter().map(|c| c.1).sum();
         for col in 0..width {
@@ -370,8 +315,6 @@ pub(crate) fn rasterize(contours: &[Vec<FitPoint>], width: usize, height: usize)
     out
 }
 
-/// Append where the closed polyline `poly` crosses the line `y = py`, as
-/// `(x, direction)`: +1 going down (y increasing), -1 going up.
 fn push_crossings(crossings: &mut Vec<(f64, i32)>, poly: &[(f64, f64)], py: f64) {
     let n = poly.len();
     for i in 0..n {
@@ -384,9 +327,7 @@ fn push_crossings(crossings: &mut Vec<(f64, i32)>, poly: &[(f64, f64)], py: f64)
     }
 }
 
-/// Does the outline reproduce the bitmap? Edge pixels may flip; anything
-/// two pixels thick, or more than a third of the ink, means the fit went
-/// wrong.
+// Edge pixels may flip; anything two pixels thick, or over a third of the ink, is a failed fit.
 fn faithful(bitmap: &BitImage, contours: &[Vec<FitPoint>]) -> bool {
     let (w, h) = (bitmap.width, bitmap.height);
     let filled = rasterize(contours, w, h);
@@ -480,7 +421,6 @@ mod tests {
             point_count(&c),
             stair_points
         );
-        // Bit-for-bit away from the edge: only boundary pixels may differ.
         let filled = rasterize(&c, 30, 30);
         for y in 1..29 {
             for x in 1..29 {
@@ -497,8 +437,6 @@ mod tests {
 
     #[test]
     fn a_diagonal_bar_is_straight_lines() {
-        // A parallelogram with 45-degree sides: its staircase has dozens of
-        // steps, its fit has four corners.
         let img = bitmap_from(30, 24, |x, y| {
             let left = 2.0 + y;
             (2.0..22.0).contains(&y) && (left..left + 6.0).contains(&x)
@@ -538,7 +476,6 @@ mod tests {
         let img = bitmap_from(10, 10, |x, y| {
             (2.0..8.0).contains(&x) && (2.0..8.0).contains(&y)
         });
-        // A contour that fills nothing like the bitmap.
         let bogus = vec![vec![
             (0.0, 0.0, true),
             (10.0, 0.0, true),

@@ -27,7 +27,6 @@ impl Rng {
 fn image_screen_round_trip_at_any_zoom_and_dpi() {
     let mut r = Rng(0x9e37_79b9_7f4a_7c15);
     for _ in 0..200_000 {
-        // DPI factors Windows offers, times any zoom.
         let dpi = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0][(r.next() * 8.0) as usize % 8];
         let t = ViewTransform {
             origin: Point::new(r.range(-50_000.0, 50_000.0), r.range(-50_000.0, 50_000.0)),
@@ -64,7 +63,6 @@ fn zoom_sequences_never_move_the_anchor() {
                 "{t:?}"
             );
             assert!(t.scale >= MIN_SCALE && t.scale <= MAX_SCALE);
-            // Once clamped, the anchor still holds (zoom_at recomputes origin).
         }
     }
 }
@@ -183,7 +181,6 @@ fn every_point_of_the_perimeter_band_is_a_corner_handle() {
         let h = r.range(1.0, 600.0);
         let b = Box2::new(100.0, 100.0, 100.0 + w, 100.0 + h);
         let slop = 8.0;
-        // A point just outside an edge, within the band.
         let t = r.next();
         let off = r.range(0.01, slop);
         let p = match (r.next() * 4.0) as usize % 4 {
@@ -197,7 +194,6 @@ fn every_point_of_the_perimeter_band_is_a_corner_handle() {
             matches!(hit, Some(h) if h.is_corner()),
             "{b:?} {p:?} {hit:?}"
         );
-        // The interior centre is always movable, however narrow the box.
         let c = Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
         assert_eq!(hit_box(b, c, slop), Some(Handle::Move), "{b:?}");
     }

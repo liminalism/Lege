@@ -1,6 +1,3 @@
-// Parallel row-wise prefix sums over the padded image.
-// One 256-lane workgroup owns one row and scans it in 256-element tiles.
-
 struct BinarizeParams {
     width: u32, height: u32, mode: u32, invert_output: u32,
     fixed_threshold: u32, sauvola_window: u32, bg_window: u32, otsu_threshold: u32,

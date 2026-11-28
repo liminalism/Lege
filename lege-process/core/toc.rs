@@ -1,23 +1,7 @@
-//! Automatic table of contents.
-//!
-//! Layout detection already tells us which boxes are `doc_title` and
-//! `paragraph_title`, and the hOCR layer already holds the words inside those
-//! boxes. This module turns that into a navigable outline for documents that
-//! carry none of their own.
-//!
-//! Two halves, both pure:
-//!
-//! * [`capture_page`] runs once per page, where the output-space detections and
-//!   the finished hOCR coexist. It costs nothing on a page with no title
-//!   detection, and on a page with one it parses the hOCR that was built
-//!   anyway.
-//! * [`build_outline`] runs once, at finalize, over every captured candidate.
-//!   It scores rather than gates, and resolves ambiguity toward emitting
-//!   nothing — a wrong table of contents is worse than none.
-//!
-//! The caller decides precedence: a source outline that survives remapping
-//! always wins, and the synthesized outline is used only when the document had
-//! none. `LEGE_NO_AUTO_TOC=1` turns synthesis off entirely.
+//! Synthesized outline for documents without one, from `doc_title`/`paragraph_title` boxes and their hOCR words.
+//! [`capture_page`] runs per page; [`build_outline`] scores all candidates at finalize and resolves doubt toward
+//! emitting nothing: a wrong TOC is worse than none. A surviving source outline always wins.
+//! `LEGE_NO_AUTO_TOC=1` disables synthesis; `LEGE_TOC_DEBUG=1` prints candidate scores.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -27,54 +11,36 @@ use lege_pdf_write::outline::OutlineItem;
 use crate::engine::Detection;
 use crate::hocr::{HocrLine, parse_hocr};
 
-/// Which title class produced a candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitleKind {
     DocTitle,
     ParagraphTitle,
 }
 
-/// One detected title, with the evidence [`build_outline`] scores.
 #[derive(Debug, Clone)]
 pub struct TocCandidate {
-    /// Zero-based output page index.
     pub page_index: usize,
     pub kind: TitleKind,
-    /// Layout-detection confidence.
     pub confidence: f32,
-    /// `[x1, y1, x2, y2]` in output page pixels.
     pub bbox: [f32; 4],
-    /// The hOCR words inside the box, whitespace-normalized.
     pub text: String,
-    /// Median height of the lines inside the box, in output page pixels.
     pub line_height: f32,
     pub page_height: f32,
-    /// Blank vertical space between the title and the next text below it.
     pub gap_below: f32,
-    /// Lowest per-word `x_wconf` inside the box. `None` when the text layer
-    /// carries no confidences at all, which is the case for native PDF text.
     pub word_confidence: Option<f32>,
 }
 
-/// One page's body-text statistics.
-///
-/// The hOCR of a page is spilled to disk and never held document-wide, so the
-/// document body median is a median of these per-page medians rather than of
-/// every line in the document.
 #[derive(Debug, Clone, Copy)]
 pub struct PageTextStats {
     pub page_index: usize,
     pub median_line_height: f32,
 }
 
-/// What one page contributes. Text only — no raster payload.
 #[derive(Debug, Clone, Default)]
 pub struct PageTocData {
     pub candidates: Vec<TocCandidate>,
     pub stats: Option<PageTextStats>,
-    /// Front-matter `doc_title` evidence used for conservative PDF identity.
     pub metadata_candidates: Vec<MetadataCandidate>,
-    /// OCR lines found inside a printed table-of-contents (`content`) box.
     pub printed_contents: Vec<String>,
 }
 
@@ -105,8 +71,6 @@ pub struct InferredMetadata {
     pub author: Option<String>,
 }
 
-/// `LEGE_NO_AUTO_TOC=1` disables synthesis. Preservation of a source outline is
-/// unaffected.
 pub fn auto_toc_disabled() -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
     *DISABLED.get_or_init(|| {
@@ -116,10 +80,6 @@ pub fn auto_toc_disabled() -> bool {
     })
 }
 
-// ============================================================================
-// Capture
-// ============================================================================
-
 fn title_kind(detection: &Detection) -> Option<TitleKind> {
     match detection.class_name.as_deref()? {
         "doc_title" => Some(TitleKind::DocTitle),
@@ -128,10 +88,7 @@ fn title_kind(detection: &Detection) -> Option<TitleKind> {
     }
 }
 
-/// Collect this page's title candidates.
-///
-/// `detections` must already be in output space, and `hocr` must be in the same
-/// page-pixel space, which is what both PDF processing paths hand over.
+// detections and hocr must both be in output page-pixel space (y down).
 pub fn capture_page(
     detections: &[Detection],
     hocr: Option<&str>,
@@ -234,8 +191,6 @@ pub fn capture_page(
     }
 }
 
-/// The words of a title's lines joined by single spaces, and the lowest
-/// recognition confidence among them (`None` when no word was scored).
 fn joined_words_and_lowest_confidence(lines: &[&HocrLine]) -> (String, Option<f32>) {
     let mut text = String::new();
     let mut word_confidence: Option<f32> = None;
@@ -291,8 +246,6 @@ fn metadata_line(line: &HocrLine) -> MetadataLine {
 fn line_center_inside(line: &HocrLine, bbox: [f32; 4]) -> bool {
     let cx = line.x + line.width * 0.5;
     let cy = line.y + line.height * 0.5;
-    // A half-line vertical tolerance: detection boxes are usually a little
-    // tighter than the recognized line box.
     let pad = line.height * 0.5;
     cx >= bbox[0] && cx <= bbox[2] && cy >= bbox[1] - pad && cy <= bbox[3] + pad
 }
@@ -318,13 +271,6 @@ fn median(mut values: Vec<f32>) -> f32 {
     values[values.len() / 2]
 }
 
-// ============================================================================
-// Verification
-// ============================================================================
-
-/// The comparison key for the running-header check: lower case, with a leading
-/// or trailing page number removed so a folio-bearing head still collapses onto
-/// its own repetitions.
 fn running_header_key(text: &str) -> String {
     let mut tokens: Vec<&str> = text.split_whitespace().collect();
     let is_folio = |token: &str| {
@@ -341,36 +287,20 @@ fn running_header_key(text: &str) -> String {
     tokens.join(" ").to_lowercase()
 }
 
-/// Layout confidence below this never becomes an outline entry. The pipeline
-/// default detection threshold is 0.2, which is far too permissive here.
 const CONFIDENCE_FLOOR: f32 = 0.5;
-/// Recognized text this uncertain would read as mojibake in a reader's
-/// navigation panel.
 const WORD_CONFIDENCE_FLOOR: f32 = 0.6;
-/// Identical text on this many pages is a running header, not a chapter.
 const RUNNING_HEADER_PAGES: usize = 3;
-/// Score a candidate must reach to become an entry.
 const SCORE_THRESHOLD: f32 = 2.0;
-/// Longest emitted title, in characters.
 const MAX_TITLE_CHARS: usize = 120;
-/// A one-entry outline is noise.
 const MIN_ENTRIES: usize = 2;
-/// Text starting above this fraction of the page is in the running-header band.
 const HEADER_BAND_FRACTION: f32 = 0.06;
-/// A heading smaller than the body text is not a chapter opening.
 const MIN_TITLE_SIZE_RATIO: f32 = 1.02;
-/// A number sequence must run this long before it counts as chapter numbering.
 const MIN_NUMBER_RUN: usize = 3;
-/// …and must step by no more than this, so printed folios cannot pose as one.
+// Larger steps let folio-bearing running heads pass as chapter numbering.
 const MAX_NUMBER_STEP: u32 = 3;
-/// Entries must span at least this percentage of the document.
 const MIN_REACH_PERCENT: usize = 20;
-/// The reach check is meaningless on a document too short to have front matter.
 const MIN_PAGES_FOR_REACH_CHECK: usize = 8;
 
-/// `LEGE_TOC_DEBUG=1` prints every candidate with its score to stderr. The
-/// scoring is a heuristic tuned against real scans; without this, a bad outline
-/// can only be diagnosed by guessing at which signal misfired.
 fn toc_debug() -> bool {
     static DEBUG: OnceLock<bool> = OnceLock::new();
     *DEBUG.get_or_init(|| {
@@ -380,9 +310,6 @@ fn toc_debug() -> bool {
     })
 }
 
-/// Build the document outline, or nothing if the evidence is weak.
-///
-/// `total_pages` is the output page count and bounds the entry density.
 pub fn build_outline(
     candidates: Vec<TocCandidate>,
     stats: &[PageTextStats],
@@ -412,13 +339,6 @@ pub fn build_outline_with_contents(
         return Vec::new();
     }
 
-    // Hard filters first: they are cheap and they shrink everything after.
-    //
-    // The size floor is the one gate rather than a score, because a heading set
-    // in type smaller than the body is not a chapter opening in any book. Left
-    // as a mere penalty it lets the entries of a document's own *printed*
-    // contents page — which are small, short, well positioned and full of the
-    // word "chapter" — outscore the real thing.
     let mut kept: Vec<TocCandidate> = candidates
         .into_iter()
         .filter(|candidate| candidate.confidence >= CONFIDENCE_FLOOR)
@@ -428,16 +348,13 @@ pub fn build_outline_with_contents(
                 .is_none_or(|confidence| confidence >= WORD_CONFIDENCE_FLOOR)
         })
         .filter(|candidate| !candidate.text.is_empty())
+        // A hard gate, not a score penalty: as a penalty the printed contents page outscores real chapters.
         .filter(|candidate| candidate.line_height >= body_height * MIN_TITLE_SIZE_RATIO)
         .collect();
     if kept.is_empty() {
         return Vec::new();
     }
 
-    // Running headers: the same words on three or more pages. The key ignores a
-    // leading or trailing page number, because a running head that carries the
-    // printed folio ("THE KNEELING TOWER 113") is textually unique on every
-    // page and would otherwise survive this check untouched.
     let mut pages_by_text: HashMap<String, Vec<usize>> = HashMap::new();
     for candidate in &kept {
         let pages = pages_by_text
@@ -457,8 +374,6 @@ pub fn build_outline_with_contents(
         return Vec::new();
     }
 
-    // A monotonic number sequence is the strongest single signal that these are
-    // chapters, so it is computed across the surviving set before scoring.
     let numbers: Vec<Option<u32>> = kept
         .iter()
         .map(|candidate| leading_number(&candidate.text))
@@ -500,7 +415,6 @@ pub fn build_outline_with_contents(
         return Vec::new();
     }
 
-    // At most one entry per page: the strongest wins.
     scored.sort_by(|a, b| {
         a.1.page_index
             .cmp(&b.1.page_index)
@@ -508,10 +422,6 @@ pub fn build_outline_with_contents(
     });
     scored.dedup_by(|a, b| a.1.page_index == b.1.page_index);
 
-    // Density: chapters do not start on back-to-back pages. Accept in
-    // descending score order and keep only the strongest in each three-page
-    // window. This also collapses the cluster of half-titles, subtitles and
-    // library stamps that a scanned book carries on its first two leaves.
     let mut by_score = scored.clone();
     by_score.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
@@ -534,9 +444,6 @@ pub fn build_outline_with_contents(
         return Vec::new();
     }
 
-    // Reach: a table of contents describes the whole document. Entries huddled
-    // in the front matter are a title page, not a chapter list, and shipping
-    // them would be worse than shipping nothing.
     let first = scored.first().map(|entry| entry.1.page_index).unwrap_or(0);
     let last = scored.last().map(|entry| entry.1.page_index).unwrap_or(0);
     if total_pages >= MIN_PAGES_FOR_REACH_CHECK
@@ -564,9 +471,6 @@ fn score_candidate(
 ) -> f32 {
     let mut score = 0.0f32;
 
-    // Relative size against the document body median. Chapter heads in real
-    // books are reliably taller; a same-size "title" is usually a running head
-    // or an emphasized body line.
     let ratio = candidate.line_height / body_height;
     score += if ratio >= 1.6 {
         2.0
@@ -575,13 +479,9 @@ fn score_candidate(
     } else if ratio >= 1.15 {
         0.75
     } else {
-        // Between the size floor and 1.15: allowed through, but earns nothing.
         0.0
     };
 
-    // Position on the page. A chapter opening sits below the header band with
-    // air above it; text jammed against the top edge is the running head, so
-    // that band is a penalty rather than the boost it first looks like.
     let top_fraction = candidate.bbox[1] / candidate.page_height.max(1.0);
     if top_fraction < HEADER_BAND_FRACTION {
         score -= 1.5;
@@ -591,8 +491,6 @@ fn score_candidate(
         score += 0.25;
     }
 
-    // Air below the title. A chapter opening is followed by several blank
-    // lines; a running head is followed immediately by body text.
     if candidate.gap_below >= candidate.line_height * 3.0 {
         score += 1.0;
     } else if candidate.gap_below >= candidate.line_height * 1.5 {
@@ -603,7 +501,6 @@ fn score_candidate(
         score += 1.0;
     }
 
-    // Text shape: boosts only, so the scoring stays language-neutral.
     let words = candidate.text.split_whitespace().count();
     if words <= 12 {
         score += 0.5;
@@ -628,7 +525,6 @@ fn score_candidate(
         score += 0.75;
     }
 
-    // Detection confidence above the floor, worth at most half a point.
     score += ((candidate.confidence - CONFIDENCE_FLOOR) / (1.0 - CONFIDENCE_FLOOR)).clamp(0.0, 1.0)
         * 0.5;
 
@@ -662,13 +558,6 @@ fn printed_toc_matches(line: &str, title: &str) -> bool {
     common * 4 >= title.len() * 3
 }
 
-/// Mark candidates that belong to a real chapter-number sequence.
-///
-/// "Real" means a run of at least [`MIN_NUMBER_RUN`] numbers that increase in
-/// page order by no more than [`MAX_NUMBER_STEP`] each. Both conditions matter:
-/// any two increasing numbers can be found by accident, and a running head that
-/// carries the printed folio increases monotonically down the whole book — in
-/// strides far longer than a chapter list takes.
 fn monotonic_positions(candidates: &[TocCandidate], numbers: &[Option<u32>]) -> Vec<bool> {
     let mut order: Vec<usize> = (0..candidates.len())
         .filter(|index| numbers[*index].is_some())
@@ -701,8 +590,6 @@ fn monotonic_positions(candidates: &[TocCandidate], numbers: &[Option<u32>]) -> 
     monotonic
 }
 
-/// Chapter/part keywords in several languages, plus a section sign. The number
-/// itself is optional here; [`leading_number`] scores that separately.
 const CHAPTER_WORDS: &[&str] = &[
     "chapter",
     "part",
@@ -734,7 +621,6 @@ fn has_chapter_pattern(text: &str) -> bool {
     if CHAPTER_WORDS.contains(&first) {
         return true;
     }
-    // A bare numeral or Roman numeral standing alone at the front.
     lower
         .split_whitespace()
         .next()
@@ -745,7 +631,6 @@ fn has_chapter_pattern(text: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The chapter number a title carries, if any: `Chapter IV`, `4.`, `IV`, `§ 4`.
 fn leading_number(text: &str) -> Option<u32> {
     let lower = text.to_lowercase();
     let mut tokens = lower
@@ -802,14 +687,10 @@ fn is_heading_case(text: &str) -> bool {
     upper * 2 >= letters.len()
 }
 
-/// Two levels at most: the largest line-height cluster is level 0, a clearly
-/// smaller cluster becomes children of the preceding level-0 entry. Deeper
-/// synthetic trees are guesswork.
 fn build_levels(scored: Vec<(f32, TocCandidate)>) -> Vec<OutlineItem> {
     let heights: Vec<f32> = scored.iter().map(|entry| entry.1.line_height).collect();
     let max = heights.iter().copied().fold(f32::MIN, f32::max);
     let min = heights.iter().copied().fold(f32::MAX, f32::min);
-    // Only split when the spread is real. Otherwise everything is one level.
     let split = (min > 0.0 && max / min >= 1.25).then(|| (max + min) * 0.5);
 
     let mut items: Vec<OutlineItem> = Vec::new();
@@ -837,9 +718,7 @@ fn build_levels(scored: Vec<(f32, TocCandidate)>) -> Vec<OutlineItem> {
     items
 }
 
-/// The destination Y in PDF user space. Output pages are written with a 1:1
-/// pixel-to-point box, so the flip is the page height minus the box top, with a
-/// little air above the title.
+// Output pages are 1 px = 1 pt and PDF y is up, hence the flip.
 fn destination_top(candidate: &TocCandidate) -> f32 {
     let pad = (candidate.line_height * 0.5).min(24.0);
     (candidate.page_height - candidate.bbox[1] + pad).clamp(0.0, candidate.page_height)
@@ -855,10 +734,6 @@ fn truncate_title(text: &str) -> String {
         _ => cut,
     }
 }
-
-// ============================================================================
-// Conservative title / author inference
-// ============================================================================
 
 pub fn infer_metadata(
     candidates: &[MetadataCandidate],
@@ -1155,13 +1030,10 @@ mod tests {
 
     #[test]
     fn a_running_header_carrying_the_printed_folio_is_still_a_running_header() {
-        // Real scans put the printed page number next to the running head, so
-        // the text is unique on every page even though the head is not.
         let candidates = (0..6)
             .map(|n| {
                 let page = 4 + n * 2;
                 TocCandidate {
-                    // In the header band, right against the top edge.
                     bbox: [100.0, 24.0, 700.0, 66.0],
                     gap_below: 60.0,
                     ..candidate(page, &format!("THE KNEELING TOWER {}", 90 + page), 42.0)
@@ -1192,7 +1064,6 @@ mod tests {
     fn one_surviving_candidate_produces_nothing() {
         let candidates = vec![
             candidate(3, "Chapter I Beginnings", 40.0),
-            // Same size as the body and low confidence: scored away.
             TocCandidate {
                 confidence: 0.25,
                 ..candidate(9, "a stray emphasized line", 24.0)
@@ -1259,9 +1130,6 @@ mod tests {
 
     #[test]
     fn a_documents_own_printed_contents_page_is_not_the_outline() {
-        // Entries on a book's printed contents leaf are short, well positioned,
-        // and start with the word "chapter" — but they are set smaller than the
-        // body, which is what tells them apart from a real chapter opening.
         let candidates = vec![
             candidate(20, "CHAPTER II.", 22.0),
             candidate(25, "PART IV.", 22.0),
@@ -1273,9 +1141,6 @@ mod tests {
 
     #[test]
     fn two_increasing_numbers_are_not_a_chapter_sequence() {
-        // A folio-bearing running head and a stray heading both carry numbers.
-        // Treating any increasing pair as chapter numbering handed a running
-        // head a 1.5-point boost it had not earned.
         let candidates = vec![
             TocCandidate {
                 bbox: [100.0, 40.0, 700.0, 71.0],
@@ -1294,7 +1159,6 @@ mod tests {
             vec![false, false]
         );
 
-        // Three chapters in a row, stepping by one, is a sequence.
         let chapters = vec![
             candidate(4, "Chapter 1 Origins", 40.0),
             candidate(20, "Chapter 2 Conflict", 40.0),
@@ -1309,8 +1173,6 @@ mod tests {
 
     #[test]
     fn front_matter_on_the_first_leaves_is_not_a_table_of_contents() {
-        // A scanned book's title page carries a half-title, a subtitle and a
-        // library stamp — several strong-looking titles two pages apart.
         let candidates = vec![
             TocCandidate {
                 kind: TitleKind::DocTitle,

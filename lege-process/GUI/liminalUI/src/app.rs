@@ -30,7 +30,6 @@ pub struct LegeApp {
     focus: Focus,
     modal_focus: Focus,
     pub snapshot_mode: bool,
-    /// The native window, for the shell's drag loop (0 until it exists).
     hwnd: isize,
 }
 
@@ -56,10 +55,6 @@ struct InputTask {
     _owner: flume::Sender<()>,
 }
 
-/// What the window is waiting on for its inputs: at most one open file
-/// dialog, and any number of batches of added files whose page counts are
-/// still being read. Files can be added one after another without waiting
-/// for the earlier ones.
 #[derive(Default)]
 struct InputFlow {
     selecting: Option<InputTask>,
@@ -72,7 +67,6 @@ enum ResolutionEdit {
 }
 
 impl InputFlow {
-    /// A result with this id is still wanted.
     fn active(&self, id: u64) -> bool {
         self.selecting_id() == Some(id) || self.probing.iter().any(|task| task.id == id)
     }
@@ -93,8 +87,6 @@ enum Message {
     Finished(u64),
 }
 
-/// A startup event may be queued when the window closes. Its worker ownership
-/// must cancel on discard, including a successful send followed by receiver drop.
 struct StartedWorkers(Vec<WorkerHandle>);
 impl StartedWorkers {
     fn take(mut self) -> Vec<WorkerHandle> {
@@ -168,8 +160,6 @@ struct QueueRow {
     path: PathBuf,
     output: Option<PathBuf>,
     state: DocumentRunState,
-    /// The output exists on disk: it completed and the file is there, so the
-    /// shelf can show it.
     output_ready: bool,
 }
 
@@ -179,16 +169,11 @@ pub struct Dashboard {
     rows: Vec<QueueRow>,
     range: TextFieldState,
     resolution: TextFieldState,
-    /// The one status line of a run that the progress bar does not show: a
-    /// phase ("Assembling the output file"), a worker message or an error.
     detail: String,
     metrics: Option<WorkerProgressMetrics>,
-    /// The running file's reflow stage, for the label on the bar.
     reflow_phase: Option<WorkerReflowStage>,
     resolution_edit: ResolutionEdit,
     blink_start: Instant,
-    /// Inputs of finished rows that were dragged away as a move: their
-    /// output tiles stay, their input tiles do not.
     moved_inputs: Vec<PathBuf>,
     batch: BatchState,
     generation: u64,
@@ -205,8 +190,6 @@ pub struct Dashboard {
     receiver: Receiver<Message>,
     waker: Waker,
     shelf: crate::file_tiles::Shelf,
-    /// Files dropped on the window and not yet checked: one drop of several
-    /// files arrives as several calls, which must become one input batch.
     dropped: Vec<PathBuf>,
 }
 
@@ -215,13 +198,6 @@ impl LegeApp {
         appearance::initialize_runtime_appearance();
         Self {
             dashboard: Dashboard::new(),
-            // Status text and queue paths change continuously. Keep their
-            // raster cache bounded instead of retaining every past label.
-            // Vertical hinting puts cap height and ascenders on whole pixels;
-            // `theme::crisp` sizes already have whole-pixel x-heights. Stem
-            // darkening gives Inter's thin stems back the weight
-            // gamma-correct blending takes from them at UI sizes, which is
-            // most of what read as fuzzy text.
             text: TextCache::with_limits(crate::theme::fonts(), 512, 2 * 1024 * 1024)
                 .with_rendering(
                     TextRendering::DEFAULT
@@ -238,14 +214,11 @@ impl LegeApp {
     }
 }
 
-/// Horizontal stem widening for GUI text, as a multiple of the macOS amount
-/// (`TextRendering::with_stem_darkening`).
 const STEM_DARKENING: f32 = 1.0;
 
 impl PixelApp for LegeApp {
     fn render(&mut self, buffer: &mut WindowBuffer, scale: Scale) {
         self.dashboard.poll();
-        // Set again by the shelf if it is drawn and the pointer is on a tile.
         self.dashboard.shelf.pointer = crate::file_tiles::ShelfPointer::Elsewhere;
         let palette = appearance::active_palette();
         let theme = crate::theme::theme(palette);
@@ -303,8 +276,6 @@ impl PixelApp for LegeApp {
     fn attach(&mut self, waker: Waker) {
         self.dashboard.waker = waker;
     }
-    /// An open hand over a file tile, a closed one while pressing it: the
-    /// tiles (finished outputs especially) are dragged out to other programs.
     fn cursor_shape(&self) -> CursorShape {
         match self.dashboard.shelf.pointer {
             crate::file_tiles::ShelfPointer::OverTile => CursorShape::Grab,
@@ -343,9 +314,6 @@ impl PixelApp for LegeApp {
                 })
                 .collect();
             if let Ok(icon) = winit::window::Icon::from_rgba(rgba, bitmap.width, bitmap.height) {
-                // Windows takes the title-bar icon from this and the taskbar
-                // and Alt-Tab icon separately; without the second it falls
-                // back to the executable's resource, if it has one.
                 #[cfg(target_os = "windows")]
                 {
                     use winit::platform::windows::WindowExtWindows;
@@ -356,8 +324,6 @@ impl PixelApp for LegeApp {
         }
     }
     fn animation_interval(&self) -> Option<Duration> {
-        // Worker/dialog threads wake the host when data arrives. Idle windows
-        // have no polling timer; only timed notifications need a deadline.
         (!self.dashboard.notices.is_empty()
             || self.dashboard.range.caret_area().is_some()
             || self.dashboard.resolution.caret_area().is_some())
@@ -365,17 +331,13 @@ impl PixelApp for LegeApp {
     }
     fn tick(&mut self) {
         self.dashboard.poll();
-        // A tile drag starts here, after the frame that saw the pointer move:
-        // the shell's drag loop is modal and must not run inside a paint.
+        // The shell's drag loop is modal: start it here, after the frame, never inside a paint.
         if let Some(paths) = self.dashboard.shelf.pending_drag.take() {
-            // Copy, move or shortcut, by Explorer's own rules (Ctrl, Shift,
-            // Alt). A file a running batch still has to read may not be moved.
             let allow_move = self.dashboard.may_move(&paths);
             crate::shell_files::drag_out(self.hwnd, &paths, allow_move);
             self.dashboard.forget_moved_files();
             self.dashboard.shelf.recent_drag = Some((paths, Instant::now()));
-            // The release happened inside the shell's loop; the window never
-            // saw it, so nothing here may think the button is still down.
+            // The button release happened inside the shell's drag loop; the window never saw it.
             self.input.cancel_pointer();
             self.dashboard.waker.wake();
         }
@@ -385,8 +347,6 @@ impl PixelApp for LegeApp {
             && matches!(key, KeyInput::Character('c' | 'v' | 'x' | 'C' | 'V' | 'X'))
             && self.input.clipboard().is_none()
         {
-            // An unused clipboard should cost neither a thread nor its native
-            // connection. Start the owner on the first clipboard shortcut.
             let waker = self.dashboard.waker.clone();
             self.input
                 .attach_clipboard(liminalkit_shell::clipboard::ClipboardWorker::new(
@@ -427,12 +387,9 @@ impl PixelApp for LegeApp {
         self.input.scrolled(dx, dy);
     }
     fn on_file_drop(&mut self, path: PathBuf) {
-        // A tile dragged out and let go over this window again.
         if self.dashboard.shelf.is_own_drop(&path) {
             return;
         }
-        // The shell hands over a multi-file drop one file per call, all
-        // before the next frame. Collect them; `poll` checks them as one batch.
         self.dashboard.dropped.push(path);
     }
     fn on_focus_changed(&mut self, focused: bool) {
@@ -548,7 +505,6 @@ impl Dashboard {
     fn notice(&mut self, text: impl Into<String>, seconds: u64) {
         let text = text.into();
         let until = Instant::now() + Duration::from_secs(seconds);
-        // The same message again (a repeated click) keeps its one popup up.
         if let Some(shown) = self.notices.iter_mut().find(|notice| notice.text == text) {
             shown.until = until;
             return;
@@ -566,8 +522,7 @@ impl Dashboard {
                     if !self.input_flow.active(id) {
                         continue;
                     }
-                    // Metadata enriches an admitted item; it must never add
-                    // a second tile or resurrect a removed/cancelled input.
+                    // Metadata only enriches an admitted item: never add a tile or resurrect a removed/cancelled input.
                     if let Some(item) = self.queue.iter_mut().find(|item| item.file_path == path) {
                         item.page_count = pages;
                         self.ocr_notice(has_ocr);
@@ -582,8 +537,6 @@ impl Dashboard {
                 }
                 Message::Notice(text) => self.notice(text, 8),
                 Message::ProbeStarted(id) => {
-                    // The dialog has closed with a choice: the files are now
-                    // being read, and another dialog may open.
                     if self.input_flow.selecting_id() == Some(id)
                         && let Some(task) = self.input_flow.selecting.take()
                     {
@@ -610,9 +563,6 @@ impl Dashboard {
         self.check_dropped();
         self.notices.retain(|notice| notice.until > Instant::now());
     }
-    /// Queue the probed files of input batch `id`, in batch order, skipping
-    /// files already queued. The first one also picks the output folder when
-    /// none is chosen.
     fn admit_inputs(&mut self, id: u64, paths: Vec<(PathBuf, Option<u32>, Option<bool>)>) {
         if !self.input_flow.active(id) {
             return;
@@ -641,8 +591,6 @@ impl Dashboard {
             let mut item = DocumentItem::new(path);
             item.page_count = pages;
             item.batch = id;
-            // A later add can be read first; it still queues
-            // after the files added before it.
             let at = self
                 .queue
                 .iter()
@@ -652,8 +600,6 @@ impl Dashboard {
             self.ocr_notice(has_ocr);
         }
     }
-    /// The current run's workers have started: show their rows and keep
-    /// their handles, killing them at once if the run is being cancelled.
     fn batch_started(
         &mut self,
         generation: u64,
@@ -684,8 +630,6 @@ impl Dashboard {
             }
         }
     }
-    /// The current run has ended: every row still open failed or was
-    /// cancelled, and the batch outcome follows from the rows.
     fn batch_finished(&mut self, generation: u64) {
         if generation != self.generation || !self.running() {
             return;
@@ -719,10 +663,6 @@ impl Dashboard {
         }
         self.log = crate::logging::load_log_entries().unwrap_or_default();
     }
-    /// Check the files dropped since the last frame as one batch. A drop
-    /// while a run is going is ignored, as the Add buttons are; one while a
-    /// file dialog is open waits for it, rather than being lost. Earlier
-    /// batches still being read do not hold it up.
     fn check_dropped(&mut self) {
         if self.dropped.is_empty() {
             return;
@@ -788,11 +728,8 @@ impl Dashboard {
         }
         match event {
             WorkerProgressUpdate::Status { status, .. } => {
-                // A page-appended notice (`PdfAppend`) arrives for every
-                // finished page and has no text of its own: keep the last
-                // line rather than blank it until the next progress event,
-                // which flickered.
                 if !self.cancelling()
+                    // None keeps the last line: a page-appended notice has no text, and blanking it flickered.
                     && let Some(detail) = status.gui_detail()
                 {
                     self.detail = detail;
@@ -820,8 +757,6 @@ impl Dashboard {
                     .output
                     .as_ref()
                     .is_some_and(|output| output.exists());
-                // The message is the notice; the next file's events take the
-                // line over.
                 self.detail.clear();
                 self.notice(message, 6);
                 let path = &self.rows[index].path;
@@ -852,7 +787,6 @@ impl Dashboard {
             );
         }
     }
-    /// A file dialog is open or page counts are still being read.
     #[cfg(test)]
     fn input_busy(&self) -> bool {
         self.input_flow.selecting.is_some() || !self.input_flow.probing.is_empty()
@@ -872,8 +806,6 @@ impl Dashboard {
     }
 
     fn dialog(&mut self, kind: FileDialogKind) {
-        // One dialog at a time. Files added earlier may still be having
-        // their page counts read; that does not stop the next ones.
         if self.running() || self.input_flow.selecting.is_some() {
             return;
         }
@@ -914,8 +846,6 @@ impl Dashboard {
             return;
         }
         if !self.input_flow.probing.is_empty() {
-            // The page range is checked against the page counts, so a run
-            // waits for them; say so instead of ignoring the click.
             self.notice(tr("reading_page_counts"), 4);
             return;
         }
@@ -1038,8 +968,6 @@ impl Dashboard {
         self.theme_index = theme_ring_step(self.theme_index, delta);
         self.preview_theme();
     }
-    /// Move to the light (`dark == false`) or dark row, keeping the combo.
-    /// From Default, the dark row starts at its first combo.
     fn set_theme_row(&mut self, dark: bool) {
         let next = theme_ring_row(self.theme_index, dark);
         if next != self.theme_index {
@@ -1047,7 +975,6 @@ impl Dashboard {
             self.preview_theme();
         }
     }
-    /// Save the previewed theme and close the dialog, About included.
     fn accept_theme(&mut self) {
         let choice = appearance::active_theme_choice();
         if let Err(error) = appearance::commit_theme_choice(choice) {
@@ -1058,10 +985,6 @@ impl Dashboard {
     }
 }
 
-// The theme picker's order, as in the Freya GUI: Default, then the light
-// row (Sanzo Light 1..N), then the dark row (Sanzo Dark 1..N). Left/Right walk
-// this ring, so the end of one row continues at the start of the other, and
-// the end of the dark row wraps to Default. Up/Down move a combo between rows.
 fn theme_ring_len() -> usize {
     1 + 2 * crate::sanzowada::THEME_COUNT
 }
@@ -1082,8 +1005,6 @@ fn theme_at_ring(position: usize) -> ThemeChoice {
 fn theme_ring_step(position: usize, delta: i32) -> usize {
     (position as i32 + delta).rem_euclid(theme_ring_len() as i32) as usize
 }
-/// The same combo in the light (`dark == false`) or dark row. From Default,
-/// the dark row starts at its first combo.
 fn theme_ring_row(position: usize, dark: bool) -> usize {
     match theme_at_ring(position) {
         ThemeChoice::Default if dark => theme_ring_index(ThemeChoice::Sanzo { index: 0, dark }),
@@ -1111,8 +1032,6 @@ impl Drop for Dashboard {
     }
 }
 
-/// The file dialog thread: show the dialog, send the files or folder chosen
-/// in it on (inputs are probed here), then report the dialog closed.
 fn run_file_dialog(
     kind: FileDialogKind,
     tx: SyncSender<Message>,
@@ -1151,9 +1070,6 @@ fn run_file_dialog(
     wake.wake();
 }
 
-/// The batch thread: start the workers for `queue`, forward their events to
-/// the window until they end or the window is gone, then report the run
-/// finished.
 fn run_batch(
     queue: VecDeque<DocumentItem>,
     options: ProcessingOptions,
@@ -1185,8 +1101,6 @@ fn run_batch(
     wake.wake();
 }
 
-/// Forward the run's worker events to the window until they end or the
-/// window is gone.
 fn forward_worker_events(
     events: &flume::Receiver<WorkerProgressUpdate>,
     generation: u64,
@@ -1272,9 +1186,7 @@ fn probe_with_metadata(
             wake.wake();
         }
     }
-    // Publish every file before spawning even the first metadata subprocess.
-    // In particular, a cold CLI launch or a large book cannot hide its tile
-    // or any of the other PDFs selected/dropped in the same batch.
+    // Publish every file before the first metadata probe, so a slow probe cannot hide a tile.
     if tx.send(Message::Inputs(id, accepted)).is_err() {
         return;
     }
@@ -1321,14 +1233,12 @@ fn parse_resolution(value: &str) -> Option<(u32, Option<u32>)> {
     Some((height, width))
 }
 
-// All geometry below is in physical pixels, derived once from the host scale.
 fn row(area: Rect, index: i32, height: i32) -> Rect {
     Rect::new(area.x, area.y + index * height, area.w, height)
 }
 fn label(ui: &mut Ui<'_>, area: Rect, text: &str) {
     ui.label(area, text, ui.theme.text, Align::Left);
 }
-/// A logical font size in physical pixels, snapped for crisp rendering.
 fn font(ui: &Ui<'_>, logical: f32) -> f32 {
     crate::theme::crisp(ui.scale.font(logical))
 }
@@ -1348,7 +1258,6 @@ fn choice(ui: &mut Ui<'_>, area: Rect, text: &str, selected: bool) -> bool {
     ui.theme = old;
     clicked
 }
-/// The text color for labels on the selected fill.
 fn on_selection() -> u32 {
     let fill = appearance::active_palette().selected_bg;
     crate::theme::rgb(appearance::text_on(fill))
@@ -1360,8 +1269,6 @@ fn choice_label(ui: &mut Ui<'_>, area: Rect, text: &str) {
         ui.label_styled(area, text, style, ui.theme.text, Align::Centre);
         return;
     }
-    // Keep equal hit areas at small widths. Two short lines are preferable to
-    // clipping a mode name or assigning it a larger button than its siblings.
     if let Some((first, last)) = text.split_once(' ') {
         style.size = font(ui, 11.0);
         let width = ui
@@ -1388,15 +1295,11 @@ fn choice_label(ui: &mut Ui<'_>, area: Rect, text: &str) {
         ui.label_styled(area, text, style, ui.theme.text, Align::Centre);
     }
 }
-/// A checkbox whose edge never disappears. liminalkit fills a checked box and
-/// draws a checked or focused box's edge in `accent`: the fill should stay
-/// the selected colour, so the edge is drawn again in the border colour.
 fn checkbox(ui: &mut Ui<'_>, area: Rect, checked: &mut bool, label: &str) -> bool {
     let accent = ui.theme.accent;
     ui.theme.accent = ui.theme.selection;
     let clicked = ui.checkbox(area, checked, label);
     ui.theme.accent = accent;
-    // The box liminalkit draws: `CHECKBOX_SIZE`, vertically centred, 4px corners.
     let size = ui.px(liminalkit_ui::CHECKBOX_SIZE).min(area.h);
     let (x, y) = (area.x as f32, (area.y + (area.h - size) / 2) as f32);
     let (size, line, radius) = (
@@ -1418,8 +1321,6 @@ fn checkbox(ui: &mut Ui<'_>, area: Rect, checked: &mut bool, label: &str) -> boo
         .fill_path_rule(ui.kernel, &mut ring, FillRule::EvenOdd, edge, 255);
     clicked
 }
-/// A dashboard card, returning the area inside its padding. Its edge is a
-/// little heavier than the controls' hairlines, and anti-aliased.
 fn card(ui: &mut Ui<'_>, area: Rect) -> Rect {
     let theme = ui.theme;
     let corner = ui.px(theme.corner_radius);
@@ -1461,8 +1362,6 @@ fn arrow_button(ui: &mut Ui<'_>, area: Rect, direction: i32) -> bool {
         .stroke_polyline_aa(ui.kernel, &points, ui.scale.f(1.5), colour, 255);
     clicked
 }
-/// `None` when every label fits a checkbox in `columns` equal columns of
-/// `width` at body size; otherwise the largest crisp size at which they do.
 fn checkbox_font(ui: &mut Ui<'_>, width: i32, columns: i32, labels: &[&str]) -> Option<f32> {
     let column = (width - ui.px(2) * (columns - 1)) / columns;
     let available = column - ui.px(liminalkit_ui::CHECKBOX_SIZE) - ui.px(ui.theme.padding / 2);
@@ -1498,8 +1397,6 @@ fn hover(ui: &Ui<'_>, area: Rect, text: &'static str, note: &mut Option<&'static
     }
 }
 
-/// The Format row: PDF and DjVu, an exclusive pair, then EPUB a wider gap
-/// apart, since it is made beside either of them.
 fn format_cells(ui: &Ui<'_>, area: Rect) -> [Rect; 3] {
     let gap = ui.px(4);
     let apart = ui.px(14);
@@ -1511,13 +1408,9 @@ fn format_cells(ui: &Ui<'_>, area: Rect) -> [Rect; 3] {
         Rect::new(epub_x, area.y, area.right() - epub_x, area.h),
     ]
 }
-/// The one progress bar of a run, with `text` (the progress mode and the
-/// percentage) on it. The text is drawn twice, each clipped to its side of
-/// the fill, so it reads on the filled part and on the track alike.
 fn progress_bar(ui: &mut Ui<'_>, area: Rect, fraction: f64, text: &str) {
     let radius = area.h / 2;
     let edge = ui.theme.panel_edge;
-    // The track is an unselected control; the fill, a selected one.
     let track = ui.theme.background;
     ui.painter
         .rounded_rect(area, radius, ui.px(ui.theme.border_width), track, edge);
@@ -1548,8 +1441,6 @@ fn progress_bar(ui: &mut Ui<'_>, area: Rect, fraction: f64, text: &str) {
 }
 
 impl Dashboard {
-    /// What the bar says before its percentage: the worker's progress mode,
-    /// the reflow stage, or that the run is being cancelled.
     fn progress_label(&self) -> &'static str {
         if self.cancelling() {
             return &GUI_TEXT.interactive.status.cancelling;
@@ -1572,9 +1463,6 @@ impl Dashboard {
             WorkerProgressMode::Unknown => tr("processing"),
         }
     }
-    /// The status line of a run: the running file's finished pages and the
-    /// time left, then a phase or message. The three page counters follow
-    /// each other, so the bar stands for them and only the last is a number.
     fn running_line(&self) -> String {
         let t = &GUI_TEXT.interactive;
         let mut parts = Vec::new();
@@ -1601,12 +1489,8 @@ impl Dashboard {
     fn draw(&mut self, ui: &mut Ui<'_>, bands: &Bands, snapshot: bool) {
         let t = &GUI_TEXT.interactive;
         let mut note = None;
-        // A running batch is a frozen options snapshot. Keep the UI visible
-        // but route no editing input to file/settings controls until it ends.
-        // An open file dialog freezes them too; the page-count probe of a
-        // newly added file does not, or every control would be dead for as
-        // long as a large scan takes to open.
         let frozen = self.running() || self.input_flow.selecting.is_some();
+        // The page-count probe must not freeze controls (a large scan opens slowly); a file dialog does.
         let saved_input = frozen.then(|| std::mem::take(ui.input));
         let files = card(ui, bands.files);
         let gap = ui.px(6);
@@ -1743,8 +1627,6 @@ impl Dashboard {
                 Align::Centre,
             );
         }
-        // The status panel's first line shares its height with the utilities
-        // (and, in debug builds, the Debug button left of them).
         #[cfg(feature = "debug-logging")]
         let debug = Rect::new(
             actions.utilities[0].x - ui.px(66),
@@ -1763,8 +1645,6 @@ impl Dashboard {
             actions.utilities[0].h,
         );
         if self.running() {
-            // One line above the queue: pages and time left of the running
-            // file, and whatever phase or message the bar does not say.
             let line = self.running_line();
             ui.label(header, &line, ui.theme.text, Align::Left);
             let label = format!(
@@ -1792,14 +1672,8 @@ impl Dashboard {
                     None => format!("{} {}", self.queue.len(), tr("queued")),
                 }
             };
-            // Centred over the panel, the summary would land on the queue rows
-            // or the empty-queue message.
             ui.label(header, &summary, ui.theme.text_dim, Align::Left);
             if let Some(text) = note {
-                // Centred in the band between the header row and the queue,
-                // which only a running job writes into: the same place for
-                // every control, over nothing else. As tall as its wrapped
-                // text and no taller than the band.
                 let band = actions.tooltip;
                 let w = ui.px(TOOLTIP_WIDTH).min(band.w);
                 let inset = ui.px(TOOLTIP_INSET);
@@ -1809,7 +1683,6 @@ impl Dashboard {
                 let shown = lines
                     .len()
                     .min(((band.h - 2 * inset) / line_h).max(1) as usize);
-                // No wider than its longest line.
                 let w = lines
                     .iter()
                     .map(|line| ui.text.measure(line, style))
@@ -1830,8 +1703,6 @@ impl Dashboard {
             self.modal = Some(Modal::Debug);
         }
         self.draw_tiles(ui, &actions);
-        // At most two timed, click-to-dismiss cards, anchored at the right,
-        // above the row of file tiles and the process button.
         let mut remove = None;
         let notice_x = ui.painter.width() - ui.px(340);
         let mut bottom = actions.inputs.y.min(actions.primary.y) - ui.px(6);
@@ -1851,14 +1722,10 @@ impl Dashboard {
         if let Some(index) = remove {
             self.notices.remove(index);
         }
-        // Last, so it is over everything else in the window.
         if let Some(paths) = self.shelf.hovered.take() {
             path_popup(ui, &paths);
         }
     }
-    /// The file tiles beside the process button: drawn after the
-    /// frozen-input section, so finished outputs can be dragged out while
-    /// the rest of a batch is still running.
     fn draw_tiles(&mut self, ui: &mut Ui<'_>, actions: &Actions) {
         let inputs = self.shelf_inputs();
         let outputs = self.shelf_outputs();
@@ -1870,9 +1737,6 @@ impl Dashboard {
             self.notice(error.to_string(), 6);
         }
     }
-    /// Whether a drag of `paths` out of the window may move them. Outputs
-    /// always may; inputs only while nothing is running, since a running
-    /// batch still reads its queued files from where they are.
     fn may_move(&self, paths: &[PathBuf]) -> bool {
         if !self.running() {
             return true;
@@ -1880,8 +1744,6 @@ impl Dashboard {
         let outputs = self.shelf_outputs();
         paths.iter().all(|path| outputs.contains(path))
     }
-    /// After a drag out: files that were moved away are no longer where the
-    /// queue and the tiles say, so those entries go.
     fn forget_moved_files(&mut self) {
         for row in &mut self.rows {
             if row.output_ready && !row.output.as_ref().is_some_and(|output| output.exists()) {
@@ -1901,8 +1763,6 @@ impl Dashboard {
             .map(|row| row.path.clone())
             .collect();
     }
-    /// Every input of the current (or last) run, then whatever is queued after
-    /// it: what the user added, in the order they added it.
     fn shelf_inputs(&self) -> Vec<PathBuf> {
         let mut inputs: Vec<PathBuf> = self
             .rows
@@ -1917,7 +1777,6 @@ impl Dashboard {
         }
         inputs
     }
-    /// The outputs that are on disk, in the order they finished being queued.
     fn shelf_outputs(&self) -> Vec<PathBuf> {
         self.rows
             .iter()
@@ -1925,8 +1784,6 @@ impl Dashboard {
             .filter_map(|row| row.output.clone())
             .collect()
     }
-    /// The page card, on the right band: page range, resolution and Flatten
-    /// page; the margin buttons; the checkboxes and the OCR slot.
     fn draw_page(
         &mut self,
         ui: &mut Ui<'_>,
@@ -1967,7 +1824,6 @@ impl Dashboard {
             }
         }
         hover(ui, card.resolution, &t.tooltips.target_height, note);
-        // Flatten page: one toggle beside the resolution, off by default.
         if choice(
             ui,
             card.flatten,
@@ -1978,8 +1834,6 @@ impl Dashboard {
         }
         hover(ui, card.flatten, tr("flatten_note"), note);
 
-        // Center / crop / reflow: at most one; pressing the selected one
-        // again leaves the page unchanged.
         let selected = match self.options.geometry_mode() {
             GeometryMode::Unchanged => None,
             GeometryMode::Centered => Some(0),
@@ -2007,9 +1861,6 @@ impl Dashboard {
             hover(ui, rect, tooltip, note);
         }
 
-        // The checkboxes keep their places when one hides, so the others
-        // never move under the pointer. Every label is measured, not only
-        // the visible ones, so toggling an option never reflows the grid.
         let labels = [
             t.labels.inverted_colors.as_str(),
             &t.labels.ocr_text_layer,
@@ -2020,8 +1871,6 @@ impl Dashboard {
         } else {
             2
         };
-        // Two columns can still be too narrow for a long translation: shrink
-        // the labels rather than cut them off.
         if let Some(size) = checkbox_font(ui, card.checks.w, columns, &labels) {
             ui.theme.body.size = size;
         }
@@ -2102,8 +1951,6 @@ impl Dashboard {
         self.options.set_geometry_mode(next);
     }
 
-    /// The processing card, on the left band: one row of buttons per
-    /// setting, and under the text encoding its JBIG2 sub-option.
     fn draw_processing(&mut self, ui: &mut Ui<'_>, area: Rect, note: &mut Option<&'static str>) {
         let a = card(ui, area);
         let card = ProcessingCard::new(a, ui.scale);
@@ -2132,7 +1979,6 @@ impl Dashboard {
         }
     }
 
-    /// Preparation | Preserve, each explained on mouseover.
     fn draw_mode_setting(
         &mut self,
         ui: &mut Ui<'_>,
@@ -2147,8 +1993,6 @@ impl Dashboard {
         ) {
             self.options.set_preserve_mode(index == 1);
         }
-        // Each button explains itself on mouseover, whichever
-        // mode is selected.
         for (rect, text) in cells(control, 2, ui.px(4))
             .into_iter()
             .zip([tr("preparation_note"), tr("preserve_note")])
@@ -2156,7 +2000,6 @@ impl Dashboard {
             hover(ui, rect, text, note);
         }
     }
-    /// PDF | DjVu, and EPUB beside either.
     fn draw_format_setting(
         &mut self,
         ui: &mut Ui<'_>,
@@ -2164,8 +2007,6 @@ impl Dashboard {
         note: &mut Option<&'static str>,
     ) {
         let t = &GUI_TEXT.interactive;
-        // PDF and DjVu exclude each other; EPUB is made beside
-        // either, so it stands a little apart from the pair.
         let [pdf, djvu, epub] = format_cells(ui, control);
         let djvu_selected = self.options.output_format == OutputFormat::Djvu;
         if choice(ui, pdf, "PDF", !djvu_selected) {
@@ -2182,15 +2023,12 @@ impl Dashboard {
         hover(ui, djvu, &t.tooltips.base_format, note);
         hover(ui, epub, &t.tooltips.make_epub_also, note);
     }
-    /// Best | Fast | Grayscale, or the preserve summary.
     fn draw_text_setting(
         &mut self,
         ui: &mut Ui<'_>,
         control: Rect,
         note: &mut Option<&'static str>,
     ) {
-        // Best | Fast | Grayscale: the two binarizers and the
-        // grayscale rendering are one choice of three.
         if self.options.preserve_mode {
             small(ui, control, tr("preserve_summary"));
             hover(ui, control, tr("preserve_note"), note);
@@ -2222,7 +2060,6 @@ impl Dashboard {
             }
         }
     }
-    /// Layout detection on or off.
     fn draw_layout_setting(
         &mut self,
         ui: &mut Ui<'_>,
@@ -2243,7 +2080,6 @@ impl Dashboard {
         }
         hover(ui, control, &t.tooltips.layout_detection, note);
     }
-    /// Original | Dithered | JBIG2 halftone pictures.
     fn draw_images_setting(
         &mut self,
         ui: &mut Ui<'_>,
@@ -2300,10 +2136,6 @@ impl Dashboard {
         }
     }
 
-    /// JBIG2 / TrueTyping / Compatibility: the PDF text encoder, one of
-    /// three. Compatibility (CCITT4) is bilevel only, so grayscale and
-    /// preserve pages offer the other two. Symbol mode, a JBIG2 option, sits
-    /// under the row while JBIG2 is chosen. DjVu has its own text encoding.
     fn draw_text_encoding(
         &mut self,
         ui: &mut Ui<'_>,
@@ -2374,8 +2206,6 @@ impl Dashboard {
             w,
             h,
         );
-        // Dim the dashboard: the dialog shares the cards' fill and would
-        // otherwise read as one more panel among them.
         let window = Rect::new(0, 0, ui.painter.width(), ui.painter.height());
         ui.painter.blend_rect(window, 0x000000, 72);
         let a = ui.panel(area);
@@ -2447,8 +2277,6 @@ impl Dashboard {
                 {
                     small(ui, row(body, 1, row_h), &theme.colors.join(", "));
                 }
-                // The steppers walk the ring; the switch moves the combo
-                // between the light and dark rows.
                 let controls = cells(row(body, 2, row_h), 4, ui.px(4));
                 if arrow_button(ui, controls[0], -1) {
                     self.step_theme(-1);
@@ -2567,7 +2395,6 @@ impl Dashboard {
     }
 }
 
-/// `path` shortened from the front until it is at most `width` pixels wide.
 fn fit_path(ui: &mut Ui<'_>, path: &std::path::Path, width: i32, style: TextStyle) -> String {
     let mut limit = path.to_string_lossy().len();
     loop {
@@ -2579,13 +2406,8 @@ fn fit_path(ui: &mut Ui<'_>, path: &std::path::Path, width: i32, style: TextStyl
     }
 }
 
-/// Files a path popup lists before it says how many more there are.
 const POPUP_PATHS: usize = 6;
 
-/// A small label beside the cursor with the full path of the file under it,
-/// or the first paths of a tile that stands for several files. Kept inside
-/// the window: above the cursor when there is no room below, as over the
-/// file tiles at the bottom.
 fn path_popup(ui: &mut Ui<'_>, paths: &[std::path::PathBuf]) {
     let Some((cx, cy)) = ui.input.cursor() else {
         return;
@@ -2642,15 +2464,11 @@ fn path_popup(ui: &mut Ui<'_>, paths: &[std::path::PathBuf]) {
     }
 }
 
-/// Hover tooltip width and padding, logical pixels.
 const TOOLTIP_WIDTH: i32 = 640;
 const TOOLTIP_INSET: i32 = 5;
-/// Lines a tooltip shows at most: what fits between the status header and
-/// the queue.
 #[cfg(test)]
 const TOOLTIP_MAX_LINES: usize = 2;
 
-/// Greedy word wrap to `width` pixels.
 fn wrap_lines(text_cache: &mut TextCache, style: TextStyle, width: i32, text: &str) -> Vec<String> {
     let mut line = String::new();
     let mut lines = Vec::new();
@@ -2708,9 +2526,6 @@ mod tests {
     use super::*;
     use crate::layout::SETTING_ROWS;
 
-    /// Visual review of the file shelf with real files and their shell icons:
-    /// `LEGE_SHELF_SNAPSHOT_DIR=<dir> cargo test -p lege-gui-liminalui
-    /// shelf_review -- --ignored` writes `shelf-1x.png` and `shelf-1.5x.png`.
     #[test]
     #[ignore = "writes review PNGs; run on demand"]
     fn shelf_review_snapshot() {
@@ -2735,7 +2550,6 @@ mod tests {
         for file in [&zip, &zip2] {
             std::fs::write(file, b"PK\x05\x06").unwrap();
         }
-        // Mixed: three PDFs, two ZIPs and a folder in, two PDFs out.
         let mixed = [
             (&input, Some(&output)),
             (&zip, None),
@@ -2744,7 +2558,6 @@ mod tests {
             (&third, None),
             (&zip2, None),
         ];
-        // One file in, its output out: named tiles, no badge.
         let single = [(&input, Some(&output))];
         for (scale, name, (w, h), rows) in [
             (1.0, "shelf-1x.png", (1040, 760), &mixed[..]),
@@ -2772,7 +2585,6 @@ mod tests {
             app.render(&mut buffer, Scale(scale));
             liminalkit_raster::png::write(out.join(name), &buffer).unwrap();
             if name == "shelf-1x.png" {
-                // A control of each card under the pointer, then a tile.
                 let s = Scale(scale);
                 let bands = Bands::new(w as i32, h as i32, s);
                 let range = PageCard::new(bands.right.inset(s.px(8)), s).range;
@@ -2874,8 +2686,6 @@ mod tests {
             },
             metrics: Some(layout),
         });
-        // The counters are not spelled out a second time: the line has the
-        // finished pages and the time left, the bar the mode.
         assert_eq!(dashboard.detail, "");
         let line = dashboard.running_line();
         assert!(line.contains("3 / 10"), "{line}");
@@ -2885,11 +2695,9 @@ mod tests {
             "{line}"
         );
         assert_eq!(dashboard.progress_label(), tr("mode_layout"));
-        // Layout asked for but not running (no GPU): the bar says so.
         layout.enable_layout_detection = false;
         dashboard.metrics = Some(layout);
         assert_eq!(dashboard.progress_label(), tr("mode_no_layout"));
-        // A phase message takes the line; a page-appended notice keeps it.
         dashboard.worker_event(WorkerProgressUpdate::Status {
             task_id: 0,
             status: WorkerProcessingStatus::AssemblingOutput,
@@ -2913,7 +2721,6 @@ mod tests {
             });
             assert_eq!(dashboard.detail, tr("phase_assembling"));
         }
-        // The reflow stage is the bar's label.
         dashboard.worker_event(WorkerProgressUpdate::Status {
             task_id: 1,
             status: WorkerProcessingStatus::ReflowProgress {
@@ -2935,8 +2742,6 @@ mod tests {
         );
     }
 
-    /// Renders a running batch: one progress bar, the mode and percentage
-    /// on it, at the window sizes and scales the GUI supports.
     #[test]
     fn a_running_batch_renders_at_every_size() {
         for (w, h, factor) in [(720, 660, 1.0), (940, 700, 1.5), (1400, 700, 2.0)] {
@@ -3012,7 +2817,6 @@ mod tests {
     fn a_file_can_be_added_while_an_earlier_one_is_still_being_read() {
         let mut dashboard = Dashboard::new();
         let (first, _first_stop) = dashboard.begin_input(false);
-        // The second add: its dialog opens although the first is being read.
         let (second, _second_stop) = dashboard.begin_input(true);
         dashboard
             .sender
@@ -3021,7 +2825,6 @@ mod tests {
         dashboard.poll();
         assert!(dashboard.input_flow.selecting.is_none());
         assert!(dashboard.input_flow.active(first) && dashboard.input_flow.active(second));
-        // The later file is read first; the queue keeps the order of adding.
         for (id, name) in [(second, "b.pdf"), (first, "a.pdf")] {
             dashboard
                 .sender
@@ -3198,8 +3001,6 @@ mod tests {
             .map(|name| dir.path().join(name))
             .into();
         for path in &paths {
-            // Intentionally not parseable: admission is a readability check,
-            // and must not open the full document or reject repairable files.
             std::fs::write(path, b"leading garbage before a document header").unwrap();
         }
         std::fs::OpenOptions::new()
@@ -3225,8 +3026,6 @@ mod tests {
             started_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
             paths[0]
         );
-        // The first metadata operation is still held. Every selected file
-        // already supplies the shelf's icon path, with no count yet.
         dashboard.poll();
         assert_eq!(dashboard.shelf_inputs(), paths);
         assert!(dashboard.queue.iter().all(|item| item.page_count.is_none()));
@@ -3293,7 +3092,6 @@ mod tests {
         dashboard.poll();
         assert!(dashboard.queue.is_empty());
         assert!(dashboard.input_busy());
-        // Even a current-generation result only updates an existing item.
         dashboard
             .sender
             .send(Message::InputMetadata(
@@ -3457,7 +3255,6 @@ mod tests {
         let (_, mode) = ProcessingCard::new(bands.left.inset(8), Scale::ONE).setting(0);
         let mode_cells = cells(mode, 2, 4);
         let centre = |r: Rect| ((r.x + r.w / 2) as f32, (r.y + r.h / 2) as f32);
-        // The page count of a file just added is still being read.
         let (_, _probe) = app.dashboard.begin_input(false);
         assert!(app.dashboard.input_busy());
         let (x, y) = centre(mode_cells[1]);
@@ -3473,7 +3270,6 @@ mod tests {
             app.dashboard.range.caret_area().is_some(),
             "the page range field must take the caret while the probe runs"
         );
-        // A file dialog is modal to the options.
         let (_, _dialog) = app.dashboard.begin_input(true);
         let (x, y) = centre(mode_cells[0]);
         click(&mut app, &mut buffer, x, y);
@@ -3506,7 +3302,6 @@ mod tests {
             fit_path(&mut ui, std::path::Path::new(r"D:\out"), 280, style),
             r"D:\out"
         );
-        // Drawn without panicking for a chosen and for an automatic folder.
         app.dashboard.options.output_path = Some(long);
         app.dashboard.options.output_path_is_auto = false;
         app.render(&mut buffer, Scale::ONE);
@@ -3634,14 +3429,12 @@ mod tests {
         let bands = Bands::new(940, 700, Scale::ONE);
         let card = ProcessingCard::new(bands.left.inset(8), Scale::ONE);
         let buttons = cells(card.setting(2).1, 3, 4);
-        // Best by default.
         assert!(!app.dashboard.options.fast_binarization && !app.dashboard.options.grayscale_mode);
         let (x, y) = centre(buttons[1]);
         click(&mut app, &mut buffer, x, y);
         assert!(app.dashboard.options.fast_binarization);
         let (x, y) = centre(buttons[2]);
         click(&mut app, &mut buffer, x, y);
-        // Grayscale keeps the binarizer choice for when it is left again.
         assert!(app.dashboard.options.grayscale_mode && app.dashboard.options.fast_binarization);
         let (x, y) = centre(buttons[0]);
         click(&mut app, &mut buffer, x, y);
@@ -3673,21 +3466,18 @@ mod tests {
             state: DocumentRunState::Completed,
             output_ready: true,
         });
-        // Idle: anything may be moved. Running: only outputs.
         assert!(dashboard.may_move(&[kept.clone(), output.clone()]));
         dashboard.batch = BatchState::Running;
         assert!(dashboard.may_move(&[output.clone()]));
         assert!(!dashboard.may_move(&[kept.clone()]));
         dashboard.batch = BatchState::Idle;
 
-        // A queued input and a finished row's input are moved away.
         std::fs::remove_file(&moved).unwrap();
         std::fs::remove_file(&done).unwrap();
         dashboard.forget_moved_files();
         assert_eq!(dashboard.shelf_inputs(), vec![kept.clone()]);
         assert_eq!(dashboard.shelf_outputs(), vec![output.clone()]);
 
-        // Then the output too: its row has nothing left to show.
         std::fs::remove_file(&output).unwrap();
         dashboard.forget_moved_files();
         assert!(dashboard.shelf_outputs().is_empty() && dashboard.rows.is_empty());
@@ -3704,7 +3494,6 @@ mod tests {
         let (_, row) = card.setting(SETTING_ROWS - 1);
         let buttons = cells(row, 3, 4);
         let symbol = card.sub_option();
-        // JBIG2 by default; its symbol mode is a checkbox under the row.
         assert_eq!(
             app.dashboard.options.compression_type,
             CompressionType::Jbig2
@@ -3712,7 +3501,6 @@ mod tests {
         let (x, y) = (symbol.x as f32 + 8.0, (symbol.y + symbol.h / 2) as f32);
         click(&mut app, &mut buffer, x, y);
         assert!(app.dashboard.options.symbol_mode);
-        // Compatibility: CCITT4, and symbol mode goes with JBIG2.
         let (cx, cy) = centre(buttons[2]);
         click(&mut app, &mut buffer, cx, cy);
         assert_eq!(
@@ -3726,7 +3514,6 @@ mod tests {
             !app.dashboard.options.symbol_mode,
             "no symbol checkbox without JBIG2"
         );
-        // TrueTyping: exclusive with the other two, and grayscale comes on.
         let (tx, ty) = centre(buttons[1]);
         click(&mut app, &mut buffer, tx, ty);
         assert_eq!(
@@ -3735,7 +3522,6 @@ mod tests {
         );
         assert!(!app.dashboard.options.jpeg_compat);
         assert!(app.dashboard.options.grayscale_mode);
-        // Grayscale offers two encoders: Compatibility is not there to press.
         let two = cells(row, 2, 4);
         let (jx, jy) = centre(two[0]);
         click(&mut app, &mut buffer, jx, jy);
@@ -3749,7 +3535,6 @@ mod tests {
             app.dashboard.options.compression_type,
             CompressionType::Ccitt4
         );
-        // The worker gets one text format for each choice.
         for (encoder, format) in [
             (CompressionType::Jbig2, "jbig2"),
             (CompressionType::Truetyping, "truetyping"),
@@ -3823,14 +3608,11 @@ mod tests {
         for position in 0..theme_ring_len() {
             assert_eq!(theme_ring_index(theme_at_ring(position)), position);
         }
-        // The end of the light row continues at the start of the dark row.
         assert_eq!(theme_ring_step(at(n - 1, false), 1), at(0, true));
         assert_eq!(theme_ring_step(at(0, true), -1), at(n - 1, false));
-        // The end of the dark row wraps through Default to the light row.
         assert_eq!(theme_ring_step(at(n - 1, true), 1), 0);
         assert_eq!(theme_ring_step(0, 1), at(0, false));
         assert_eq!(theme_ring_step(0, -1), at(n - 1, true));
-        // Down and Up keep the combo and change the row.
         assert_eq!(theme_ring_row(at(4, false), true), at(4, true));
         assert_eq!(theme_ring_row(at(4, true), false), at(4, false));
         assert_eq!(theme_ring_row(at(4, true), true), at(4, true));
@@ -3839,7 +3621,6 @@ mod tests {
     }
     #[test]
     fn the_bundled_font_covers_every_ui_string() {
-        // A missing glyph draws as a box; the theme picker's arrows once did.
         let face = crate::theme::fonts().face(crate::theme::FACE);
         for json in [
             include_str!("../../../language_service/en/gui_text.json"),
@@ -3889,7 +3670,6 @@ mod tests {
     }
     #[test]
     fn a_drop_of_several_files_queues_every_one_of_them() {
-        // Image folders: checking them needs no `lege` worker.
         let dir = tempfile::tempdir().unwrap();
         let folders: Vec<PathBuf> = (0..4)
             .map(|i| {
@@ -3912,13 +3692,10 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        // One drop of three: the shell calls once per file, before a frame.
         for folder in &folders[..3] {
             app.on_file_drop(folder.clone());
         }
         app.dashboard.poll();
-        // A further drop while those are still being checked is read
-        // alongside them and queues after them.
         app.on_file_drop(folders[3].clone());
         wait_for(&mut app, 4);
         let queued: Vec<_> = app.dashboard.queue.iter().map(|i| &i.file_path).collect();

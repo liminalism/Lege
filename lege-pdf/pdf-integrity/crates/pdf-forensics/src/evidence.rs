@@ -1,23 +1,6 @@
-//! Deterministic evidence rendering: one page, one PNG, the same bytes twice.
-//!
-//! Evidence artifacts must be reproducible: the same document rendered on two
-//! runs — or on two machines — yields byte-identical PNGs, so a changed byte
-//! later means the document changed, not the toolchain. Every choice here
-//! serves that property:
-//!
-//! * The page is compiled with [`PageCompiler`](exprim::content::PageCompiler)
-//!   *without* a system-font provider, so non-embedded fonts resolve to the
-//!   bundled standard faces instead of whatever the host has installed.
-//!   System-font substitution is what would make two machines disagree.
-//! * Rasterization runs on the normative CPU backend
-//!   ([`CpuBackend`](exprim::render_cpu::CpuBackend)) with its defaults: no
-//!   hinting, normal quality, opaque white background, original colors.
-//! * The PNG writer uses fixed encoder settings and writes no timestamps.
-//!
-//! Crate shape is preserved: page compilation (via `pdf-content`) and
-//! rasterization (via `pdf-render-cpu`) are neutral facts — what the page
-//! looks like — while the diff and the changed-region extraction below are
-//! this crate's interpretation of two such facts.
+//! Deterministic evidence rendering: the same document gives byte-identical PNGs on any run or
+//! machine. Hence: no system-font provider (bundled standard faces only), the CPU backend with
+//! defaults, and fixed PNG encoder settings without timestamps.
 
 use std::fmt;
 use std::path::Path;
@@ -33,20 +16,12 @@ use exprim::render_api::{
 use exprim::render_cpu::CpuBackend;
 use exprim::source::{OwnedBytesSource, PdfSource};
 
-/// How annotations participate in an evidence render.
-///
-/// Re-exported from the render API so callers name the same vocabulary the
-/// renderer documents: [`AnnotationMode::None`] compiles page content only,
-/// [`AnnotationMode::StaticAppearances`] (the default) also bakes each
-/// annotation's normal appearance stream into the page, matching what a
-/// viewer shows.
 pub use exprim::render_api::AnnotationMode;
 
 /// Options for one evidence render.
 #[derive(Debug, Clone)]
 pub struct EvidenceOptions {
-    /// Device pixels per PDF user-space unit. The default renders at 150 DPI
-    /// (PDF user space is 72 units per inch).
+    /// Device pixels per PDF user-space unit.
     pub scale: f64,
     /// Whether annotation appearance streams are part of the render.
     pub annotations: AnnotationMode,
@@ -61,9 +36,7 @@ impl Default for EvidenceOptions {
     }
 }
 
-/// One deterministically rendered page: 8-bit RGBA, premultiplied alpha, sRGB
-/// transfer — the frozen [`OutputFormat::Rgba8PremultipliedSrgb`] surface —
-/// with tight rows (`pixels.len() == width * height * 4`).
+/// One deterministically rendered page: 8-bit RGBA, premultiplied alpha, sRGB transfer — the frozen [`OutputFormat::Rgba8PremultipliedSrgb`] surface — with tight rows (`pixels.len() == width * height * 4`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceRender {
     width: u32,
@@ -73,11 +46,6 @@ pub struct EvidenceRender {
 
 impl EvidenceRender {
     /// Build a render from caller-supplied tight RGBA rows.
-    ///
-    /// This is the seam the diff uses for synthetic inputs (and tests): it
-    /// enforces the same invariants real renders carry — nonzero dimensions
-    /// and an exactly-sized buffer — so a malformed buffer is an error, never
-    /// a mis-sized image.
     pub fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, EvidenceError> {
         let expected = (width as usize)
             .checked_mul(height as usize)
@@ -177,15 +145,7 @@ impl fmt::Display for EvidenceError {
 
 impl std::error::Error for EvidenceError {}
 
-/// The user-space to device-pixel mapping behind [`render_page_evidence`]:
-/// the device matrix plus the output dimensions for `crop`/`rotate` at
-/// `scale`.
-///
-/// This is the single source of truth for the mapping, shared by rendering
-/// and by the overlay analysis that projects glyph boxes into device pixels.
-/// Callers must use the same bounds the render used: lowering preserves the
-/// semantic page's bounds, so a semantic compilation's bounds reproduce the
-/// render's dimensions exactly.
+// Single source of truth for user-space to device mapping, shared by rendering and overlay analysis; rotation is clockwise quarter turns with the crop origin at (0,0).
 pub(crate) fn evidence_device_mapping(
     crop: Rect,
     rotate: u16,
@@ -194,9 +154,6 @@ pub(crate) fn evidence_device_mapping(
     if !scale.is_finite() || scale <= 0.0 {
         return Err(EvidenceError::InvalidScale);
     }
-    // `/Rotate` 90/270 swaps the displayed extent; the device matrix applies
-    // the rotation as clockwise quarter turns (CPDF_Page::GetDisplayMatrix
-    // semantics), translating the crop origin to (0, 0).
     let (width, height) = match rotate {
         90 | 270 => (
             (crop.height() * scale).ceil() as u32,
@@ -249,11 +206,6 @@ pub(crate) fn evidence_device_mapping(
 }
 
 /// Render `page` (0-based) of an already-open document.
-///
-/// The page is compiled without a system-font provider — system-font
-/// substitution stays disabled, so the render depends only on the document —
-/// then rasterized on the CPU backend. `options.annotations` maps onto the
-/// compiler's annotation pass exactly as the `pdfr` driver maps it.
 pub fn render_page_evidence(
     snapshot: &DocumentSnapshot,
     page: u32,
@@ -265,8 +217,6 @@ pub fn render_page_evidence(
     if !options.scale.is_finite() || options.scale <= 0.0 {
         return Err(EvidenceError::InvalidScale);
     }
-    // No `with_system_fonts`: that opt-in is precisely the substitution this
-    // module keeps off for determinism.
     let compiler = PageCompiler::new().with_annotations(matches!(
         options.annotations,
         AnnotationMode::StaticAppearances
@@ -294,8 +244,6 @@ pub fn render_page_evidence(
         limits: RenderLimits::default(),
         residency: OutputResidency::HostRequired,
     };
-    // Default backend options: default codecs, no hinting. Hinting moves glyph
-    // geometry, so the normative unhinted default is the deterministic one.
     let backend = CpuBackend::default();
     let (host, _stats) =
         backend
@@ -304,7 +252,6 @@ pub fn render_page_evidence(
                 error: err.to_string(),
             })?;
 
-    // Tighten rows: the host surface may stride wider than the pixel row.
     let row_bytes = (width as usize)
         .checked_mul(4)
         .ok_or_else(|| EvidenceError::RenderFailed {
@@ -334,10 +281,6 @@ pub fn render_page_evidence(
 }
 
 /// Open `bytes` and render `page` (0-based) of it.
-///
-/// The same open path — and the same recovery behaviour — as a full-file
-/// open; `password` is tried against an encrypted document exactly as
-/// [`audit_bytes`](crate::intake::audit_bytes) tries it.
 pub fn render_bytes_evidence(
     bytes: &[u8],
     page: u32,
@@ -354,8 +297,7 @@ pub fn render_bytes_evidence(
     render_page_evidence(&snapshot, page, options)
 }
 
-/// One 4-connected component of changed pixels: its bounding box plus how many
-/// of the box's pixels actually changed.
+/// One 4-connected component of changed pixels: its bounding box plus how many of the box's pixels actually changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChangedRegion {
     /// Left edge in device pixels.
@@ -383,13 +325,7 @@ pub struct RenderDiff {
     pub regions: Vec<ChangedRegion>,
 }
 
-/// Diff two renders pixel by pixel and extract the connected changed regions.
-///
-/// A pixel counts as changed when any of its four RGBA bytes differs — there
-/// is no tolerance, because a tolerance would itself need justifying per
-/// document. Changed pixels join one region under 4-connectivity (shared
-/// edges, not corners). Regions come out ordered by top edge, then left edge,
-/// so the same pair of renders always yields the same list.
+/// Diff two renders pixel by pixel (any RGBA byte difference, no tolerance) into 4-connected changed regions.
 pub fn diff_renders(
     before: &EvidenceRender,
     after: &EvidenceRender,
@@ -420,8 +356,6 @@ pub fn diff_renders(
         }
     }
 
-    // Flood-fill each 4-connected component in scan order, which is already
-    // the documented region order.
     let mut visited = vec![false; changed.len()];
     let mut regions = Vec::new();
     for y in 0..height {
@@ -443,9 +377,6 @@ pub fn diff_renders(
     })
 }
 
-/// Flood-fill the 4-connected component of changed pixels that starts at
-/// the unvisited changed pixel `(x, y)`, marking it visited: its bounding
-/// box and pixel count.
 fn fill_region(
     changed: &[bool],
     visited: &mut [bool],
@@ -498,14 +429,7 @@ fn fill_region(
     }
 }
 
-/// Paint the changed regions of `diff` as opaque-red one-pixel outlines over
-/// a copy of `base` — the "diff PNG" behind [`encode_png`].
-///
-/// `base` is usually the after-revision render, so the overlay shows the
-/// current page with exactly what changed boxed. Outlines are drawn in
-/// region order; overlapping boxes union visually. Region edges are clamped
-/// to the image, so a region touching the border draws a partial box rather
-/// than failing.
+/// Paint the changed regions of `diff` as opaque-red one-pixel outlines over a copy of `base` — the "diff PNG" behind [`encode_png`].
 pub fn highlight_changed_regions(
     base: &EvidenceRender,
     diff: &RenderDiff,
@@ -547,8 +471,6 @@ pub fn highlight_changed_regions(
     EvidenceRender::from_rgba(width, height, pixels)
 }
 
-/// Set one pixel of tight RGBA rows to opaque red, ignoring coordinates
-/// outside the image rather than failing.
 fn paint_red(pixels: &mut [u8], width: u32, x: u32, y: u32) {
     let at = (y as usize)
         .saturating_mul(width as usize)
@@ -560,9 +482,6 @@ fn paint_red(pixels: &mut [u8], width: u32, x: u32, y: u32) {
 }
 
 /// Encode a render as a PNG with fixed encoder settings.
-///
-/// No timestamps, no ancillary chunks, one filter and compression choice, so
-/// the same pixels always encode to the same bytes.
 pub fn encode_png(render: &EvidenceRender) -> Result<Vec<u8>, EvidenceError> {
     let mut bytes = Vec::new();
     encode_png_to_writer(&mut bytes, render)?;

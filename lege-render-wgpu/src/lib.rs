@@ -1,12 +1,7 @@
-//! Experimental WGPU PDF render backend.
-//!
-//! The first production-shaped slice paints decoded images prepared as RGB8
-//! plus optional alpha8 into one GPU-resident page surface and reads that
-//! surface back once.
-//! All other PDF paint remains on the CPU backend until its semantics are
-//! implemented here. Image decoding, color conversion, and request lowering
-//! are shared with the normative CPU renderer through its narrow
-//! [`exprim::render_cpu::PreparedRgbImagePage`] seam.
+//! Experimental WGPU PDF render backend: paints decoded images (RGB8 plus optional alpha8) into one
+//! GPU-resident page surface and reads it back once; all other paint stays on the CPU backend. Decoding,
+//! colour conversion and request lowering are shared with the CPU renderer through
+//! [`exprim::render_cpu::PreparedRgbImagePage`].
 
 pub mod postprocess;
 
@@ -448,7 +443,6 @@ fn buffer_entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLay
     }
 }
 
-/// Timings and transfer counts for focused image-render benchmarks.
 #[derive(Debug, Clone, Default)]
 pub struct GpuRenderStats {
     pub prepare: Duration,
@@ -481,7 +475,6 @@ struct ExecuteTransferStats {
     path_dispatches: u32,
 }
 
-/// Lifetime state of the decoded-image device-buffer cache.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GpuUploadCacheTelemetry {
     pub hits: u64,
@@ -514,8 +507,7 @@ impl UploadCacheKey {
 
 struct UploadCacheEntry {
     buffer: Arc<wgpu::Buffer>,
-    // Keeping the immutable allocation alive makes the pointer identity in
-    // UploadCacheKey collision-free for the lifetime of this entry.
+    // Held so the pointer in UploadCacheKey cannot be reused while the entry lives.
     samples: Arc<[u8]>,
     charge: usize,
     last_used: u64,
@@ -559,8 +551,6 @@ impl GpuUploadCache {
             self.misses.fetch_add(1, Ordering::Relaxed);
             return None;
         };
-        // This is stronger than pointer equality alone and documents the
-        // allocation-identity contract used instead of hashing image bytes.
         if !Arc::ptr_eq(&entry.samples, samples) {
             drop(state);
             self.misses.fetch_add(1, Ordering::Relaxed);
@@ -573,9 +563,6 @@ impl GpuUploadCache {
         Some(buffer)
     }
 
-    /// The storage buffer holding the first `len` bytes of `samples`: the
-    /// cached one, or a new upload labelled `label`, which is then cached.
-    /// The hit or the upload is counted in `transfer`.
     #[allow(
         clippy::too_many_arguments,
         reason = "the cache key (samples, width, height) and the upload (length, label) are independent plain values"
@@ -636,8 +623,7 @@ impl GpuUploadCache {
         state.resident_bytes = state.resident_bytes.saturating_add(charge);
         self.inserts.fetch_add(1, Ordering::Relaxed);
 
-        // Retain one oversized image so a large scan can still be reused on an
-        // immediate page revisit; it is displaced by the next distinct image.
+        // Keeps one oversized image so a large scan is still reused on an immediate revisit.
         while state.resident_bytes > self.budget_bytes && state.entries.len() > 1 {
             let Some(victim) = state
                 .entries
@@ -946,7 +932,6 @@ fn create_path_batch_upload(
     })
 }
 
-/// Experimental decoded-image GPU backend.
 pub struct WgpuBackend {
     context: SharedGpuContext,
     adapter: AdapterInfo,
@@ -976,21 +961,14 @@ impl std::fmt::Debug for WgpuBackend {
 }
 
 impl WgpuBackend {
-    /// Initialize on the same process-wide adapter/device used by `lege-gpu`.
     pub fn new() -> Result<Self, RenderError> {
         Self::with_cpu_options(CpuBackendOptions::default())
     }
 
-    /// Initialize with the codec registry and decode policy used during shared
-    /// image preparation.
     pub fn with_cpu_options(options: CpuBackendOptions) -> Result<Self, RenderError> {
         Self::with_preparer(Arc::new(CpuBackend::new(options)))
     }
 
-    /// Initialize with an explicit device-buffer cache budget.
-    ///
-    /// The default is 128 MiB. Keeping this constructor public lets focused
-    /// tests and memory-constrained embeddings exercise deterministic eviction.
     pub fn with_cpu_options_and_cache_budget_bytes(
         options: CpuBackendOptions,
         cache_budget_bytes: usize,
@@ -1049,7 +1027,6 @@ impl WgpuBackend {
         self.path_upload_cache.telemetry()
     }
 
-    /// Drop all cached decoded-image device buffers.
     pub fn clear_upload_cache(&self) {
         self.upload_cache.clear();
         self.path_upload_cache.clear();
@@ -1080,8 +1057,6 @@ impl WgpuBackend {
         }));
     }
 
-    /// Render while retaining stage measurements for the focused performance
-    /// harness. Production callers normally use the [`RenderBackend`] trait.
     pub fn render_to_host_measured(
         &self,
         request: &RenderRequest,
@@ -1769,13 +1744,11 @@ fn validate_prepared(page: &PreparedRgbImagePage) -> Result<(), RenderError> {
     Ok(())
 }
 
-/// A GPU render attempt: the backend that ran it and its outcome.
 type GpuAttempt = (
     Arc<WgpuBackend>,
     Result<(HostPage, GpuRenderStats), RenderError>,
 );
 
-/// A stable reason why a request cannot use the experimental image renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GpuIneligibility {
     OutputFormat,
@@ -1831,7 +1804,6 @@ impl GpuIneligibility {
     }
 }
 
-/// Static eligibility report used by routing and corpus coverage tooling.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GpuEligibilityReport {
     pub image_draws: u32,
@@ -1845,10 +1817,6 @@ impl GpuEligibilityReport {
     }
 }
 
-/// Classify a compiled request without decoding images or initializing WGPU.
-///
-/// The production preflight delegates to this function, so corpus census
-/// results cannot silently diverge from actual routing policy.
 pub fn classify_gpu_eligibility(
     page: &CompiledPage,
     request: &RenderRequest,
@@ -1867,11 +1835,8 @@ pub fn classify_gpu_eligibility(
         reasons.insert(GpuIneligibility::ColorPolicy);
     }
 
+    // Mask-group content is rendered on the CPU into one alpha plane, so its contents are not eligibility blockers.
     for op in page.operations.iter() {
-        // Mask-group content is rendered by the normative CPU executor during
-        // preparation, then handed to WGPU as one device-space alpha plane.
-        // Its internal paths, text, groups, and images therefore do not count
-        // as page-paint eligibility blockers or page image draws.
         match op {
             DisplayOp::BeginSoftMask { .. } => {
                 soft_mask_content_depth += 1;
@@ -2001,9 +1966,7 @@ pub fn classify_gpu_eligibility(
             DisplayOp::BeginTransparencyGroup { .. } | DisplayOp::EndTransparencyGroup => {
                 reasons.insert(GpuIneligibility::TransparencyGroup);
             }
-            // `ApplySoftMask` is the deprecated no-op retained by the IR, and
-            // `/SMask /None` plus the balanced state pops are represented by
-            // prepared stack commands understood by the image-page seam.
+            // ApplySoftMask is a deprecated IR no-op; the others map to prepared stack commands.
             DisplayOp::ApplySoftMask { .. }
             | DisplayOp::BeginSoftMask { .. }
             | DisplayOp::EndSoftMask
@@ -2023,8 +1986,6 @@ pub fn classify_gpu_eligibility(
     }
 }
 
-/// Record why a drawn image, painted with `paint` when it is a stencil,
-/// cannot be prepared for the GPU.
 fn classify_image_resource(
     page: &CompiledPage,
     resource: &ImageIr,
@@ -2057,8 +2018,6 @@ fn classify_image_resource(
     }
 }
 
-/// Whether a stencil image's brush can be painted on the GPU: a solid colour
-/// or a tiling pattern the page defines.
 fn stencil_brush_supported(page: &CompiledPage, paint: Option<&Paint>) -> bool {
     paint.is_some_and(|paint| match paint {
         Paint::Solid(_) => true,
@@ -2067,10 +2026,6 @@ fn stencil_brush_supported(page: &CompiledPage, paint: Option<&Paint>) -> bool {
     })
 }
 
-/// Pixels of the opacity plane that preparing this image would convert:
-/// its own size for stencils, in-data alpha and colour-key masks, else the
-/// size of its soft or stencil mask. `None` when it has no opacity or the
-/// count overflows.
 fn opacity_pixels(resource: &ImageIr) -> Option<usize> {
     if resource.is_stencil || resource.smask_in_data != 0 {
         return (resource.width as usize).checked_mul(resource.height as usize);
@@ -2088,9 +2043,6 @@ fn request_shape_supported(page: &CompiledPage, request: &RenderRequest) -> bool
     classify_gpu_eligibility(page, request).is_eligible()
 }
 
-/// Forced-GPU mode may exercise the native vector vocabulary without an image
-/// draw. Automatic routing retains the image requirement until mixed-content
-/// performance crosses its measured gate.
 fn request_shape_supported_forced(page: &CompiledPage, request: &RenderRequest) -> bool {
     classify_gpu_eligibility(page, request)
         .reasons
@@ -2305,20 +2257,14 @@ impl RenderBackend for WgpuBackend {
     }
 }
 
-/// Selection policy for the decoded-image GPU experiment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageRendererPreference {
-    /// Always use the normative CPU renderer.
     Cpu,
-    /// Require WGPU initialization, while retaining per-page CPU fallback.
     Gpu,
-    /// Use WGPU only when Lege detects a hardware GPU; otherwise use CPU.
     Auto,
 }
 
 impl ImageRendererPreference {
-    /// Read `LEGE_PDF_IMAGE_RENDERER=cpu|gpu|auto`. The experiment remains
-    /// CPU-default until its real-document coverage and stability gates pass.
     pub fn from_env() -> Result<Self, RenderError> {
         match std::env::var("LEGE_PDF_IMAGE_RENDERER") {
             Ok(value) if value.eq_ignore_ascii_case("cpu") => Ok(Self::Cpu),
@@ -2335,7 +2281,6 @@ impl ImageRendererPreference {
     }
 }
 
-/// Snapshot of experimental routing telemetry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ImageRendererTelemetry {
     pub gpu_pages: u64,
@@ -2347,24 +2292,18 @@ pub struct ImageRendererTelemetry {
     pub gpu_recoveries: u64,
 }
 
-/// Per-page execution measurements from the production-facing renderer seam.
 #[derive(Debug, Clone)]
 pub enum ImageRenderExecution {
     Cpu(RenderStats),
     Gpu(GpuRenderStats),
 }
 
-/// A host page plus the backend-specific measurements that produced it.
 #[derive(Debug, Clone)]
 pub struct ImageRenderResult {
     pub host: HostPage,
     pub execution: ImageRenderExecution,
 }
 
-/// Seamless experimental executor: eligible image-only pages use WGPU and
-/// every other page (or any recoverable GPU failure) uses the normative CPU
-/// backend. This is the integration surface whose default can later move from
-/// [`ImageRendererPreference::Cpu`] to `Auto` without changing callers.
 pub struct ExperimentalImageRenderer {
     cpu: Arc<CpuBackend>,
     gpu_state: Mutex<GpuLifecycle>,
@@ -2379,8 +2318,6 @@ pub struct ExperimentalImageRenderer {
     gpu_recoveries: AtomicU64,
 }
 
-/// Process-level routing state; a page's transactional GPU attempt is
-/// independent of this lifecycle. All transitions happen under one mutex.
 #[derive(Debug)]
 enum GpuLifecycle {
     CpuOnly,
@@ -2413,10 +2350,6 @@ impl ExperimentalImageRenderer {
         Self::with_cpu_backend(preference, CpuBackend::new(options))
     }
 
-    /// [`Self::new`] over a CPU backend the caller configured, for example
-    /// with smaller caches (`CpuBackend::with_cache_bytes`,
-    /// `CpuBackend::with_surface_pool_bytes`) than its 96 MiB image cache and
-    /// 256 MiB buffer pool, which suit batch rendering more than a viewer.
     pub fn with_cpu_backend(
         preference: ImageRendererPreference,
         cpu: CpuBackend,
@@ -2460,8 +2393,6 @@ impl ExperimentalImageRenderer {
         }
     }
 
-    /// Whether this policy executor currently owns an initialized GPU backend.
-    /// `Auto` remains false until an eligible request survives CPU preparation.
     pub fn gpu_initialized(&self) -> bool {
         self.current_gpu().is_some()
     }
@@ -2504,8 +2435,7 @@ impl ExperimentalImageRenderer {
             return Ok(None);
         }
         let recovering = matches!(*state, GpuLifecycle::NeedsRecovery);
-        // Serialize initialization too: parallel eligible pages share a single
-        // device, and failed recoveries remain retryable on the next request.
+        // Initialization is serialized under the lock: parallel eligible pages share one device.
         let initialized = WgpuBackend::with_preparer(Arc::clone(&self.cpu));
         let gpu = match initialized {
             Ok(gpu)
@@ -2541,8 +2471,7 @@ impl ExperimentalImageRenderer {
             .gpu_state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        // A late failure from an old generation must not invalidate a device
-        // already recovered by another page.
+        // A late failure from an old generation must not invalidate a device another page recovered.
         if matches!(&*state, GpuLifecycle::Ready(current) if Arc::ptr_eq(current, gpu)) {
             *state = GpuLifecycle::NeedsRecovery;
         }
@@ -2557,8 +2486,6 @@ impl ExperimentalImageRenderer {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if self.preference == ImageRendererPreference::Auto {
-            // Quarantine applies to the process, including parallel pages that
-            // still hold an Arc from an earlier generation.
             *state = GpuLifecycle::Disabled(Arc::from(
                 "GPU renderer panicked; automatic routing disabled for this process",
             ));
@@ -2567,8 +2494,6 @@ impl ExperimentalImageRenderer {
         }
     }
 
-    /// Render through the configured policy while preserving CPU diagnostics
-    /// and focused GPU measurements for production callers.
     pub fn render_to_host(
         &self,
         request: &RenderRequest,
@@ -2576,12 +2501,6 @@ impl ExperimentalImageRenderer {
         self.render_to_host_with(request, |cpu| cpu.render_to_host(request))
     }
 
-    /// Render while preserving a caller-owned CPU worker context on fallback.
-    ///
-    /// This is intended for persistent raster pools such as the viewer: GPU
-    /// eligible requests use the same policy and cache as [`Self::render_to_host`],
-    /// while CPU/default/ineligible requests retain their worker-local font,
-    /// coverage, and raster scratch.
     pub fn render_to_host_with_cpu_context(
         &self,
         request: &RenderRequest,
@@ -2590,9 +2509,6 @@ impl ExperimentalImageRenderer {
         self.render_to_host_with(request, |cpu| cpu.render_with(request, context))
     }
 
-    /// Automatic routing's GPU attempt: prepare the page on the CPU, then
-    /// paint it on the GPU when one is available. `None` leaves the page to
-    /// the CPU renderer.
     fn attempt_auto_gpu(&self, request: &RenderRequest) -> Option<GpuAttempt> {
         if self.gpu_unavailable_reason().is_some() {
             return None;
@@ -2602,10 +2518,6 @@ impl ExperimentalImageRenderer {
         let prepared = match self.cpu.prepare_rgb_image_page_for_auto(request) {
             Ok(Some(prepared)) => prepared,
             Ok(None) => return None,
-            // The CPU entry point observes the same token and
-            // returns `Cancelled` without painting. Keeping the
-            // route transactional avoids a special partially
-            // prepared outcome here.
             Err(RenderError::Cancelled) => return None,
             Err(error) => {
                 self.gpu_fallbacks.fetch_add(1, Ordering::Relaxed);
@@ -2636,11 +2548,7 @@ impl ExperimentalImageRenderer {
         request: &RenderRequest,
         render_cpu: impl FnOnce(&CpuBackend) -> Result<(HostPage, RenderStats), RenderError>,
     ) -> Result<ImageRenderResult, RenderError> {
-        // Treat GPU routing as a transaction over the immutable request. No
-        // GPU-side result becomes observable until a complete HostPage has
-        // survived validation, submission, mapping, and readback. A typed
-        // failure or panic abandons that attempt and executes the original
-        // request from the beginning through the normative CPU renderer.
+        // Transactional: nothing from the GPU is observable until a full HostPage is read back; any failure reruns the request on the CPU.
         let gpu_attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let shape_supported = match self.preference {
                 ImageRendererPreference::Gpu => {
@@ -4490,9 +4398,8 @@ mod tests {
         let expected = CpuBackend::default().render_to_host(&request).unwrap().0;
 
         let warm = renderer.render_to_host(&request).unwrap();
+        // Auto declines software adapters, so this runs only where automatic routing can select the GPU.
         if !matches!(warm.execution, ImageRenderExecution::Gpu(_)) {
-            // Auto intentionally declines software adapters, so this invariant
-            // is exercised only where automatic routing can really select GPU.
             return;
         }
         renderer

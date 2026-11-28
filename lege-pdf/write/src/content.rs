@@ -1,16 +1,8 @@
-//! Typed content-stream writer for the fixed operator set:
-//! q Q g cm Do BT ET Tr Tc Tw Tz Tf Tm Tj TJ Ts. No generic Operation type.
-//!
-//! Each method appends one operator (operands first, operator token last, then
-//! a newline) to an owned byte buffer. This is the whole content vocabulary
-//! Lege emits — images (`q`/`Q`/`g`/`cm`/`Do`) and the invisible OCR text layer
-//! (`BT`…`ET`) plus the visible glyph-font text (`TJ`/`Ts`). Extending it is a
-//! plan change, not a drop-in.
+//! The closed operator set Lege emits; extending it is a plan change, not a drop-in.
 
 use crate::serialize::{write_hex_string, write_real};
 use crate::types::{Affine, ResourceName};
 
-/// Accumulates a page content stream.
 #[derive(Debug, Default)]
 pub struct ContentWriter {
     bytes: Vec<u8>,
@@ -39,26 +31,19 @@ impl ContentWriter {
         self.bytes.is_empty()
     }
 
-    // --- graphics state -------------------------------------------------
-
-    /// `q` — save graphics state.
     pub fn save(&mut self) {
         self.bytes.extend_from_slice(b"q\n");
     }
 
-    /// `Q` — restore graphics state.
     pub fn restore(&mut self) {
         self.bytes.extend_from_slice(b"Q\n");
     }
 
-    /// `g` — set the nonstroking gray level (0 = black, 1 = white). Used to
-    /// paint stencil-mask ink.
     pub fn set_gray_fill(&mut self, gray: f64) {
         write_real(&mut self.bytes, gray);
         self.bytes.extend_from_slice(b" g\n");
     }
 
-    /// `re f` — fill the rectangle at (`x`, `y`) sized `w` by `h`.
     pub fn fill_rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
         for value in [x, y, w, h] {
             write_real(&mut self.bytes, value);
@@ -67,55 +52,44 @@ impl ContentWriter {
         self.bytes.extend_from_slice(b"re f\n");
     }
 
-    /// `cm` — concatenate a matrix onto the CTM.
     pub fn concat_matrix(&mut self, m: Affine) {
         self.write_affine(m);
         self.bytes.extend_from_slice(b" cm\n");
     }
 
-    /// `Do` — paint a named XObject.
     pub fn draw_xobject(&mut self, name: ResourceName) {
         name.write_name(&mut self.bytes);
         self.bytes.extend_from_slice(b" Do\n");
     }
 
-    // --- text -----------------------------------------------------------
-
-    /// `BT` — begin a text object.
     pub fn begin_text(&mut self) {
         self.bytes.extend_from_slice(b"BT\n");
     }
 
-    /// `ET` — end a text object.
     pub fn end_text(&mut self) {
         self.bytes.extend_from_slice(b"ET\n");
     }
 
-    /// `Tr` — text rendering mode (3 = invisible, the OCR layer mode).
     pub fn set_text_render_mode(&mut self, mode: i32) {
         crate::serialize::write_i64(&mut self.bytes, mode as i64);
         self.bytes.extend_from_slice(b" Tr\n");
     }
 
-    /// `Tc` — character spacing.
     pub fn set_char_spacing(&mut self, spacing: f64) {
         write_real(&mut self.bytes, spacing);
         self.bytes.extend_from_slice(b" Tc\n");
     }
 
-    /// `Tw` — word spacing.
     pub fn set_word_spacing(&mut self, spacing: f64) {
         write_real(&mut self.bytes, spacing);
         self.bytes.extend_from_slice(b" Tw\n");
     }
 
-    /// `Tz` — horizontal scaling, in percent (100 = no stretch).
     pub fn set_horizontal_scale(&mut self, percent: f64) {
         write_real(&mut self.bytes, percent);
         self.bytes.extend_from_slice(b" Tz\n");
     }
 
-    /// `Tf` — select a font resource and size.
     pub fn set_font(&mut self, font: ResourceName, size: f64) {
         font.write_name(&mut self.bytes);
         self.bytes.push(b' ');
@@ -123,23 +97,16 @@ impl ContentWriter {
         self.bytes.extend_from_slice(b" Tf\n");
     }
 
-    /// `Tm` — set the text matrix.
     pub fn set_text_matrix(&mut self, m: Affine) {
         self.write_affine(m);
         self.bytes.extend_from_slice(b" Tm\n");
     }
 
-    /// `Tj` — show a string, given as raw bytes emitted as a PDF hex string
-    /// (the OCR layer encodes text as UTF-16BE code units).
     pub fn show_text_hex(&mut self, bytes: &[u8]) {
         write_hex_string(&mut self.bytes, bytes);
         self.bytes.extend_from_slice(b" Tj\n");
     }
 
-    /// `TJ` — show glyphs with inter-glyph positioning. Each entry is a
-    /// 2-byte glyph id (Identity-H CID) preceded by its adjustment in
-    /// thousandths of a text-space unit; glyphs without an adjustment join
-    /// the preceding string.
     pub fn show_glyphs_adjusted(&mut self, glyphs: &[(u16, i32)]) {
         if glyphs.is_empty() {
             return;
@@ -162,7 +129,7 @@ impl ContentWriter {
         self.bytes.extend_from_slice(b"] TJ\n");
     }
 
-    /// `Ts` — text rise, in unscaled text-space units.
+    // Unscaled text-space units (not thousandths).
     pub fn set_text_rise(&mut self, rise: f64) {
         write_real(&mut self.bytes, rise);
         self.bytes.extend_from_slice(b" Ts\n");

@@ -1,18 +1,7 @@
-//! Kernels for the detector-head ops added for DETR-family layout models:
-//! Exp, Sin, Cos, ReduceMax, Tile/Expand (one index-map kernel), Where, Gather
-//! (runtime data, constant indices), GatherElements and TopK.
-//!
-//! The executor is f32-only, so integer tensors (TopK indices, the indices fed
-//! to GatherElements) travel as exactly-representable integers in f32 and
-//! booleans (Where's condition) as 0.0 / 1.0. Every kernel uses the 2-D grid
-//! idiom (`gid.y * num_workgroups.x * 256 + gid.x`) so large tensors never hit
-//! the 65,535 workgroups-per-dimension limit.
-//!
-//! Algorithms follow the usual GPU formulations (as in burn/cubecl); TopK uses
-//! rank selection rather than a sort: each element counts the elements that
-//! beat it (ties broken by lower index, the ONNX rule) and, if its rank is
-//! below k, writes itself to that slot. This yields exactly the sorted ONNX
-//! output in one pass and is cheap for detector-sized rows (a few thousand).
+//! Detector-head kernels for DETR-family layout models. The executor is f32-only: integer
+//! tensors travel as exact f32 integers, booleans as 0.0 / 1.0. Kernels use the 2-D grid idiom
+//! (`gid.y * num_workgroups.x * 256 + gid.x`) to stay under 65,535 workgroups per dimension.
+//! TopK is rank selection, not a sort (ties: lower index, the ONNX rule).
 
 macro_rules! unary_wgsl {
     ($expr:literal) => {
@@ -41,7 +30,6 @@ pub(crate) const EXP_WGSL: &str = unary_wgsl!("exp(x)");
 pub(crate) const SIN_WGSL: &str = unary_wgsl!("sin(x)");
 pub(crate) const COS_WGSL: &str = unary_wgsl!("cos(x)");
 
-// params: [0] num_out [1] axis_dim [2] inner
 pub(crate) const REDUCEMAX_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -64,11 +52,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// Wide-row ReduceSum/ReduceMean: one 256-thread workgroup per output with a tree
-// reduction (the per-thread kernel walks each row serially, which made the
-// decomposed LayerNorm means of a ViT cost as much as its softmax).
-// Same params as sauvola::REDUCESUM_WGSL: [0] num_out [1] axis_dim [2] inner [3] mean.
-// Dispatch: linear_grid(num_out) workgroups.
 pub(crate) const REDUCESUM_ROW_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -101,9 +84,6 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
 }
 "#;
 
-// Tile and Expand: out coord c_d maps to input coord c_d % in_dim_d (a size-1
-// input dim broadcasts, an equal dim copies, a smaller dim tiles).
-// params: [0] total [1] rank [2..8] out_strides [8..14] in_dims [14..20] in_strides
 pub(crate) const INDEX_MAP_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -126,8 +106,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// params: [0] total [1] rank [2..8] out_strides [8..14] cond [14..20] x [20..26] y
-// (input strides are broadcast strides: 0 on broadcast dims)
 pub(crate) const WHERE_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       cond   : array<f32>;
 @group(0) @binding(1) var<storage, read>       xv     : array<f32>;
@@ -156,8 +134,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// Gather along `axis` with constant, already-normalised indices carried in params.
-// params: [0] total [1] axis_dim [2] inner [3] n_idx [4..4+n_idx] indices
 pub(crate) const GATHER_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -178,8 +154,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// params: [0] total [1] rank [2] axis [3] data_axis_dim
-//         [4..10] out (= indices) strides [10..16] data strides
 pub(crate) const GATHER_ELEMENTS_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       data   : array<f32>;
 @group(0) @binding(1) var<storage, read>       idx    : array<f32>;
@@ -209,9 +183,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// Rank-selection TopK. One thread per input element.
-// params: [0] total (outer*dim*inner) [1] dim [2] inner [3] k [4] largest
-//         [5] write_indices (0 = values output, 1 = indices output)
 pub(crate) const TOPK_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -327,7 +298,6 @@ mod tests {
             &one_op_graph(expand, &[1, 300, 1], vec![], &[1, 300, 256]),
             &[1, 300, 1],
         );
-        // lower-rank input right-aligns
         let expand = PlannedOpKind::Expand {
             out_shape: vec![2, 5, 7],
         };
@@ -336,7 +306,6 @@ mod tests {
 
     #[test]
     fn where_matches_reference_with_broadcast_condition_and_scalar() {
-        // input is `y` here: Where(cond, x, y) with cond [1,64,1], x scalar.
         let cond: Vec<f32> = (0..64)
             .map(|i| if i % 3 == 0 { 1.0 } else { 0.0 })
             .collect();
@@ -346,7 +315,6 @@ mod tests {
             vec![("cond", vec![1, 64, 1], cond), ("x", vec![], vec![-7.5])],
             &[1, 64, 32],
         );
-        // reorder to (cond, x, y) as ONNX expects
         let op = &mut g.planned_ops[0];
         op.inputs = vec!["cond".into(), "x".into(), "input".into()];
         op.input_shapes = vec![vec![1, 64, 1], vec![], vec![1, 64, 32]];
@@ -434,7 +402,6 @@ mod tests {
         let (cpu, gpu) = run_both(&g, &input);
         for out in [&cpu, &gpu] {
             assert_eq!(out["values"].data, vec![9.0, 2.0, 2.0, 0.5]);
-            // ties keep the lower index first
             assert_eq!(out["indices"].data, vec![5.0, 1.0, 3.0, 0.0]);
         }
         let g = topk_graph(&[1, 6], 1, 2, false);

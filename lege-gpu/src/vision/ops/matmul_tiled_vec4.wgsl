@@ -1,8 +1,4 @@
-// vec4 variant of MATMUL_TILED_WGSL for the common contiguous layout: A row-major
-// with k contiguous (a_ks == 1), B row-major with n contiguous (b_cs == 1), and K,
-// N, a_rs, b_ks and every batch offset multiples of 4 (see `vec4_eligible`).
-// 128-bit loads and a vec4 B tile, as in conv::CONV1X1_GEMM_S1_VEC4_WGSL.
-// Same params and dispatch as the scalar kernel.
+// vec4 MATMUL_TILED: needs a_ks == 1, b_cs == 1, and K, N, a_rs, b_ks and batch offsets multiples of 4 (`vec4_eligible`).
 const BM: u32 = 64u;
 const BN: u32 = 64u;
 const BK: u32 = 16u;
@@ -17,8 +13,7 @@ var<workgroup> Bs: array<vec4<f32>, 256>;   // Bs[k*16 + n4]
 @group(0) @binding(4) var<storage, read_write> out    : array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read>       params : array<u32>;
 
-// Epilogue activation; `reference::activation` mirrors it term for term
-// (erf is Abramowitz & Stegun 7.1.26, as ERF_WGSL).
+// Epilogue must match `reference::activation` term for term (erf: Abramowitz & Stegun 7.1.26).
 fn erf_as(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.3275911 * abs(x));
     let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));

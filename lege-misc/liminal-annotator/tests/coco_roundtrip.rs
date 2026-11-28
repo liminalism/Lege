@@ -39,7 +39,6 @@ fn write_coco(dir: &Path) -> std::path::PathBuf {
             }));
         }
     }
-    // Annotations deliberately *before* images: the importer must cope.
     let coco = json!({
         "info": {"description": "test set", "params_hash": "abc"},
         "licenses": [],
@@ -75,7 +74,6 @@ fn unedited_round_trip_is_lossless() {
     )
     .unwrap();
     assert_eq!((rep.pages, rep.boxes, rep.ignore_regions), (5, 20, 5));
-    // Importing again is idempotent: every page is skipped.
     let rep2 = import_coco(
         &mut conn,
         &coco,
@@ -153,7 +151,6 @@ fn unedited_round_trip_is_lossless() {
         assert_eq!(b["annotator"]["change"], "unchanged");
     }
 
-    // Stretched export: S×S images, boxes scaled per axis, area recomputed.
     let s = load(&out.join("v1/s640/annotations.json"));
     assert_eq!(s["images"][0]["width"], 640);
     assert_eq!(s["images"][0]["orig_width"], 850);
@@ -169,7 +166,6 @@ fn unedited_round_trip_is_lossless() {
     assert_eq!(m["pages"], 5);
     assert!(m["split_leaks"].as_array().unwrap().is_empty());
 
-    // Never overwrite an export.
     assert!(
         export(
             &conn,
@@ -200,16 +196,16 @@ fn edits_are_reported_and_the_imported_layer_is_untouched() {
     .unwrap();
     let key = "book0_p0000";
     let mut anns = database::annotations(&conn, key).unwrap();
-    anns[0].bbox = Box2::new(10.0, 10.0, 500.0, 300.0); // modified
-    anns[1].class_id = 0; // reclassified figure -> text
-    anns.remove(2); // deleted caption
+    anns[0].bbox = Box2::new(10.0, 10.0, 500.0, 300.0);
+    anns[1].class_id = 0;
+    anns.remove(2);
     anns.push(liminal_annotator::annotation::commands::Annotation {
         id: "h-new".into(),
         class_id: 7,
         bbox: Box2::new(100.0, 1200.0, 400.0, 1300.0),
         is_ignore: false,
         provenance_json: None,
-    }); // added, extends past the page bottom → clamped on export
+    });
     database::save_page(
         &mut conn,
         &PageSave {
@@ -273,7 +269,6 @@ fn edits_are_reported_and_the_imported_layer_is_untouched() {
     assert_eq!(delta["by_class"]["caption"]["added"], 1);
     assert_eq!(delta["by_class"]["text"]["geometry_modified"], 1);
 
-    // Reviewed-only export.
     let r = export(
         &conn,
         &ExportOptions {
@@ -336,11 +331,9 @@ fn split_leaks_are_refused() {
     assert_eq!(r.split_leaks.len(), 1);
 }
 
-/// The real regression set, when the dataset is present on this machine.
 #[test]
 fn real_regression_set_round_trips() {
-    // The layout dataset lives outside this repository: $LAYOUT_DATA_DIR, or
-    // the sibling checkout layout on the development machine.
+    // Needs the layout dataset outside this repo: $LAYOUT_DATA_DIR or the sibling checkout.
     let data = std::env::var_os("LAYOUT_DATA_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "../../../google-colab-work/layout-detection/data".into());

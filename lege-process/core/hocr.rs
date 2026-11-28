@@ -1,15 +1,10 @@
-//! hOCR parsing and line grouping, independent of any PDF writer.
-//!
-//! Moved out of `accumulator.rs` during the lopdf → lege-pdf-write migration so
-//! it no longer lives next to a PDF builder. Consumers: the EPUB text-sidecar
-//! path (`pipeline::epub_pipeline`) and the PDF text-layer adapter
-//! (`pdf_artifact`). `src/djvu.rs` keeps its own independent parser.
+//! hOCR parsing and line grouping, independent of any PDF writer. Consumers: the EPUB
+//! text-sidecar path and `pdf_artifact`; `djvu.rs` keeps its own parser.
 
 use anyhow::Result;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-/// A word from hOCR output with its pixel bounding box.
 #[derive(Debug, Clone)]
 pub struct HocrWord {
     pub text: String,
@@ -17,13 +12,10 @@ pub struct HocrWord {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    /// Recognition confidence in 0..=1, from the hOCR `x_wconf` property.
-    /// `None` when the producer emitted no confidence, which is the case for
-    /// native PDF text: absent means "not scored", never "scored low".
+    // 0..=1 from x_wconf; None means not scored (native PDF text), not scored low.
     pub confidence: Option<f32>,
 }
 
-/// A line of hOCR text composed of words.
 #[derive(Debug, Clone)]
 pub struct HocrLine {
     pub words: Vec<HocrWord>,
@@ -32,15 +24,10 @@ pub struct HocrLine {
     pub width: f32,
     pub height: f32,
     pub baseline: f32,
-    /// Average width of single-character tokens, used by spacing heuristics.
     pub avg_char_width: f32,
-    /// Optional raw line text (from the OCR engine) for authoritative spacing.
     pub raw_text: Option<String>,
 }
 
-/// Read the `x_wconf` property out of an hOCR `title` attribute and return it
-/// as a 0..=1 fraction. The property is written as a percentage
-/// (`bbox 1 2 3 4; x_wconf 87`), which is what `lege_ocr::hocr` emits.
 fn parse_word_confidence(title: &str) -> Option<f32> {
     let start = title.find("x_wconf")? + "x_wconf".len();
     let value = title[start..]
@@ -53,8 +40,6 @@ fn parse_word_confidence(title: &str) -> Option<f32> {
     Some((value / 100.0).clamp(0.0, 1.0))
 }
 
-/// Read the `bbox x1 y1 x2 y2` prefix of an hOCR `title` attribute. Any further
-/// properties (`; x_wconf 87`, `; baseline …`) are ignored here.
 fn parse_bbox(title: &str) -> Option<(f32, f32, f32, f32)> {
     let after_bbox = title.strip_prefix("bbox ")?;
     let bbox_part = after_bbox.split(';').next().unwrap_or(after_bbox);
@@ -64,8 +49,6 @@ fn parse_bbox(title: &str) -> Option<(f32, f32, f32, f32)> {
     Some((nums.next()?, nums.next()?, nums.next()?, nums.next()?))
 }
 
-/// The hOCR attributes we care about on a `<span>`: which class it carries, and
-/// the geometry packed into its `title`.
 #[derive(Default)]
 struct SpanAttrs {
     is_word: bool,
@@ -100,8 +83,6 @@ fn parse_span_attrs(span: &BytesStart) -> Result<SpanAttrs> {
     Ok(attrs)
 }
 
-/// What `parse_hocr` gathers while it walks the spans: the words, the raw
-/// engine lines, and the word and line span it is currently inside.
 #[derive(Default)]
 struct SpanCollector {
     words: Vec<HocrWord>,
@@ -116,8 +97,6 @@ struct SpanCollector {
 
 impl SpanCollector {
     fn start_span(&mut self, attrs: SpanAttrs) {
-        // A span without a usable bbox is skipped entirely: its text
-        // must not be attributed to whatever span preceded it.
         if attrs.is_word {
             self.start_word(attrs.bbox, attrs.confidence);
         } else if attrs.is_line {
@@ -226,8 +205,6 @@ pub fn parse_hocr(hocr: &str) -> Result<Vec<HocrLine>> {
 
     let mut lines = group_words_into_lines(words);
 
-    // Attach each grouped line's raw engine text by matching bounding boxes:
-    // the raw text is authoritative for spacing, which word boxes alone lose.
     for line in lines.iter_mut() {
         let lx1 = line.x;
         let ly1 = line.y;
@@ -237,8 +214,6 @@ pub fn parse_hocr(hocr: &str) -> Result<Vec<HocrLine>> {
         let mut best_idx: Option<usize> = None;
         let mut best_score: f32 = 0.0;
 
-        // Score by how much of the grouped line the raw line covers, so a raw
-        // line that merely clips the edge of this one cannot claim it.
         for (i, (rx1, ry1, rx2, ry2, _)) in raw_lines.iter().enumerate() {
             let ix = (lx2.min(*rx2) - lx1.max(*rx1)).max(0.0);
             let iy = (ly2.min(*ry2) - ly1.max(*ry1)).max(0.0);
@@ -260,8 +235,6 @@ pub fn parse_hocr(hocr: &str) -> Result<Vec<HocrLine>> {
     Ok(lines)
 }
 
-/// Minimum fraction of a grouped line that a raw engine line must cover before
-/// its text is taken as that line's authoritative spacing.
 const RAW_LINE_MIN_COVERAGE: f32 = 0.2;
 
 pub fn group_words_into_lines(mut words: Vec<HocrWord>) -> Vec<HocrLine> {
@@ -282,8 +255,6 @@ pub fn group_words_into_lines(mut words: Vec<HocrWord>) -> Vec<HocrLine> {
     let mut groups: Vec<LineGroup> = Vec::new();
 
     for word in words.into_iter() {
-        // A word joins the first group whose vertical midline it sits near;
-        // otherwise it opens a new line.
         let word_mid = word.y + word.height * 0.5;
         let target = groups.iter().position(|group| {
             let line_mid = (group.min_y + group.max_y) * 0.5;
@@ -329,8 +300,6 @@ pub fn group_words_into_lines(mut words: Vec<HocrWord>) -> Vec<HocrLine> {
                 }
             }
             let line_height = (group.max_y - group.min_y).max(1.0);
-            // With no single-character token to measure, half the line height is
-            // a serviceable stand-in for one character's width.
             let avg_char_width = if char_width_count > 0 {
                 char_width_sum / (char_width_count as f32)
             } else {
@@ -355,13 +324,10 @@ pub fn group_words_into_lines(mut words: Vec<HocrWord>) -> Vec<HocrLine> {
     lines
 }
 
-/// Remove adjacent repeated words introduced by tiling overlaps (same text,
-/// high vertical overlap, small horizontal gap). Per-line.
 pub fn dedup_adjacent_repeats(lines: &mut [HocrLine]) {
     for line in lines.iter_mut() {
         let line_height = line.height;
-        // `dedup_by` hands us (candidate, previously-kept word) and drops the
-        // candidate when the predicate holds — exactly the rule below.
+        // dedup_by passes (candidate, previously kept); the candidate is dropped on true.
         line.words.dedup_by(|w, prev| {
             let same_text = prev.text.trim() == w.text.trim();
             let gap = w.x - (prev.x + prev.width);
@@ -393,7 +359,6 @@ mod tests {
         let lines = parse_hocr(hocr).expect("parse");
         assert_eq!(lines[0].words.len(), 1);
         assert_eq!(lines[0].words[0].confidence, None);
-        // The bbox must still parse when no confidence follows it.
         assert_eq!(lines[0].words[0].width, 40.0);
     }
 }

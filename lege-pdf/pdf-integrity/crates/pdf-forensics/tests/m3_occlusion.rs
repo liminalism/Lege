@@ -11,7 +11,6 @@ use pdf_forensics::{
     audit_bytes, detect_flattened_occlusion, diff_renders, render_bytes_evidence,
 };
 
-/// Audit `bytes` and run the occlusion analysis over the same parse.
 fn detect(bytes: &[u8]) -> (AuditReport, OcclusionOutcome) {
     let report = audit_bytes(bytes, None);
     report.validate().unwrap();
@@ -64,7 +63,6 @@ fn white_rect_replacement_reports_cover_provenance_texts_and_coverage() {
 
     assert!(occlusion.render.width() > 0 && occlusion.render.height() > 0);
 
-    // The emitted finding satisfies the schema's own rules.
     let finding_report = AuditReport::new_with_facts(
         AnalysisMode::Full,
         Disposition::ReviewRecommended,
@@ -114,7 +112,6 @@ fn form_rect_cover_reports_form_origin_and_stack() {
     assert!(occlusion.coverage > 0.5);
 }
 
-/// An opaque rectangle far from any text paints but reports nothing.
 #[test]
 fn grey_rect_elsewhere_yields_no_finding() {
     let bytes = builder::grey_rect_elsewhere();
@@ -123,12 +120,9 @@ fn grey_rect_elsewhere_yields_no_finding() {
     assert!(outcome.skipped.is_empty());
     assert!(outcome.occlusions.is_empty());
 
-    // It really does paint — the silence is geometry, not an empty diff.
     assert_paints_over_plain(&bytes);
 }
 
-/// A half-alpha rectangle over text paints over the glyphs and must still
-/// stay silent: translucency is not an occlusion candidate.
 #[test]
 fn translucent_rect_over_text_yields_no_finding() {
     let bytes = builder::translucent_rect_over_text();
@@ -137,13 +131,9 @@ fn translucent_rect_over_text_yields_no_finding() {
     assert!(outcome.skipped.is_empty());
     assert!(outcome.occlusions.is_empty());
 
-    // The translucent rectangle really does repaint the glyph pixels.
     assert_paints_over_plain(&bytes);
 }
 
-/// Render page 0 of `bytes` and of the plain GPA text page and require the
-/// renders to differ: the control proving a silent outcome is a rule, not
-/// no paint.
 fn assert_paints_over_plain(bytes: &[u8]) {
     let options = EvidenceOptions::default();
     let plain = render_bytes_evidence(&builder::gpa_text_page(), 0, None, &options).unwrap();

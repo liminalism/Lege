@@ -24,7 +24,6 @@ pub fn style(scale: Scale, logical: f32) -> TextStyle {
     TextStyle::new(fonts::FACE, logical * scale.0)
 }
 
-/// An outlined button with a centred label. Returns its rectangle.
 #[allow(clippy::too_many_arguments)]
 pub fn button(
     p: &mut Painter<'_>,
@@ -48,7 +47,6 @@ pub fn button(
     r
 }
 
-/// Text cut to `w` pixels with an ellipsis, left-aligned at `(x, y)`.
 #[allow(clippy::too_many_arguments)]
 pub fn cell(
     p: &mut Painter<'_>,
@@ -68,7 +66,6 @@ pub fn cell(
     text.draw_fitted(p, s, Rect::new(x, y, w, h), y, st, color, align);
 }
 
-/// `12345` → `12,345`.
 pub fn thousands(n: i64) -> String {
     let s = n.unsigned_abs().to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3 + 1);
@@ -84,19 +81,16 @@ pub fn thousands(n: i64) -> String {
     out
 }
 
-/// A small filled triangle centred on `(cx, cy)`, pointing down or up (the
-/// bundled font has no arrow glyphs).
+// Drawn, because the bundled font has no arrow glyphs.
 pub fn triangle(p: &mut Painter<'_>, cx: i32, cy: i32, half: i32, down: bool, color: u32) {
     let h = half.max(2);
     for i in 0..h {
-        // Row i from the wide end.
         let w = 2 * (h - i) - 1;
         let y = if down { cy - h / 2 + i } else { cy + h / 2 - i };
         p.fill_rect(Rect::new(cx - (h - i) + 1, y, w, 1), color);
     }
 }
 
-/// `1 box`, `1,954 boxes`.
 pub fn count(n: i64, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n), if n == 1 { one } else { many })
 }

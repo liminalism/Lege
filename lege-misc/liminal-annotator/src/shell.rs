@@ -1,12 +1,5 @@
-//! The window: owns the open project's editor, or the start screen when
-//! there is none, and everything that switches projects: the folder dialog
-//! (Ctrl+O), a folder or `.db` dropped onto the window, the recent list, and
-//! the import that turns a dataset folder into a project.
-//!
-//! Opening a folder opens `<folder>/annotator.db`, creating it from the
-//! folder's contents first (see [`crate::dataset::import_folder`]); when the
-//! folder has new detections since the last visit, only those are imported.
-//! A folder project opens on the book manager.
+//! The window: the open project's editor or the start screen, and every way of switching projects.
+//! A folder opens `<folder>/annotator.db`, created or topped up from the folder's contents first.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -26,19 +19,13 @@ use crate::fonts;
 use crate::recent;
 use crate::ui::{self, ACCENT, BAD, HUD_BG, HUD_DIM, HUD_EDGE, HUD_TEXT, PANEL_BG, ROW_SELECTED};
 
-/// How the window starts.
 #[derive(Clone, Debug)]
 pub struct ShellConfig {
-    /// A dataset folder or a project `.db` to open; `None` reopens the most
-    /// recent project, or shows the start screen.
     pub open: Option<PathBuf>,
-    /// Queue options from the command line, for the first project opened.
     pub filter: PageFilter,
     pub start_at: Option<String>,
     pub prediction_threshold: f64,
-    /// How a new folder project is filled.
     pub folder: FolderOptions,
-    /// Open the first project in the six-page view (`--grid`).
     pub grid: bool,
 }
 
@@ -79,8 +66,6 @@ enum Hit {
 
 type WakeSlot = Arc<Mutex<Option<Waker>>>;
 
-/// Open (or create) the project and bring it up to date with the folder,
-/// sending progress to the window at most ~30 times a second.
 fn sync_with_progress(
     project: &Path,
     root: &Path,
@@ -91,7 +76,6 @@ fn sync_with_progress(
     let mut conn = database::open(project)?;
     let mut last = Instant::now();
     let mut progress = |stage: &str, done: u64, total: u64| {
-        // At most ~30 updates a second reach the window.
         if last.elapsed() >= Duration::from_millis(33) || done == total {
             last = Instant::now();
             let _ = tx.send(JobMsg::Progress(stage.to_owned(), done, total));
@@ -112,7 +96,7 @@ fn wake(slot: &WakeSlot) {
 pub struct Shell {
     app: Option<AnnotatorApp>,
     cfg: ShellConfig,
-    /// The command line's queue options apply to the first project only.
+    // Command-line queue options apply to the first project only.
     first_open: bool,
     wake_slot: WakeSlot,
     scale: Scale,
@@ -160,7 +144,6 @@ impl Shell {
         shell
     }
 
-    /// The editor, when a project is open (tests).
     pub fn app(&mut self) -> Option<&mut AnnotatorApp> {
         self.app.as_mut()
     }
@@ -173,8 +156,6 @@ impl Shell {
         self.error.as_deref()
     }
 
-    /// Open a folder (creating or updating its project) or a project file.
-    /// `browse`: a project file opens on the book manager rather than on a page.
     pub fn open_path(&mut self, path: &Path, browse: bool) {
         self.dirty = true;
         self.error = None;
@@ -224,7 +205,6 @@ impl Shell {
     fn open_project(&mut self, project: &Path, books: bool) {
         self.close_project();
         self.dirty = true;
-        // A queue named on the command line opens the editor on it.
         let grid = self.first_open && self.cfg.grid;
         let explicit = self.first_open
             && (self.cfg.filter.book_id.is_some()
@@ -243,7 +223,6 @@ impl Shell {
             None
         };
         self.first_open = false;
-        // Reopen the book the reviewer was last in.
         if filter.book_id.is_none() && filter.set_name.is_none() {
             filter.book_id = database::open(project)
                 .ok()
@@ -344,8 +323,6 @@ impl Shell {
         self.picker = Some(rx);
     }
 
-    /// Background results: the folder dialog, the import.
-    /// The import job ended: open its project, or show the error.
     fn finish_import(&mut self, result: Result<FolderReport, String>, job: Option<ImportJob>) {
         match (result, job) {
             (Ok(report), Some(job)) => {
@@ -362,7 +339,6 @@ impl Shell {
             }
             (Err(e), Some(job)) => {
                 self.error = Some(format!("{}: {e}", job.root.display()));
-                // A rescan that failed leaves the project as it was: reopen it.
                 if !job.creating && job.project.is_file() {
                     let msg = self.error.clone().unwrap_or_default();
                     self.open_project(&job.project, true);
@@ -403,7 +379,6 @@ impl Shell {
             let job = self.job.take();
             self.finish_import(result, job);
         }
-        // Requests the editor cannot carry out itself.
         let request = self.app.as_mut().and_then(|a| a.request.take());
         match request {
             Some(ShellRequest::OpenFolder) => self.pick_folder(),
@@ -670,8 +645,6 @@ impl PixelApp for Shell {
         }
         if let Some(app) = &mut self.app {
             app.render(buffer, scale);
-            // A request raised during this frame (a click on a button) is
-            // served now rather than at the next event.
             if app.request.is_some() {
                 self.poll();
                 if self.job.is_some() {
@@ -837,7 +810,6 @@ impl PixelApp for Shell {
     }
 }
 
-/// Run the annotator window.
 pub fn run(cfg: ShellConfig) -> Result<(), String> {
     let shell = Shell::new(cfg);
     let wc = liminalkit_windowing::WindowConfig::new("Liminal Annotator", 1360.0, 900.0)

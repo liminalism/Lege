@@ -1,13 +1,6 @@
-//! Structural kernels used by the sauvola binarization model: single-axis
-//! inclusive CumSum (integral images), single-axis ReduceSum, and the
-//! SpaceToDepth/DepthToSpace block shuffles (DCR mode, the ONNX default).
-//!
-//! All four treat tensors as flat row-major buffers and gather per element, so
-//! they are rank- and layout-agnostic; correctness, not speed, is the goal
-//! (the production ORT path is 1-3 s/page).
+//! Sauvola-model kernels (CumSum, ReduceSum, SpaceToDepth/DepthToSpace in DCR mode): flat
+//! per-element gathers, correctness over speed.
 
-// One thread per (outer, inner) line; each scans the axis sequentially.
-// params: [num_lines = outer*inner, axis_dim, inner].
 pub(crate) const CUMSUM_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -31,8 +24,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// One thread per output element; sums the reduced axis.
-// params: [num_out = outer*inner, axis_dim, inner].
 pub(crate) const REDUCESUM_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -60,9 +51,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// SpaceToDepth (DCR): [N,C,H,W] -> [N,C*b*b,H/b,W/b].
-// out channel oc decodes to (bh, bw, c); input pulls from (oh*b+bh, ow*b+bw).
-// params: [num_out, C, H, W, b].
 pub(crate) const SPACE_TO_DEPTH_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -98,9 +86,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// DepthToSpace (DCR): [N,C,H,W] -> [N,C/(b*b),H*b,W*b].
-// input channel ic = b0*b*Cout + b1*Cout + oc for output spatial parity (b0,b1).
-// params: [num_out, C, H, W, b].
 pub(crate) const DEPTH_TO_SPACE_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;

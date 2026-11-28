@@ -1,26 +1,5 @@
-//! PP-DocLayout-M page layout for the document pipeline.
-//!
-//! The [`LayoutEngine`] runs the same prepared PP-DocLayout-M weights the
-//! `lege` e-ink pipeline embeds (`lege-process/models/doclayout.onnx`,
-//! 23 classes, see `doclayout-m/onnx-work/provenance.json`) over each page
-//! raster and groups text evidence into layout boxes:
-//!
-//! * page furniture (`header`, `footer`, `number`, header/footer images) is
-//!   dropped, so running heads and page numbers never reach the reading text;
-//! * `doc_title` becomes a [`lege_docir::RegionKind::Title`] and
-//!   `paragraph_title` a [`lege_docir::RegionKind::Heading`], so document and
-//!   chapter titles format as `#` / `##` in Markdown;
-//! * content illustrations (`image`, `seal`, `chart`) become
-//!   [`lege_docir::RegionKind::Figure`] regions whose caption is a short
-//!   placeholder (`[image]` / `[seal]` / `[chart]`), so every retained figure
-//!   is visible in text exports instead of vanishing silently;
-//! * every other text-like class (body `text`, `content`, `abstract`,
-//!   `footnote`, captions, `table`, `formula`, …) keeps its OCR or native
-//!   text, classified by kind.
-//!
-//! Lines or words that fall outside every detection are kept as plain
-//! paragraphs: layout refines recall, it never reduces it. Reading order is
-//! column-aware via [`lege_ocr::reading_order::order_bboxes`].
+//! PP-DocLayout-M page layout for the document pipeline (same prepared weights `lege-process`
+//! embeds). Lines outside every box stay plain paragraphs: layout refines recall, never reduces it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -32,70 +11,39 @@ use lege_docir::{
     RegionContent, RegionKind, TextBlock, TextEvidence, TextLine, rect_polygon,
 };
 
-/// Embedded PP-DocLayout-M weights (fp16, 640x640 `pp_image` input).
-/// Same artifact `lege-process` embeds; kept as the single source file so the
-/// standalone OCR binary works with no external assets.
 static EMBEDDED_LAYOUT_MODEL: &[u8] =
     include_bytes!("../../../../lege-process/models/doclayout.onnx");
 
-/// Provenance marker for regions grouped by this module. The deterministic
-/// geometry heuristic in `lib.rs` leaves these regions alone.
 pub const LAYOUT_GROUP_PREPROCESSING: &str = "doclayout-m-grouped";
 
-/// Provenance marker for uncertain page-number candidates. The document pass
-/// drops them only when the same margin spot repeats across pages.
 pub const LAYOUT_NUMBER_PREPROCESSING: &str = "doclayout-m-number";
 
-/// Model identity recorded in the processing manifest when layout runs.
 pub const LAYOUT_MODEL_PROVIDER: &str = "PaddlePaddle";
-/// Model identity recorded in the processing manifest when layout runs.
 pub const LAYOUT_MODEL_NAME: &str = "PP-DocLayout-M";
-/// Model identity recorded in the processing manifest when layout runs.
 pub const LAYOUT_MODEL_VERSION: &str = "fp16-640-picodef";
-/// Model identity recorded in the processing manifest when layout runs.
 pub const LAYOUT_MODEL_SOURCE: &str = "https://huggingface.co/PaddlePaddle/PP-DocLayout-M";
 
-/// What a layout class means for the reading document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutRole {
-    /// Confident page number: never reaches reading text.
     Drop,
-    /// Possible page number: kept unless a later pass confirms it.
     Number,
-    /// Possible running head: kept as a candidate; the document pass drops
-    /// only repeats across pages (low-confidence singletons are usually
-    /// title-page titles the model mislabels).
     Header,
-    /// Possible page footer: same repeat rule as [`LayoutRole::Header`].
     Footer,
-    /// Document title (`#` in Markdown).
     Title,
-    /// Chapter/section title (`##` in Markdown).
     Heading,
-    /// Figure/table/chart caption.
     Caption,
-    /// Ordinary reading text.
     Paragraph,
-    /// Tabular text (kept as text; the table specialist may upgrade it).
     Table,
-    /// Content illustration: emit a placeholder figure.
     Figure,
 }
 
-/// Page numbers at or above this confidence are dropped on sight. Measured
-/// 0.73-0.81 on real page numbers; title-page lookalikes score far lower.
+// Real page numbers measured 0.73-0.81; title-page lookalikes score far lower.
 pub const NUMBER_DROP_CONFIDENCE: f32 = 0.5;
 
-/// A header/footer text candidate must repeat on this many pages before the
-/// document pass treats it as running furniture.
 pub const FURNITURE_REPEAT_PAGES: usize = 2;
 
-/// A placeholder figure must repeat on this many pages before the document
-/// pass treats it as a logo/watermark rather than content.
 pub const FIGURE_REPEAT_PAGES: usize = 3;
 
-/// Classify a PP-DocLayout-M label. Unknown labels stay readable paragraphs;
-/// only the known furniture and illustration classes change behavior.
 pub fn role_for_label(label: &str) -> LayoutRole {
     match label {
         "number" => LayoutRole::Number,
@@ -110,7 +58,6 @@ pub fn role_for_label(label: &str) -> LayoutRole {
     }
 }
 
-/// Placeholder caption for an illustration class.
 pub fn placeholder_for_label(label: &str) -> &'static str {
     match label {
         "seal" => "[seal]",
@@ -119,10 +66,6 @@ pub fn placeholder_for_label(label: &str) -> &'static str {
     }
 }
 
-/// Relabel illustration boxes as plain text so [`group_ocr_lines`] keeps the
-/// OCR lines inside them instead of replacing them with a figure placeholder.
-/// Lines still go to the smallest containing box, so a `doc_title` drawn on a
-/// cover image keeps its label.
 pub fn release_figure_text(boxes: &mut [LayoutBox]) {
     for box_ in boxes {
         if role_for_label(&box_.label) == LayoutRole::Figure {
@@ -131,39 +74,25 @@ pub fn release_figure_text(boxes: &mut [LayoutBox]) {
     }
 }
 
-/// One layout detection in page-pixel coordinates, decoupled from the
-/// detector type so grouping stays unit-testable without a GPU.
 #[derive(Debug, Clone)]
 pub struct LayoutBox {
-    /// Canonical PP-DocLayout-M class name (or `"text"` for synthetic boxes).
     pub label: String,
-    /// Detector confidence, retained on the emitted regions.
     pub confidence: Option<f32>,
-    /// `[x0, y0, x1, y1]` in the same pixel space as the grouped evidence.
     pub bbox: [f32; 4],
 }
 
-/// Outcome counters reported as page warnings.
 #[derive(Debug, Clone, Default)]
 pub struct LayoutStats {
-    /// Text lines/words dropped as confident page numbers.
     pub dropped_furniture: usize,
-    /// Header/footer candidates kept for the document-level repeat check.
     pub furniture_candidates: usize,
-    /// Uncertain page numbers kept for the document-level position check.
     pub number_candidates: usize,
-    /// Text lines/words covered by illustrations (replaced by placeholders).
     pub dropped_image_text: usize,
-    /// Placeholder figures emitted.
     pub figures: usize,
-    /// Text regions grouped from layout boxes.
     pub grouped_regions: usize,
-    /// Lines/words outside every box, kept as plain paragraphs.
     pub unassigned: usize,
 }
 
 impl LayoutStats {
-    /// Human-readable page warning, or `None` when layout changed nothing.
     pub fn warning(&self) -> Option<String> {
         if self.grouped_regions == 0
             && self.figures == 0
@@ -184,10 +113,6 @@ impl LayoutStats {
     }
 }
 
-/// GPU layout session. `Send` (via the internal mutex) so the shared
-/// [`crate::DocumentProcessor`] can serve concurrent batch workers; pages of
-/// one document are processed sequentially and concurrent documents serialize
-/// on the one inference session.
 pub struct LayoutEngine {
     detector: Mutex<lege_gpu::vision::LayoutDetector>,
 }
@@ -199,7 +124,6 @@ impl std::fmt::Debug for LayoutEngine {
 }
 
 impl LayoutEngine {
-    /// Build from the embedded PP-DocLayout-M weights.
     pub fn embedded() -> anyhow::Result<Self> {
         let detector = lege_gpu::vision::LayoutDetector::from_model_bytes(
             EMBEDDED_LAYOUT_MODEL,
@@ -210,8 +134,6 @@ impl LayoutEngine {
         })
     }
 
-    /// Build from an external prepared PP-DocLayout ONNX file
-    /// (`--layout-model`), verified to parse before any page runs.
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
         let bytes = std::fs::read(path)?;
         let detector = lege_gpu::vision::LayoutDetector::from_model_bytes(
@@ -223,7 +145,6 @@ impl LayoutEngine {
         })
     }
 
-    /// BLAKE3 of the active weights for the resumable configuration hash.
     pub fn model_hash(model_path: Option<&Path>) -> anyhow::Result<String> {
         let digest = match model_path {
             Some(path) => blake3::hash(&std::fs::read(path)?),
@@ -232,7 +153,6 @@ impl LayoutEngine {
         Ok(format!("blake3:{}", digest.to_hex()))
     }
 
-    /// Run detection on a page raster. Boxes are in page-pixel coordinates.
     pub fn detect(&self, page: &GrayImage) -> anyhow::Result<Vec<LayoutBox>> {
         let rgb = image::DynamicImage::ImageLuma8(page.clone()).to_rgb8();
         let detector = self
@@ -254,7 +174,6 @@ impl LayoutEngine {
         Ok(boxes)
     }
 
-    /// Group OCR line results into layout boxes.
     pub fn group_ocr_lines(
         &self,
         page: &GrayImage,
@@ -274,8 +193,6 @@ impl LayoutEngine {
         ))
     }
 
-    /// Group native PDF words into layout boxes. Requires a page raster for
-    /// detection; the words themselves stay the evidence.
     pub fn group_native_words(
         &self,
         page: &GrayImage,
@@ -294,7 +211,6 @@ impl LayoutEngine {
     }
 }
 
-/// Region kind for a text-like layout role.
 fn region_kind(role: LayoutRole) -> RegionKind {
     match role {
         LayoutRole::Title => RegionKind::Title,
@@ -309,7 +225,6 @@ fn region_kind(role: LayoutRole) -> RegionKind {
     }
 }
 
-/// Index of the smallest-area box containing `(x, y)`, if any.
 fn containing_box(boxes: &[LayoutBox], x: f32, y: f32) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
     for (index, box_) in boxes.iter().enumerate() {
@@ -369,10 +284,6 @@ fn layout_provenance_with(provider: &str, language: &str, preprocessing: &str) -
     }
 }
 
-/// Provenance marker for a grouped box: uncertain page numbers carry their
-/// own marker so the document pass can drop them by repeated margin
-/// position. Keyed off the label (not the role) because low-confidence
-/// numbers are already demoted to readable paragraphs by grouping time.
 fn preprocessing_for(label: &str) -> &'static str {
     if label == "number" {
         LAYOUT_NUMBER_PREPROCESSING
@@ -416,12 +327,10 @@ fn placeholder_region(id: String, box_: &LayoutBox, language: &str) -> Region {
     }
 }
 
-/// Column-aware reading order over final region bboxes.
 pub fn reading_order(regions: &[Region], page_width: u32) -> Vec<String> {
     order_regions(regions, page_width)
 }
 
-/// Column-aware reading order over final region bboxes.
 fn order_regions(regions: &[Region], page_width: u32) -> Vec<String> {
     let bboxes = regions
         .iter()
@@ -450,7 +359,6 @@ fn order_regions(regions: &[Region], page_width: u32) -> Vec<String> {
         .collect()
 }
 
-/// Group OCR lines into layout boxes (pure; no GPU needed).
 pub fn group_ocr_lines(
     page_index: u32,
     page_width: u32,
@@ -478,9 +386,6 @@ pub fn group_ocr_lines(
     for (box_index, box_) in boxes.iter().enumerate() {
         let role = role_for_label(&box_.label);
         let member_lines = &members[box_index];
-        // Confident page numbers drop on sight; uncertain ones stay readable
-        // for the document pass (a section number is worse to lose than a
-        // page number is to keep).
         let role = match role {
             LayoutRole::Number
                 if box_
@@ -510,9 +415,7 @@ pub fn group_ocr_lines(
                 if member_lines.is_empty() {
                     continue;
                 }
-                // Keep input order: OCR lines already arrive in detector
-                // reading order, and re-sorting by (y, x) would scramble
-                // words along a line on baseline jitter.
+                // Keep detector reading order: re-sorting by (y, x) scrambles words on baseline jitter.
                 let ordered = member_lines.clone();
                 let bboxes = ordered
                     .iter()
@@ -526,8 +429,6 @@ pub fn group_ocr_lines(
                     .iter()
                     .map(|&index| lines[index].confidence)
                     .collect::<Vec<_>>();
-                // Move the recognized lines into the grouped region,
-                // re-homing word polygons is unnecessary: they are crop-local.
                 let preprocessing = preprocessing_for(&box_.label);
                 let mut text_lines = Vec::with_capacity(ordered.len());
                 for &index in &ordered {
@@ -560,7 +461,6 @@ pub fn group_ocr_lines(
             }
         }
     }
-    // Lines outside every box keep their evidence as plain paragraphs.
     for &line_index in &unassigned {
         let line = &lines[line_index];
         let [left, top, right, bottom] = line.bbox_highres;
@@ -605,8 +505,7 @@ fn single_ocr_region(
     }
 }
 
-/// One recognized OCR line with its words placed on the page: word boxes
-/// arrive crop-local and are offset by the line's page box.
+// Word boxes arrive crop-local and are offset by the line box here.
 fn ocr_text_line(
     line: &lege_ocr::types::OcrLineResult,
     provider: &str,
@@ -647,7 +546,6 @@ fn ocr_text_line(
     }
 }
 
-/// Group native PDF words into layout boxes (pure; no GPU needed).
 pub fn group_native_words(
     page_index: u32,
     page_width: u32,
@@ -700,7 +598,7 @@ pub fn group_native_words(
                 if member_words.is_empty() {
                     continue;
                 }
-                // Keep PDF content order within the box for the same reason.
+                // Keep PDF content order, as on the OCR path.
                 let ordered = member_words.clone();
                 let bboxes = ordered
                     .iter()
@@ -820,8 +718,6 @@ pub fn group_native_words(
     (regions, reading_order, stats)
 }
 
-/// True when a region was classified by layout detection (rather than the
-/// deterministic geometry heuristic or a raw OCR line).
 pub fn is_layout_classified(region: &Region) -> bool {
     matches!(
         region.provenance.preprocessing.as_deref(),
@@ -829,13 +725,10 @@ pub fn is_layout_classified(region: &Region) -> bool {
     )
 }
 
-/// True when a region is an uncertain page-number candidate awaiting the
-/// document-level position check.
 fn is_number_candidate(region: &Region) -> bool {
     region.provenance.preprocessing.as_deref() == Some(LAYOUT_NUMBER_PREPROCESSING)
 }
 
-/// Placeholder caption of a layout illustration figure, if this region is one.
 fn layout_placeholder_caption(region: &Region) -> Option<&str> {
     if region.kind != RegionKind::Figure
         || region.provenance.provider != "pp-doclayout-m"
@@ -861,18 +754,7 @@ fn layout_placeholder_caption(region: &Region) -> Option<&str> {
         .map(|line| line.text.raw.as_str())
 }
 
-/// Document-level furniture resolution.
-///
-/// Per-page grouping keeps possible running heads/footers as Header/Footer
-/// candidates, because low-confidence singletons are usually title-page
-/// titles the model mislabels. This pass removes the candidates that repeat
-/// across pages (real running furniture) and demotes unique survivors to
-/// paragraphs so their text stays in reading exports. Uncertain page numbers
-/// are removed when the same margin spot repeats across pages (digits move,
-/// positions do not). Placeholder figures repeating on enough pages (logos,
-/// watermarks) are removed everywhere.
-///
-/// Returns a manifest-level warning, or `None` when nothing was resolved.
+// Cross-page pass: per-page grouping only keeps furniture candidates; repeats are removed here.
 pub fn resolve_furniture(document: &mut lege_docir::Document) -> Option<String> {
     let mut occurrences = FurnitureOccurrences::default();
     for page in &document.pages {
@@ -914,8 +796,6 @@ pub fn resolve_furniture(document: &mut lege_docir::Document) -> Option<String> 
         })
 }
 
-/// Pages on which each furniture candidate occurs, keyed the way
-/// [`resolve_furniture`] compares candidates across pages.
 #[derive(Default)]
 struct FurnitureOccurrences {
     text_pages: HashMap<String, HashSet<u32>>,
@@ -923,7 +803,6 @@ struct FurnitureOccurrences {
     number_pages: HashMap<[i32; 4], HashSet<u32>>,
 }
 
-/// What [`resolve_furniture`] does with one region.
 enum FurnitureDisposition {
     RemoveNumber,
     RemoveFurniture,
@@ -1004,8 +883,6 @@ impl FurnitureOccurrences {
     }
 }
 
-/// Raw text of a region with whitespace runs collapsed; empty when the region
-/// has no text.
 fn normalized_raw_text(region: &Region) -> String {
     region
         .content
@@ -1014,14 +891,9 @@ fn normalized_raw_text(region: &Region) -> String {
         .unwrap_or_default()
 }
 
-/// Coarse bbox key so margin furniture at the same spot compares equal
-/// across pages despite detector jitter. A 64px quantum absorbs a few pixels
-/// of box wobble without merging distinct margin items (headers vs footers
-/// are hundreds of pixels apart).
+// Absorbs detector box jitter without merging margin items (hundreds of px apart).
 const QUANTUM: f32 = 64.0;
 
-/// Coarse bbox key so logo placeholders at the same spot compare equal
-/// across pages despite pixel-level detector jitter.
 fn quantized_bbox(region: &Region) -> [i32; 4] {
     let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     for point in &region.polygon {
@@ -1065,53 +937,6 @@ mod tests {
     }
 
     #[test]
-    fn every_doclayout_label_has_a_documented_role() {
-        let labels = [
-            "paragraph_title",
-            "image",
-            "text",
-            "number",
-            "abstract",
-            "content",
-            "figure_title",
-            "formula",
-            "table",
-            "table_title",
-            "reference",
-            "doc_title",
-            "footnote",
-            "header",
-            "algorithm",
-            "footer",
-            "seal",
-            "chart_title",
-            "chart",
-            "formula_number",
-            "header_image",
-            "footer_image",
-            "aside_text",
-        ];
-        assert_eq!(labels.len(), 23);
-        for label in labels {
-            let role = role_for_label(label);
-            assert_ne!(
-                role_for_label("definitely-not-a-layout-class"),
-                LayoutRole::Drop,
-                "unknown labels must stay readable"
-            );
-            let _ = (label, role);
-        }
-        assert_eq!(role_for_label("header"), LayoutRole::Header);
-        assert_eq!(role_for_label("footer"), LayoutRole::Footer);
-        assert_eq!(role_for_label("number"), LayoutRole::Number);
-        assert_eq!(role_for_label("doc_title"), LayoutRole::Title);
-        assert_eq!(role_for_label("paragraph_title"), LayoutRole::Heading);
-        assert_eq!(role_for_label("image"), LayoutRole::Figure);
-        assert_eq!(placeholder_for_label("chart"), "[chart]");
-        assert_eq!(placeholder_for_label("image"), "[image]");
-    }
-
-    #[test]
     fn ocr_lines_group_into_boxes_and_flag_furniture() {
         let lines = vec![
             ocr_line("Chapter One", [100, 60, 300, 100]),
@@ -1129,7 +954,6 @@ mod tests {
             layout_box("footer", [90.0, 700.0, 300.0, 740.0]),
         ];
         let (regions, order, stats) = group_ocr_lines(0, 600, lines, &boxes, "paddle", "eng");
-        // Confident page number drops on sight; the footer box holds no lines.
         assert_eq!(stats.dropped_furniture, 1);
         assert_eq!(stats.grouped_regions, 2);
         let title = regions

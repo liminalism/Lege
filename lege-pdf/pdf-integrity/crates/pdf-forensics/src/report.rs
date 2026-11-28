@@ -8,43 +8,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::DocumentFacts;
 
-/// Version of the `AuditReport` JSON schema.
-///
-/// Bumped whenever a consumer parsing the previous version could misread the
-/// new one. Adding an optional field is not a bump; changing the meaning of an
-/// existing field, or of any variant name below, is.
+/// Version of the JSON schema; bump when a consumer of the previous version could misread the new one (not for a new optional field).
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// The standing caveat carried by every report.
-///
-/// Required rather than advisory: a report that found nothing is not a clean
-/// bill of health, and saying so is part of the product's framing as triage
-/// rather than fraud detection.
+/// The standing caveat, required in every report: no findings is not a clean bill of health.
 pub const CAVEAT: &str = "Absence of findings does not prove authenticity. This tool reports \
                           recoverable indicators of modification; a competent full rewrite, or a \
                           print-edit-rescan cycle, leaves none of them behind.";
 
 /// How much of the document the audit could actually see.
-///
-/// The distinction exists because encrypted documents are audited rather than
-/// refused. Without a usable password the structural skeleton — xref sections,
-/// object locations and roles, and the dictionaries that are not themselves
-/// encrypted — is still readable, while stream contents are not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisMode {
     /// Stream contents were readable; the whole audit ran.
     Full,
-    /// Encrypted without a usable password. Structure was audited; anything
-    /// requiring decrypted stream contents is [`Availability::Unavailable`].
+    /// Encrypted without a usable password.
     StructureOnly,
 }
 
 impl AnalysisMode {
     /// Whether an audit in this mode reaches facts that need `required`.
-    ///
-    /// [`AnalysisMode::Full`] reaches everything; [`AnalysisMode::StructureOnly`]
-    /// reaches only what structure alone can support.
     #[must_use]
     pub fn reaches(self, required: Self) -> bool {
         matches!(
@@ -55,11 +38,6 @@ impl AnalysisMode {
 }
 
 /// Why a fact could not be determined.
-///
-/// Distinct from a fact that was determined to be absent: a document with no
-/// `/AcroForm` has an *available* answer of "none", whereas a document whose
-/// `/AcroForm` could not be decrypted is unavailable. Collapsing the two would
-/// let an encrypted document read as a clean one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnavailableReason {
@@ -85,11 +63,7 @@ impl fmt::Display for UnavailableReason {
     }
 }
 
-/// A fact that may not have been reachable.
-///
-/// Every section of the report that can be blocked by encryption or by a failed
-/// parse is wrapped in this rather than defaulting to empty, so a gap in the
-/// report is always visible as a gap.
+/// A fact that may not have been reachable; Unavailable is distinct from determined-absent, else an encrypted document reads as clean.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Availability<T> {
@@ -107,12 +81,8 @@ pub enum Availability<T> {
     },
 }
 
+// Default is a gap, never an empty Available: defaulting is where silent zeroes creep in.
 impl<T> Default for Availability<T> {
-    /// A gap, never a determined value.
-    ///
-    /// Defaulting is where silent zeroes creep in, so the default here is the
-    /// admission that nothing was computed. A caller that meant "determined,
-    /// and empty" has to say so.
     fn default() -> Self {
         Self::Unavailable {
             reason: UnavailableReason::NotImplemented,
@@ -149,11 +119,7 @@ impl<T> Availability<T> {
     }
 }
 
-/// How much weight a finding can bear.
-///
-/// The report never sums these into a score. They exist so a reader can tell a
-/// cryptographic failure from a statistical hunch at a glance, and so policy
-/// can require corroboration before a weak signal affects the disposition.
+/// How much weight a finding can bear; never summed into a score, and weak signals need corroboration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceStrength {
@@ -169,10 +135,7 @@ pub enum EvidenceStrength {
     WeakHeuristic,
 }
 
-/// A stable identifier for a kind of finding.
-///
-/// Stable strings rather than an enum: codes accumulate across milestones and
-/// downstream consumers match on them, so the JSON spelling is the contract.
+/// A stable identifier for a kind of finding; the JSON spelling is the contract, so never rename one.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FindingCode(Cow<'static, str>);
@@ -206,34 +169,26 @@ pub struct Finding {
     pub strength: EvidenceStrength,
     /// Plain-language statement of what was observed.
     pub explanation: String,
-    /// What this finding cannot establish, where that needs saying. Every
-    /// finding weaker than a structural or cryptographic fact should carry one.
+    /// What this finding cannot establish, where that needs saying.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limitation: Option<String>,
-    /// The weakest [`AnalysisMode`] that reaches the facts this rests on. A
-    /// finding whose evidence needs decrypted streams records
-    /// [`AnalysisMode::Full`] here and may not be emitted by a structure-only
-    /// run.
+    /// The weakest [`AnalysisMode`] that reaches the facts this rests on; a structure-only run may not emit a Full-mode finding.
     pub requires_mode: AnalysisMode,
-    /// Whether this rests on repaired or reconstructed structure. Recovery is
-    /// never allowed to pass silently into a claim: a rebuilt xref cannot
-    /// support statements about original revision membership.
+    /// Whether this rests on repaired or reconstructed structure; recovery must never pass silently into a claim.
     pub rests_on_recovered_structure: bool,
 }
 
-/// The document-level verdict. Deliberately four named outcomes and no score.
+/// The document-level verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Disposition {
-    /// Nothing warranting review was found. Read with [`CAVEAT`].
+    /// Nothing warranting review was found.
     NoReviewIndicatorFound,
     /// Indicators worth a human look.
     ReviewRecommended,
-    /// The document fails on its own terms — a signature that does not verify,
-    /// or structure that contradicts itself.
+    /// The document fails on its own terms — a signature that does not verify, or structure that contradicts itself.
     IntegrityFailure,
-    /// Not enough survived to say. A flattened raster export lands here: it is
-    /// equally compatible with ordinary scanning and with tampering.
+    /// Not enough survived to say.
     Inconclusive,
 }
 
@@ -311,8 +266,7 @@ pub struct AuditReport {
     pub disposition: Disposition,
     /// The neutral facts the verdict was drawn from.
     pub document: DocumentFacts,
-    /// The standing caveat, carried in-band so it survives into any consumer
-    /// that renders the JSON without reading this crate's documentation.
+    /// The standing caveat, carried in-band so it survives into any consumer that renders the JSON without reading this crate's documentation.
     pub caveat: String,
 }
 
@@ -336,15 +290,6 @@ impl AuditReport {
     }
 
     /// Check the report against the schema's own rules.
-    ///
-    /// This is the mechanical half of the two invariants the crate exists to
-    /// hold: no finding may outrun the evidence its mode could reach, and no
-    /// soft finding may travel without its limitation. Emitters call it before
-    /// serialising; the schema tests call it on fixtures.
-    ///
-    /// # Errors
-    ///
-    /// Returns every violation found, rather than stopping at the first.
     pub fn validate(&self) -> Result<(), Vec<SchemaViolation>> {
         let mut violations = Vec::new();
 
@@ -374,8 +319,6 @@ impl AuditReport {
             }
         }
 
-        // Findings are what licenses a verdict: with none, the only honest
-        // answers are that nothing was found or that too little was readable.
         let asserts_a_problem = matches!(
             self.disposition,
             Disposition::ReviewRecommended | Disposition::IntegrityFailure
@@ -386,9 +329,6 @@ impl AuditReport {
             });
         }
 
-        // An all-clear requires having finished looking. While any part of the
-        // inventory is still uncomputed, the strongest honest answer is that
-        // too little is known.
         if self.disposition == Disposition::NoReviewIndicatorFound
             && !self.document.pending.is_empty()
         {

@@ -1,13 +1,5 @@
-//! Write `/Title` and `/Author` into an existing PDF as an incremental update.
-//!
-//! The original bytes are kept verbatim and a new revision is appended: a
-//! replacement Info dictionary (and XMP packet, when the document has one),
-//! then a cross-reference section of the same kind as the newest one in the
-//! file, with `/Prev` pointing at it. Nothing in the page content is touched,
-//! and the previous revision remains recoverable by truncating the file.
-//!
-//! exprim reads the structure (trailer, sections, objects); nothing in the
-//! ecosystem can edit a PDF, so the small serializer and xref writer live here.
+//! Writes `/Title` and `/Author` as an incremental update (original bytes verbatim, xref of the newest
+//! section's kind, `/Prev` chained). Nothing in the ecosystem edits PDFs, so the serializer lives here.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -21,7 +13,6 @@ use exprim::source::{OwnedBytesSource, PdfSource};
 use exprim::structure::{ObjectLocation, RecoveryEvent, XrefSectionKind};
 use lege_pdf_write::serialize::{write_hex_string, write_name, write_text_string};
 
-/// The values to write. A `None` field keeps whatever the file has.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MetadataUpdate {
     pub title: Option<String>,
@@ -34,17 +25,14 @@ impl MetadataUpdate {
     }
 }
 
-/// What the file looks like before any change.
 #[derive(Debug, Clone)]
 pub struct Inspection {
-    /// Credible existing values (placeholders such as "Untitled" read as none).
+    // Credible values only: placeholders such as "Untitled" read as none.
     pub existing: exprim::DocumentMetadata,
     pub page_count: u32,
-    /// Why the file must not be updated, if it must not.
     pub blocker: Option<String>,
 }
 
-/// The appended file plus anything worth telling the user.
 #[derive(Debug)]
 pub struct Updated {
     pub bytes: Vec<u8>,
@@ -82,15 +70,10 @@ fn blocker(snapshot: &DocumentSnapshot, allow_signed: bool) -> Option<String> {
     None
 }
 
-/// How the new revision's cross-reference section relates to the file's.
+// Extend: chain sound, list only new objects, /Prev to the newest section. Replace: chain broken (rebuilt by scan), list every object, no /Prev.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum XrefPlan {
-    /// The file's own chain is sound: list only the new objects and link
-    /// `/Prev` to the newest section, in the same encoding.
     Extend { prev: u64, kind: XrefSectionKind },
-    /// The chain is broken (exprim had to rebuild it by scanning): list every
-    /// object at the location the scan found, so the file reads without
-    /// recovery from now on. No `/Prev`.
     Replace,
 }
 
@@ -100,7 +83,7 @@ fn xref_plan(snapshot: &DocumentSnapshot) -> XrefPlan {
         .recovery
         .iter()
         .any(|event| matches!(event, RecoveryEvent::XrefRebuilt));
-    // The newest section that is not a hybrid file's auxiliary `/XRefStm`.
+    // Newest section that is not a hybrid file's auxiliary /XRefStm.
     let newest = structure
         .sections
         .iter()
@@ -115,16 +98,13 @@ fn xref_plan(snapshot: &DocumentSnapshot) -> XrefPlan {
     }
 }
 
-/// Where one object lives, as an xref entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
-    /// Header-relative offset and generation.
     Offset(u64, u16),
-    /// Object-stream number and index.
     Compressed(u32, u32),
 }
 
-/// `/AcroForm /SigFlags` bit 1: the document contains at least one signature.
+// /AcroForm /SigFlags bit 1.
 fn is_signed(snapshot: &DocumentSnapshot) -> bool {
     let names = snapshot.names();
     let mut ctx = ParseContext::new();
@@ -161,7 +141,6 @@ fn resolve_dict_value(
     }
 }
 
-/// Build the updated file. `now` stamps `/ModDate` and seeds the new file ID.
 pub fn apply(
     bytes: &Arc<[u8]>,
     update: &MetadataUpdate,
@@ -178,10 +157,8 @@ pub fn apply(
     let mut ctx = ParseContext::new();
     let mut warnings = Vec::new();
     let mut next_number = structure.xref.size().max(1);
-    // (id, body) for every object in the new revision.
     let mut objects: Vec<(ObjectId, Vec<u8>)> = Vec::new();
 
-    // ── Info dictionary ──
     let info_id = match trailer.info {
         Some(id) => id,
         None => {
@@ -227,7 +204,6 @@ pub fn apply(
     info.extend_from_slice(b">>");
     objects.push((info_id, info));
 
-    // ── XMP packet ──
     if let Some((xmp_id, packet)) = xmp_packet(&snapshot, &mut ctx, &mut warnings) {
         match crate::xmp::rewrite(&packet, update.title.as_deref(), update.author.as_deref()) {
             Some(rewritten) => {
@@ -246,7 +222,6 @@ pub fn apply(
         }
     }
 
-    // ── append ──
     let header = structure.header_offset;
     let mut out = bytes.to_vec();
     if !matches!(out.last(), Some(b'\n' | b'\r')) {
@@ -321,7 +296,6 @@ pub fn apply(
     })
 }
 
-/// The catalog's `/Metadata` stream: its object id and decoded packet.
 fn xmp_packet(
     snapshot: &DocumentSnapshot,
     ctx: &mut ParseContext,
@@ -351,8 +325,7 @@ fn xmp_packet(
     }
 }
 
-/// Serialize a parsed object back to PDF syntax. Strings go out as hex, which
-/// round-trips any byte string exactly.
+// Strings go out as hex, which round-trips any byte string exactly.
 fn write_value(out: &mut Vec<u8>, value: &PdfObject, names: &NameTable, depth: usize) {
     if depth > 32 {
         out.extend_from_slice(b"null");
@@ -407,11 +380,6 @@ fn format_real(value: f64) -> String {
     }
 }
 
-/// `/W` widths of an xref stream's second and third fields: the largest
-/// offset or container (at least the customary four bytes) and the largest
-/// generation or index (at least two).
-/// A classic cross-reference table for `rows` and its trailer. `free_head`
-/// adds the free-list head (object 0), which a complete new table needs.
 fn write_xref_table(
     out: &mut Vec<u8>,
     rows: &BTreeMap<u32, Row>,
@@ -437,8 +405,6 @@ fn write_xref_table(
     let _ = write!(out, ">>\nstartxref\n{xref_offset}\n%%EOF\n");
 }
 
-/// A cross-reference stream for `rows`, as object `first_free`, carrying
-/// the trailer keys.
 fn write_xref_stream(
     out: &mut Vec<u8>,
     mut rows: BTreeMap<u32, Row>,
@@ -505,8 +471,7 @@ fn consecutive_runs(entries: &BTreeMap<u32, Row>) -> Vec<Vec<(u32, Row)>> {
     runs
 }
 
-/// Keep the permanent half of the file ID and give this revision a new
-/// changing half (ISO 32000-1 §14.4).
+// Keeps the permanent half and makes a new changing half (ISO 32000-1 §14.4).
 fn file_id(
     existing: Option<&[exprim::object::PdfString; 2]>,
     bytes: &[u8],
@@ -530,7 +495,6 @@ fn file_id(
     }
 }
 
-/// `D:YYYYMMDDHHmmSSZ` in UTC.
 fn pdf_date(now: std::time::SystemTime) -> String {
     let seconds = now
         .duration_since(std::time::UNIX_EPOCH)
@@ -547,7 +511,6 @@ fn pdf_date(now: std::time::SystemTime) -> String {
     )
 }
 
-/// Days since 1970-01-01 to a proleptic Gregorian date (Hinnant's algorithm).
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -561,7 +524,6 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-/// Reopen the updated bytes and check that they say what we meant them to.
 pub fn verify(updated: &[u8], expected_pages: u32, update: &MetadataUpdate) -> Result<(), String> {
     let session = exprim::RenderSession::open(Arc::from(updated), None)
         .map_err(|error| format!("updated file does not reopen: {error}"))?;
@@ -601,8 +563,7 @@ pub fn verify(updated: &[u8], expected_pages: u32, update: &MetadataUpdate) -> R
     Ok(())
 }
 
-/// Replace `path` with `bytes` through a temporary file in the same folder, so a
-/// crash leaves either the old file or the new one, never half of either.
+// Temp file in the same folder: a crash leaves the old or the new file, never half.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let folder = path
         .parent()
@@ -775,8 +736,6 @@ mod tests {
         assert_eq!(info_string(&second, b"Title").as_deref(), Some("Second"));
     }
 
-    /// Shift `startxref` so it no longer lands on the table, as a tool that
-    /// rewrites an object in place without fixing offsets leaves a file.
     fn with_broken_startxref(bytes: &[u8]) -> Arc<[u8]> {
         let mut bytes = bytes.to_vec();
         let at = bytes
@@ -794,8 +753,6 @@ mod tests {
         Arc::from(bytes)
     }
 
-    /// Also garble the classic table's keyword, so no table can be found and
-    /// the reader must rebuild the whole map by scanning.
     fn with_unfindable_table(bytes: &[u8]) -> Arc<[u8]> {
         let mut bytes = with_broken_startxref(bytes).to_vec();
         let at = bytes
@@ -850,7 +807,6 @@ mod tests {
                 .windows(5)
                 .any(|w| w == b"/Prev")
         );
-        // `verify` also rejects a file that still needs a rebuild.
         verify(&updated.bytes, 1, &update("Winter Harvest", "Clara Mendes")).unwrap();
         assert_eq!(
             info_string(&updated.bytes, b"Producer").as_deref(),

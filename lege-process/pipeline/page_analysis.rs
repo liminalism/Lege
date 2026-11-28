@@ -48,10 +48,7 @@ fn margin_ink_mask(image: &RgbImage, config: &PipelineConfig) -> Vec<u8> {
         }
     }
 
-    // Infer the output polarity from the source luminance corresponding to
-    // each binary value. This remains correct across CPU/GPU encodings and
-    // explicit inversion, while avoiding the "minority is ink" assumption
-    // that loses full-bleed dark pages.
+    // Ink polarity comes from the source luma behind each binary value (CPU/GPU encodings, inversion); "minority is ink" loses full-bleed dark pages.
     let source = image.as_raw();
     let mut luma_sum = [0u64; 2];
     let mut value_count = [0u64; 2];
@@ -85,12 +82,6 @@ fn margin_ink_mask(image: &RgbImage, config: &PipelineConfig) -> Vec<u8> {
     binarized
 }
 
-/// Finds substantial ink that is not covered by any layout detection.
-///
-/// The document crop template remains layout-driven. These bounds are only a
-/// per-page safety guard, preventing a missed illustration or text block from
-/// being clipped. Small peripheral furniture, specks, and thin scan borders are
-/// deliberately rejected.
 pub(crate) fn compute_missed_pixel_bounds_for_margin(
     image: &RgbImage,
     detections: &[Detection],
@@ -120,7 +111,6 @@ pub(crate) fn compute_missed_pixel_bounds_for_margin(
         }
     }
 
-    // Join neighboring glyphs into lines/blocks before component analysis.
     let dilated = dilate_ink(&residual, width, height);
 
     let page_area = width.saturating_mul(height);
@@ -182,8 +172,6 @@ pub(crate) fn compute_missed_pixel_bounds_for_margin(
     combined
 }
 
-/// Dilate an ink mask by `DILATE_RADIUS` pixels, horizontally then
-/// vertically, so neighboring glyphs join into lines and blocks.
 fn dilate_ink(residual: &[u8], width: usize, height: usize) -> Vec<u8> {
     const DILATE_RADIUS: usize = 3;
     let mut horizontal = vec![0u8; residual.len()];
@@ -233,7 +221,6 @@ fn dilate_ink(residual: &[u8], width: usize, height: usize) -> Vec<u8> {
     dilated
 }
 
-/// Bounding box and ink pixel count of one 8-connected component.
 struct InkComponent {
     min_x: usize,
     min_y: usize,
@@ -242,8 +229,6 @@ struct InkComponent {
     ink_area: usize,
 }
 
-/// Flood-fill the 8-connected component of `dilated` that contains `seed`,
-/// marking it in `visited`. `stack` is scratch space reused across calls.
 #[allow(
     clippy::excessive_nesting,
     reason = "8-neighbour flood fill: the two neighbour loops scan the 3x3 window around the popped pixel"
@@ -357,13 +342,7 @@ pub fn is_visually_blank_page(image: &RgbImage) -> bool {
     let variance = (sum_sq / sampled as f64) - mean * mean;
     let stddev = variance.max(0.0).sqrt();
 
-    // A featureless page is blank regardless of its absolute brightness:
-    // scanner flyleaves/endpapers come out as uniform mid-gray (mean ~155,
-    // stddev ~5) and have no ink/paper separation to binarize — a fixed
-    // threshold turns them solid black. Content pages measure stddev ≥ ~16
-    // (images) and ≥ ~25 (text) on the same material. Statistics are taken
-    // over NON-WHITE pixels only so the white canvas that standardize/center
-    // pastes around such a page cannot fake bimodal contrast.
+    // Featureless gray flyleaves (mean ~155, stddev ~5) are blank; content measures stddev >=16 (images) / >=25 (text). Non-white pixels only, so white canvas cannot fake contrast.
     if non_white_ratio >= 0.3 {
         let nw_mean = nw_sum / non_white as f64;
         let nw_variance = (nw_sum_sq / non_white as f64) - nw_mean * nw_mean;
@@ -453,8 +432,7 @@ pub fn should_force_blank_page_threshold(
     height: u32,
     classifier: &LabelClassifier,
 ) -> bool {
-    // The binarizer model leaves blank paper white on its own; only the
-    // adaptive CPU fallback turns paper noise into ink.
+    // The binarizer model leaves blank paper white; only the adaptive CPU fallback turns paper noise into ink.
     if !config.binarization().force_cpu
         && !config.binarization().fast
         && crate::color::binarizes_on_gpu()
@@ -462,9 +440,6 @@ pub fn should_force_blank_page_threshold(
         return false;
     }
 
-    // Without layout detection we normally have no detection boxes to analyse,
-    // but callers may pass cached/post-NMS boxes from another phase. Use them
-    // when present rather than discarding useful layout evidence.
     if !config.enable_layout_detection() && post_nms_detections.is_empty() {
         return page_is_visually_blank;
     }
@@ -478,9 +453,7 @@ pub fn should_force_blank_page_threshold(
 
     let visual_blank_with_no_real_layout = page_is_visually_blank && has_no_filtered_detections;
 
-    // Tiny layout boxes are only supporting evidence. YOLO can reduce a real
-    // sparse page to one small heading/number box, so layout output alone must
-    // never erase pixels that the visual check says are nonblank.
+    // Layout can reduce a sparse page to one tiny box; layout alone must never erase pixels the visual check calls nonblank.
     let tiny_post_nms_noise = page_is_visually_blank
         && !post_nms_detections.is_empty()
         && evidence.total_area_fraction <= MAX_LAYOUT_BLANK_TOTAL_FRACTION
@@ -550,10 +523,10 @@ mod tests {
 
     fn test_detection(category: ContentCategory, bbox: [f32; 4]) -> Detection {
         let class_id = match category {
-            ContentCategory::Text => 2,    // "text"
-            ContentCategory::Image => 1,   // "image"
-            ContentCategory::Table => 8,   // "table"
-            ContentCategory::Abandon => 3, // "number"
+            ContentCategory::Text => 2,
+            ContentCategory::Image => 1,
+            ContentCategory::Table => 8,
+            ContentCategory::Abandon => 3,
         };
         Detection {
             class_id,
@@ -581,8 +554,6 @@ mod tests {
 
     #[test]
     fn post_nms_tiny_noise_boxes_force_blank_fallback() {
-        // The blank-page threshold belongs to the CPU fallback: the binarizer
-        // model leaves blank paper white on its own.
         let mut config = cpu_binarizer_config();
         config.set_enable_layout_detection(true);
         let detections = vec![test_detection(
@@ -710,8 +681,6 @@ mod tests {
         fill_black(&mut image, 95, 185, 105, 191);
         fill_black(&mut image, 0, 0, 1, 200);
 
-        // The guard is what is under test, so the mask comes from the CPU
-        // fallback: it is the same on every machine.
         assert!(
             compute_missed_pixel_bounds_for_margin(&image, &[], &cpu_binarizer_config()).is_none()
         );

@@ -5,14 +5,12 @@ use super::geometry::Box2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Annotation {
-    /// Stable id. Imported boxes keep their import id, so the comparison
-    /// with the immutable imported layer is a join on id.
+    // Imported boxes keep their import id: comparison with the imported layer is a join on id.
     pub id: String,
     pub class_id: u8,
     pub bbox: Box2,
     pub is_ignore: bool,
-    /// Imported per-box extras (`source`, `score`, `teachers`, ...) as JSON,
-    /// carried through to export untouched.
+    // Imported extras (source, score, teachers), carried to export untouched.
     pub provenance_json: Option<String>,
 }
 
@@ -74,7 +72,6 @@ pub enum Edit {
         before: ReviewStatus,
         after: ReviewStatus,
     },
-    /// The whole box set at once (page revert): one undo step.
     Replace {
         before: Vec<Annotation>,
         after: Vec<Annotation>,
@@ -104,7 +101,6 @@ impl UndoStack {
     }
 }
 
-/// One page's editable state.
 #[derive(Clone, Debug)]
 pub struct PageDoc {
     pub page_key: String,
@@ -113,7 +109,7 @@ pub struct PageDoc {
     pub annotations: Vec<Annotation>,
     pub status: ReviewStatus,
     pub history: UndoStack,
-    /// Bumped on every change; the writer acknowledges revisions.
+    // Bumped on every change; the writer acknowledges revisions.
     pub revision: u64,
 }
 
@@ -144,8 +140,6 @@ impl PageDoc {
         self.annotations.iter().find(|a| a.id == id)
     }
 
-    /// Apply a new edit and record it. Returns false (and records nothing)
-    /// when the edit is a no-op.
     pub fn apply(&mut self, edit: Edit) -> bool {
         if let Edit::Modify { before, after } = &edit {
             if before == after {
@@ -243,8 +237,6 @@ impl PageDoc {
         }
     }
 
-    /// Set the status outside the undo history (navigation bookkeeping:
-    /// opened / reviewed are not edits the user would want to undo).
     pub fn set_status_untracked(&mut self, status: ReviewStatus) -> bool {
         if self.status == status {
             return false;
@@ -255,7 +247,6 @@ impl PageDoc {
     }
 }
 
-/// A fresh, unique annotation id for a box drawn in this session.
 pub fn new_annotation_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};

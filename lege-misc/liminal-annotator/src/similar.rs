@@ -1,10 +1,5 @@
-//! "Same on every page" (M): the teachers label one running head as a
-//! heading on one page, a running head on the next and `abandon` on a third,
-//! although it has the same size and position on every page. Select one such
-//! box, press M, and every box of the book in the same place (heading,
-//! running head, running foot, page number or `abandon`) is listed by its
-//! current label; Enter makes them all the selected box's class, a class key
-//! makes them that class. One logged change: U undoes it.
+//! "Same on every page" (M): relabel every box of the book in the selected box's place (teachers label
+//! one running head three ways) in one logged, undoable change.
 
 use liminalkit_raster::{Painter, Rect};
 use liminalkit_shell::{KeyInput, Scale};
@@ -21,9 +16,7 @@ use crate::ui::{self, ACCENT, HUD_DIM, HUD_EDGE, HUD_TEXT, PANEL_BG, ROW_SELECTE
 pub enum SimilarAction {
     None,
     Redraw,
-    /// Look again with another tolerance.
     Retolerance(Tolerance),
-    /// Make every match the selected box's class.
     ApplyTemplateClass,
     Undo(i64),
     Close,
@@ -78,7 +71,6 @@ impl SimilarDialog {
         }
     }
 
-    /// Matches by their current class, most first.
     pub fn by_class(&self) -> Vec<(u8, usize)> {
         let mut n = [0usize; NUM_LABELS];
         for m in &self.matches {
@@ -101,7 +93,6 @@ impl SimilarDialog {
         p.len()
     }
 
-    /// Boxes that converting to `to` would change.
     pub fn changes_for(&self, to: u8) -> usize {
         self.matches.iter().filter(|m| m.class_id != to).count()
     }
@@ -209,7 +200,6 @@ impl SimilarDialog {
         );
         y += sl + s.px(10);
 
-        // Tolerance.
         let mut tx = x;
         tx += text.draw(p, "Match:", tx, y + s.px(5), small, HUD_DIM) + s.px(8);
         for t in [Tolerance::Tight, Tolerance::Normal, Tolerance::Loose] {
@@ -231,7 +221,6 @@ impl SimilarDialog {
         text.draw(p, "Up/Down", tx + s.px(6), y + s.px(5), small, HUD_DIM);
         y += lh + s.px(18);
 
-        // What was found.
         let found = format!(
             "{} on {} of the book's pages",
             ui::count(self.matches.len() as i64, "box", "boxes"),

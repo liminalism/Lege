@@ -11,7 +11,6 @@ use liminal_annotator::shell::{self, ShellConfig};
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // `--grid` opens the six-page view, for launchers.
     let grid = args.iter().any(|a| a == "--grid");
     let open = args
         .iter()

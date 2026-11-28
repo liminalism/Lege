@@ -7,20 +7,13 @@
 
 pub const NUM_CLASSES: usize = 14;
 
-/// The picture class (`CLASSES[6]`).
 pub const FIGURE: u8 = 6;
 
-/// DocLayout-YOLO's `abandon`: page furniture (running heads, page numbers),
-/// footnotes, marginal notes, or noise. It is a *holding* class, outside the training taxonomy:
-/// imported boxes keep it until a reviewer converts them (one at a time, or
-/// in bulk), and the export leaves out every page that still has one.
+// YOLO holding class outside the training taxonomy; export skips every page that still has one.
 pub const ABANDON: u8 = 14;
 
-/// Every class id a box can carry: the taxonomy plus [`ABANDON`]. Size of
-/// per-class display tables (colours).
 pub const NUM_LABELS: usize = NUM_CLASSES + 1;
 
-/// Review grouping. Display/evaluation only; annotations keep full classes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Group {
     TextLike,
@@ -44,12 +37,10 @@ impl Group {
 pub struct ClassInfo {
     pub id: u8,
     pub name: &'static str,
-    /// Short label for the toolbar.
     pub short: &'static str,
     pub supercategory: &'static str,
     pub group: Group,
     pub pp23_export_id: u8,
-    /// Default outline colour, 0xRRGGBB.
     pub color: u32,
 }
 
@@ -182,7 +173,6 @@ pub const CLASSES: [ClassInfo; NUM_CLASSES] = [
     },
 ];
 
-/// The holding class; see [`ABANDON`]. Its export id is never used.
 pub const ABANDON_CLASS: ClassInfo = ClassInfo {
     id: ABANDON,
     name: "abandon",
@@ -200,7 +190,6 @@ pub fn class(id: u8) -> &'static ClassInfo {
     &CLASSES[(id as usize).min(NUM_CLASSES - 1)]
 }
 
-/// A taxonomy class by name, or `"abandon"`.
 pub fn class_by_name(name: &str) -> Option<u8> {
     if name == ABANDON_CLASS.name {
         return Some(ABANDON);
@@ -208,12 +197,10 @@ pub fn class_by_name(name: &str) -> Option<u8> {
     CLASSES.iter().find(|c| c.name == name).map(|c| c.id)
 }
 
-/// Whether `id` is a training class (exportable), not the holding class.
 pub fn is_taxonomy(id: u8) -> bool {
     (id as usize) < NUM_CLASSES
 }
 
-/// The colour ignore regions are drawn in, whatever their class.
 pub const IGNORE_COLOR: u32 = 0x9aa0a6;
 
 #[cfg(test)]

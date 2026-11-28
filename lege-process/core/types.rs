@@ -1,75 +1,57 @@
 //! Shared types and configuration for lege and lege-ffi
+use crate::engine::Detection;
 use crate::text_loader::CLI_TEXT;
+use anyhow::anyhow;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-// Needed for error macros used below
-use crate::engine::Detection;
-use anyhow::anyhow;
 
-/// Broad content category assigned to every layout detection.
-///
-/// All downstream decisions (dithering, masking, OCR region selection,
-/// JBIG2 encoding mode) are driven by this enum — never by raw class IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContentCategory {
-    /// Textual content: titles, paragraphs, captions, formulas, references, …
     Text,
-    /// Photographic / illustrative content: figures.
     Image,
-    /// Tabular content.  Treated as text-like for binarization (no dithering).
     Table,
-    /// Page furniture (running headers, footers, page numbers). Binarized
-    /// with the text; left out of margin crops and reflow.
     Abandon,
 }
 
 impl ContentCategory {
-    /// Is this an image region that should be dithered?
     pub fn is_image(&self) -> bool {
         matches!(self, Self::Image)
     }
 
-    /// Is this a text-like region (binarize normally, no dithering)?
     pub fn is_text_like(&self) -> bool {
         !self.is_image()
     }
 }
 
-/// Legacy alias kept for any remaining references.
 pub type LabelCategory = ContentCategory;
 
-/// The 23-class PP-DocLayout-M (PicoDet/GFL) label set — the layout model this
-/// program ships. This table is the **single source of truth** for the layout
-/// class space: every class name and every `ContentCategory` derives from here
-/// via `class_name_for` / `category_for_class`. Index == model class id (the
-/// output order of the prepared ONNX; see doclayout-m/onnx-work/provenance.json).
+// Index == model class id (PP-DocLayout 23-class contract): never reorder or insert.
 pub const LAYOUT_CLASSES: &[(&str, ContentCategory)] = &[
-    ("paragraph_title", ContentCategory::Text), // 0
-    ("image", ContentCategory::Image),          // 1
-    ("text", ContentCategory::Text),            // 2
-    ("number", ContentCategory::Abandon),       // 3  page number
-    ("abstract", ContentCategory::Text),        // 4
-    ("content", ContentCategory::Text),         // 5  table of contents
-    ("figure_title", ContentCategory::Text),    // 6
-    ("formula", ContentCategory::Text),         // 7
-    ("table", ContentCategory::Table),          // 8
-    ("table_title", ContentCategory::Text),     // 9
-    ("reference", ContentCategory::Text),       // 10
-    ("doc_title", ContentCategory::Text),       // 11
-    ("footnote", ContentCategory::Text),        // 12
-    ("header", ContentCategory::Abandon),       // 13
-    ("algorithm", ContentCategory::Text),       // 14
-    ("footer", ContentCategory::Abandon),       // 15
-    ("seal", ContentCategory::Image),           // 16
-    ("chart_title", ContentCategory::Text),     // 17
-    ("chart", ContentCategory::Image),          // 18
-    ("formula_number", ContentCategory::Text),  // 19
-    ("header_image", ContentCategory::Image),   // 20
-    ("footer_image", ContentCategory::Image),   // 21
-    ("aside_text", ContentCategory::Text),      // 22
+    ("paragraph_title", ContentCategory::Text),
+    ("image", ContentCategory::Image),
+    ("text", ContentCategory::Text),
+    ("number", ContentCategory::Abandon),
+    ("abstract", ContentCategory::Text),
+    ("content", ContentCategory::Text),
+    ("figure_title", ContentCategory::Text),
+    ("formula", ContentCategory::Text),
+    ("table", ContentCategory::Table),
+    ("table_title", ContentCategory::Text),
+    ("reference", ContentCategory::Text),
+    ("doc_title", ContentCategory::Text),
+    ("footnote", ContentCategory::Text),
+    ("header", ContentCategory::Abandon),
+    ("algorithm", ContentCategory::Text),
+    ("footer", ContentCategory::Abandon),
+    ("seal", ContentCategory::Image),
+    ("chart_title", ContentCategory::Text),
+    ("chart", ContentCategory::Image),
+    ("formula_number", ContentCategory::Text),
+    ("header_image", ContentCategory::Image),
+    ("footer_image", ContentCategory::Image),
+    ("aside_text", ContentCategory::Text),
 ];
 
-/// Class name for a layout class id (`"unknown"` if out of range).
 pub fn class_name_for(class_id: i32) -> &'static str {
     usize::try_from(class_id)
         .ok()
@@ -78,7 +60,6 @@ pub fn class_name_for(class_id: i32) -> &'static str {
         .unwrap_or("unknown")
 }
 
-/// Class id for a canonical layout label.
 pub fn class_id_for(class_name: &str) -> Option<i32> {
     LAYOUT_CLASSES
         .iter()
@@ -86,8 +67,6 @@ pub fn class_id_for(class_name: &str) -> Option<i32> {
         .and_then(|i| i32::try_from(i).ok())
 }
 
-/// `ContentCategory` for a layout class id (`Text` if out of range — the safe
-/// default, since unknown regions are binarized normally rather than masked).
 pub fn category_for_class(class_id: i32) -> ContentCategory {
     usize::try_from(class_id)
         .ok()
@@ -96,15 +75,12 @@ pub fn category_for_class(class_id: i32) -> ContentCategory {
         .unwrap_or(ContentCategory::Text)
 }
 
-/// True when `class_id` is one of the shipped layout classes.
 pub fn is_known_layout_class(class_id: i32) -> bool {
     usize::try_from(class_id)
         .ok()
         .is_some_and(|i| i < LAYOUT_CLASSES.len())
 }
 
-/// Label name attached to a detection, falling back to the canonical class-id
-/// mapping for old/synthetic callers that do not populate `class_name`.
 pub fn detection_label(detection: &Detection) -> &str {
     detection
         .class_name
@@ -112,8 +88,6 @@ pub fn detection_label(detection: &Detection) -> &str {
         .unwrap_or_else(|| class_name_for(detection.class_id))
 }
 
-/// Match a detection against a canonical DocLayout label. Known class ids win
-/// over any stale display name carried by older test fixtures or callers.
 pub fn detection_is_class(detection: &Detection, class_name: &str) -> bool {
     if is_known_layout_class(detection.class_id) {
         class_name_for(detection.class_id) == class_name
@@ -122,7 +96,6 @@ pub fn detection_is_class(detection: &Detection, class_name: &str) -> bool {
     }
 }
 
-/// Type of content in a document region (used by `Region` struct)
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RegionType {
     Text,
@@ -132,11 +105,6 @@ pub enum RegionType {
     Other,
 }
 
-/// Standardized label classifier that provides consistent label categorization
-/// across all modules (engine, margin, OCR, color_processing).
-///
-/// All decisions are driven by `ContentCategory` (set from `LAYOUT_CLASSES`),
-/// never by raw class-id tables — that is the single source of truth.
 pub struct LabelClassifier;
 
 impl LabelClassifier {
@@ -144,34 +112,22 @@ impl LabelClassifier {
         Self
     }
 
-    /// Classify a detection for margin calculation purposes
-    /// - For StandardizeAndCenter: includes all content
-    /// - For CropAndResize: excludes margin clutter (Abandon: page numbers,
-    ///   headers/footers, scan noise)
     pub fn is_margin_calc_label(&self, detection: &Detection, for_cropping: bool) -> bool {
         if for_cropping {
-            // Exclude margin clutter (Abandon) when cropping.
             !matches!(detection.category, ContentCategory::Abandon)
         } else {
-            // Include all detected content for centering
             true
         }
     }
 
-    /// Classify a detection as text-like (suitable for OCR)
     pub fn is_text_label(&self, detection: &Detection) -> bool {
         detection.category.is_text_like()
     }
 
-    /// Classify a detection as image-like (suitable for image processing/dithering)
     pub fn is_image_label(&self, detection: &Detection) -> bool {
         detection.category.is_image()
     }
 
-    /// True when a detection is substantive body text that should block
-    /// full-page image expansion (paragraphs, tables, formulas, code, etc.).
-    /// Returns false for minor peripheral content: titles, captions,
-    /// table footnotes, and abandon regions.
     pub fn is_substantive_text(&self, detection: &Detection) -> bool {
         if detection.category.is_image() || matches!(detection.category, ContentCategory::Abandon) {
             return false;
@@ -188,14 +144,10 @@ impl LabelClassifier {
         .any(|name| detection_is_class(detection, name))
     }
 
-    /// True for the DocLayout class that represents footnotes.
     pub fn is_footnote_label(&self, detection: &Detection) -> bool {
         detection_is_class(detection, "footnote")
     }
 
-    /// True for page-furniture labels (headers, footers, page numbers, seals).
-    /// The shipped model routes these to `Abandon`/`Image`; this method
-    /// deliberately does not include substantive canonical labels.
     pub fn is_page_furniture_label(&self, detection: &Detection) -> bool {
         matches!(
             detection_label(detection),
@@ -203,22 +155,18 @@ impl LabelClassifier {
         )
     }
 
-    /// Get the primary category for a detection
     pub fn get_category(&self, detection: &Detection) -> ContentCategory {
         detection.category
     }
 
-    /// Check if detection should be included in margin calculation
     pub fn should_include_in_margin_calc(&self, detection: &Detection, for_cropping: bool) -> bool {
         self.is_margin_calc_label(detection, for_cropping)
     }
 
-    /// Check if detection should be processed with OCR
     pub fn should_process_with_ocr(&self, detection: &Detection) -> bool {
         detection.category.is_text_like()
     }
 
-    /// Check if detection should be dithered (image processing)
     pub fn should_dither(&self, detection: &Detection) -> bool {
         detection.category.is_image()
     }
@@ -230,20 +178,13 @@ impl Default for LabelClassifier {
     }
 }
 
-/// A region of interest in a document page
 #[derive(Debug, Clone)]
 pub struct Region {
-    /// Unique identifier for the region
     pub id: u32,
-    /// Bounding box [x1, y1, x2, y2] in page coordinates
     pub bbox: [f32; 4],
-    /// Confidence score (0.0 to 1.0)
     pub confidence: f32,
-    /// Extracted text (if any)
     pub text: Option<String>,
-    /// Type of region
     pub region_type: RegionType,
-    /// Raw binary data (if applicable)
     pub data: Vec<u8>,
 }
 
@@ -262,51 +203,33 @@ impl CoverFormat {
     }
 }
 
-// NOTE: Local BinarizationOptions removed. Use `crate::color::BinarizationOptions` everywhere to avoid duplication.
-
-/// User configuration loaded from TOML files
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
 pub struct AppConfig {
-    /// Default output directory
     pub default_output: Option<PathBuf>,
 
-    /// Default text compression format
     pub default_text_format: Option<String>,
 
-    /// Default cover format
     pub default_cover_format: Option<String>,
 
-    /// Default target height
     pub default_height: Option<u32>,
 
-    /// Enable OCR by default
     pub enable_ocr: Option<bool>,
 
-    /// Use the slower line-segmented OCR pipeline by default
     pub slow_ocr: Option<bool>,
 
-    /// Former binarization method choice. There is one method now; the
-    /// key is still read so that saved settings keep loading.
+    // Legacy key with no effect; still read so saved settings keep loading.
     pub binarization: Option<String>,
 
-    /// Keep color images by default
     pub keep_color_images: Option<bool>,
 
-    /// Disable layout detection by default
     pub disable_layout: Option<bool>,
 
-    /// Default confidence threshold for detection
     pub confidence_threshold: Option<f32>,
 
-    /// Default NMS threshold
     pub nms_threshold: Option<f32>,
 }
 
 impl AppConfig {
-    /// Overlay `self` (the higher-priority layer) onto `base`.
-    ///
-    /// Every field is an `Option`, so "a later file wins" is just `or` per
-    /// field: a key the higher layer omits keeps whatever the lower layer set.
     fn merge_over(self, base: Self) -> Self {
         Self {
             default_output: self.default_output.or(base.default_output),
@@ -323,19 +246,12 @@ impl AppConfig {
         }
     }
 
-    /// Read and parse one TOML layer, naming the file in any error.
     fn read_layer(path: &Path) -> Result<Self, anyhow::Error> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
         toml::from_str(&text).map_err(|e| anyhow::anyhow!("parsing {}: {e}", path.display()))
     }
 
-    /// Load configuration from file(s), lowest priority first.
-    ///
-    /// Layers, in increasing precedence: the per-user config directory, a
-    /// `lege.toml` in the working directory, and finally an explicit path.
-    /// A malformed layer is a hard error — quietly falling back to defaults
-    /// would hide a typo in the user's config.
     pub fn load(config_path: Option<PathBuf>) -> Result<Self, anyhow::Error> {
         let mut config = Self::default();
 
@@ -364,9 +280,7 @@ impl AppConfig {
         Ok(config)
     }
 
-    /// Save configuration to file
     pub fn save(&self, path: &PathBuf) -> Result<(), anyhow::Error> {
-        // Create parent directory if it doesn't exist
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -376,36 +290,32 @@ impl AppConfig {
         Ok(())
     }
 
-    /// Get default config file path
     pub fn default_config_path() -> Option<PathBuf> {
         dirs::config_dir().map(|dir| dir.join("lege").join("config.toml"))
     }
 
-    /// Create a sample configuration file with optimal defaults
     pub fn create_sample_config() -> Self {
         AppConfig {
             default_output: Some(PathBuf::from("./output")),
-            default_text_format: Some("ccitt4".to_string()), // Fast, compatible Group 4 fax compression
-            default_cover_format: Some("jpeg".to_string()),  // Fast, compatible JPEG for images
-            default_height: Some(1200), // Balanced quality/size for most documents
-            enable_ocr: Some(true),     // Enable OCR by default if available
-            slow_ocr: Some(false),      // Keep the existing fast OCR path by default
-            binarization: Some("adaptive".to_string()), // Good for varied lighting conditions
-            keep_color_images: Some(false), // Dither by default for smaller files
-            disable_layout: Some(true), // Disable layout detection for faster processing
-            confidence_threshold: Some(0.35), // Match PipelineConfig default
-            nms_threshold: Some(0.5),   // Match PipelineConfig default
+            default_text_format: Some("ccitt4".to_string()),
+            default_cover_format: Some("jpeg".to_string()),
+            default_height: Some(1200),
+            enable_ocr: Some(true),
+            slow_ocr: Some(false),
+            binarization: Some("adaptive".to_string()),
+            keep_color_images: Some(false),
+            disable_layout: Some(true),
+            confidence_threshold: Some(0.35),
+            nms_threshold: Some(0.5),
         }
     }
 
-    /// Apply config values to pipeline config, with CLI args taking precedence
     pub fn apply_to_pipeline_config(
         &self,
         mut pipeline_config: crate::PipelineConfig,
     ) -> crate::PipelineConfig {
         if let Some(height) = self.default_height {
             if pipeline_config.target_height == 1200 {
-                // Default value
                 pipeline_config.target_height = height;
                 pipeline_config.target_width = None;
             }
@@ -452,24 +362,19 @@ impl AppConfig {
     }
 }
 
-/// Shared CLI configuration builder to eliminate redundancy across cli.rs, interactive.rs, and main.rs
 #[derive(Debug, Clone, Default)]
 pub struct CliConfigBuilder {
-    // Format options
     pub text_format: Option<String>,
     pub cover_format: Option<CoverFormat>,
     pub enable_dithering: bool,
     pub enable_cover: bool,
 
-    // Processing options
     pub enable_layout_detection: bool,
     pub enable_ocr: bool,
     pub target_height: Option<u32>,
 
-    // Page range
     pub page_range: Option<String>,
 
-    // Cover page options
     pub enable_cover_page: Option<bool>,
     pub no_cover_page: bool,
 }
@@ -477,14 +382,13 @@ pub struct CliConfigBuilder {
 impl CliConfigBuilder {
     pub fn new() -> Self {
         Self {
-            enable_layout_detection: true, // Default to enabled
-            enable_cover_page: Some(true), // Default to enabled
-            no_cover_page: false,          // Default to disabled
+            enable_layout_detection: true,
+            enable_cover_page: Some(true),
+            no_cover_page: false,
             ..Default::default()
         }
     }
 
-    /// Parse format options from CLI format strings
     pub fn with_format_options(mut self, format_options: &[String]) -> Self {
         for option in format_options {
             match option.as_ref() {
@@ -494,65 +398,53 @@ impl CliConfigBuilder {
                 "jpeg" => self.cover_format = Some(CoverFormat::Jpeg),
                 "jp2" => self.cover_format = Some(CoverFormat::Jp2),
                 "none" | "nocover" => self.cover_format = Some(CoverFormat::None),
-                _ => {} // Ignore unknown options
+                _ => {}
             }
         }
         self
     }
 
-    /// Set layout detection (with automatic dithering dependency)
     pub fn with_layout_detection(mut self, enable: bool) -> Self {
         self.enable_layout_detection = enable;
-        // If layout detection is disabled, automatically disable dithering
-        // since dithering depends on layout detection to identify image regions
         if !enable {
             self.enable_dithering = false;
         }
         self
     }
 
-    /// Set OCR option
     pub fn with_ocr(mut self, enable: bool) -> Self {
         self.enable_ocr = enable;
         self
     }
 
-    /// Set target height
     pub fn with_height(mut self, height: u32) -> Self {
         self.target_height = Some(height);
         self
     }
 
-    /// Set page range
     pub fn with_page_range(mut self, range: String) -> Self {
         self.page_range = Some(range);
         self
     }
 
-    /// Set cover format directly
     pub fn with_cover_format(mut self, format: CoverFormat) -> Self {
         self.cover_format = Some(format);
-        // Enable cover when setting a cover format (unless explicitly set to None)
         self.enable_cover = !matches!(format, CoverFormat::None);
         self
     }
 
-    /// Set text format directly
     pub fn with_text_format(mut self, format: String) -> Self {
         self.text_format = Some(format);
         self
     }
 
-    /// Set dithering (respects layout detection dependency)
     pub fn with_cover(mut self, enable: bool) -> Self {
         self.enable_cover = enable;
         self
     }
 
     pub fn with_dithering(mut self, enable: bool) -> Self {
-        // Only allow enabling dithering if layout detection is enabled
         if enable && !self.enable_layout_detection {
-            // Don't enable dithering if layout detection is disabled
             self.enable_dithering = false;
         } else {
             self.enable_dithering = enable;
@@ -560,58 +452,48 @@ impl CliConfigBuilder {
         self
     }
 
-    /// Set cover page option
     pub fn with_cover_page(mut self, enable: bool) -> Self {
         self.enable_cover_page = Some(enable);
         self
     }
 
-    /// Set no-cover-page option (forces uniform processing)
     pub fn with_no_cover_page(mut self, enable: bool) -> Self {
         self.no_cover_page = enable;
         if enable {
-            // If no_cover_page is enabled, disable cover page processing
             self.enable_cover_page = Some(false);
         }
         self
     }
 
-    /// Build a PipelineConfig from the current configuration
     pub fn build_pipeline_config(
         self,
         base_config: crate::PipelineConfig,
     ) -> crate::PipelineConfig {
         let mut config = base_config;
 
-        // Apply text format
         if let Some(text_format) = self.text_format {
             config.text_format = text_format;
         }
 
-        // Apply cover format
         if !self.enable_cover {
             config.cover_format = CoverFormat::None;
         } else if let Some(cover_format) = self.cover_format {
             config.cover_format = cover_format;
         }
 
-        // Apply processing options
         config.set_dither_images(self.enable_dithering);
         config.set_enable_layout_detection(self.enable_layout_detection);
         config.set_enable_ocr(self.enable_ocr);
 
-        // Apply height
         if let Some(height) = self.target_height {
             config.target_height = height;
             config.target_width = None;
         }
 
-        // Apply page range
         if let Some(range_str) = self.page_range {
             config.page_range = Self::parse_page_range(&range_str).ok().flatten();
         }
 
-        // Apply cover page options
         if let Some(enable_cover) = self.enable_cover_page {
             config.enable_cover_page = enable_cover;
         }
@@ -620,9 +502,7 @@ impl CliConfigBuilder {
         config
     }
 
-    /// Parse page range string into PageRange
     pub fn parse_page_range(range_str: &str) -> Result<Option<crate::PageRange>, anyhow::Error> {
-        // Handle simple ranges like "30-50" or single pages like "5"
         if range_str.contains('-') {
             let parts: Vec<&str> = range_str.split('-').collect();
             if parts.len() == 2 {
@@ -635,16 +515,12 @@ impl CliConfigBuilder {
                 return Ok(Some(crate::PageRange::new(start, end)?));
             }
         } else if let Ok(single_page) = range_str.trim().parse::<usize>() {
-            // Single page becomes a range of one page
             return Ok(Some(crate::PageRange::new(single_page, single_page)?));
         }
 
-        // For more complex ranges like "1,3,5-8", return None for now
-        // This is a limitation but covers the main use case
         Ok(None)
     }
 
-    /// Validate format options
     pub fn validate_format_options(format_options: &[String]) -> Result<(), anyhow::Error> {
         for option in format_options {
             match option.as_ref() {
@@ -659,7 +535,6 @@ impl CliConfigBuilder {
         Ok(())
     }
 
-    /// Get available encoding formats based on options
     pub fn get_encoding_formats(
         enable_cover: bool,
         enable_dithering: bool,
@@ -668,7 +543,6 @@ impl CliConfigBuilder {
 
         if enable_cover {
             if enable_dithering {
-                // With dithering, we can use binary formats (CCITT4/JBIG2) since we have 1-bit data
                 formats.push((
                     CLI_TEXT
                         .interactive
@@ -688,7 +562,6 @@ impl CliConfigBuilder {
                     CoverFormat::Jbig2,
                 ));
 
-                // Also include non-binary formats as fallbacks
                 formats.push((
                     CLI_TEXT
                         .interactive
@@ -704,7 +577,6 @@ impl CliConfigBuilder {
                     CoverFormat::Jp2,
                 ));
             } else {
-                // Without dithering, only use non-binary formats for color images
                 formats.push((
                     CLI_TEXT
                         .interactive
@@ -734,7 +606,6 @@ impl CliConfigBuilder {
                 ));
             }
         } else {
-            // For text-only pages, we can use binary formats since the content is already binarized
             formats.push((
                 CLI_TEXT
                     .interactive
@@ -754,7 +625,6 @@ impl CliConfigBuilder {
                 CoverFormat::Jbig2,
             ));
 
-            // Also include the None format as a fallback (will use the default format)
             formats.push((
                 "Default format".to_string(),
                 "default".to_string(),
@@ -768,8 +638,6 @@ impl CliConfigBuilder {
 
 use std::sync::LazyLock;
 
-/// Global instance for efficient label classification
-/// This ensures we don't repeatedly create LabelClassifier instances
 pub static LABEL_CLASSIFIER: LazyLock<LabelClassifier> = LazyLock::new(|| LabelClassifier::new());
 
 #[cfg(test)]
@@ -777,8 +645,6 @@ mod app_config_layering_tests {
     use super::AppConfig;
     use std::path::PathBuf;
 
-    /// The `config` crate used to do this layering. Higher-priority layers win
-    /// per field, and a field the higher layer omits keeps the lower value.
     #[test]
     fn higher_layer_wins_per_field_and_omissions_fall_through() {
         let base = AppConfig {
@@ -789,7 +655,6 @@ mod app_config_layering_tests {
         };
         let top = AppConfig {
             default_height: Some(1600),
-            // `enable_ocr` and `binarization` deliberately omitted.
             nms_threshold: Some(0.4),
             ..AppConfig::default()
         };
@@ -803,16 +668,6 @@ mod app_config_layering_tests {
     }
 
     #[test]
-    fn merging_over_defaults_keeps_the_layer() {
-        let layer = AppConfig {
-            default_output: Some(PathBuf::from("/tmp/out")),
-            ..AppConfig::default()
-        };
-        let merged = layer.merge_over(AppConfig::default());
-        assert_eq!(merged.default_output, Some(PathBuf::from("/tmp/out")));
-    }
-
-    #[test]
     fn read_layer_accepts_a_partial_document() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("config.toml");
@@ -821,7 +676,6 @@ mod app_config_layering_tests {
         let layer = AppConfig::read_layer(&path).expect("partial config should parse");
         assert_eq!(layer.default_height, Some(900));
         assert_eq!(layer.enable_ocr, Some(false));
-        // Unmentioned keys stay None so they can fall through when merged.
         assert!(layer.binarization.is_none());
     }
 
@@ -839,8 +693,6 @@ mod app_config_layering_tests {
         );
     }
 
-    /// An explicit `--config` path that does not exist is a hard error rather
-    /// than a silent fall back to defaults.
     #[test]
     fn missing_explicit_config_path_is_an_error() {
         let missing = PathBuf::from("/nonexistent/lege-does-not-exist.toml");

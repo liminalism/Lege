@@ -10,8 +10,6 @@ fn touchup_markers_reach_the_report() {
     report.validate().unwrap();
 
     let markers = report.document.edit_markers.value().unwrap();
-    // Sparse: only the marked page appears, and the neutral /Span span on
-    // page 1 is not an edit marker.
     assert_eq!(markers.len(), 1, "{markers:?}");
     assert_eq!(markers[0].page, 0);
     assert_eq!(markers[0].markers.len(), 1);
@@ -23,7 +21,6 @@ fn touchup_markers_reach_the_report() {
             .is_some_and(|close| close > marker.open_offset),
         "{marker:?}"
     );
-    // Millipoints: the re-typed run sits at (72,700) in 12pt.
     let bbox = marker.bbox.unwrap();
     assert_eq!(bbox[0], 72_000, "{bbox:?}");
     assert_eq!(bbox[1], 700_000, "{bbox:?}");

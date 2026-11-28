@@ -15,8 +15,6 @@ pub struct Fixture {
     pub project: PathBuf,
 }
 
-/// A project of `pages` synthetic 850×1280 pages, each with eight boxes at
-/// x 70..780, y 90+140k .. 210+140k (box 3 is a figure).
 pub fn fixture(pages: usize) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let project = dir.path().join("t.db");

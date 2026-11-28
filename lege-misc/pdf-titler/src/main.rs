@@ -1,10 +1,5 @@
-//! `lege-titler`: give every PDF in a folder a Title and Author.
-//!
-//! Page 1 of each file goes through Lege's thorough OCR (the lege-document-ocr
-//! pipeline with layout detection); the largest text, preferably in the top
-//! half, becomes the title and smaller name-like text, preferably in the bottom
-//! half, the author. The values are appended to the file as an incremental
-//! update. By default only empty (or placeholder) fields are filled.
+//! `lege-titler`: fills each PDF's Title and Author from page-1 OCR with layout detection, appended as an
+//! incremental update. By default only empty (or placeholder) fields are filled.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -138,7 +133,6 @@ fn run(cli: &Cli) -> Result<Tally, String> {
         use_text_layer: cli.use_text_layer,
         tensorrt_paddle,
     };
-    // The reader (and its GPU/OCR runtime) starts only when a file needs OCR.
     let mut reader: Option<PageReader> = None;
     let mut tally = Tally::default();
     for path in &files {
@@ -165,8 +159,6 @@ fn run(cli: &Cli) -> Result<Tally, String> {
     Ok(tally)
 }
 
-/// Print what happened to one file (with the guess's notes when `verbose`)
-/// and count it.
 fn report(tally: &mut Tally, name: &str, guess: &Guess, outcome: Outcome, verbose: bool) {
     let summary = describe(guess);
     match outcome {
@@ -199,9 +191,7 @@ fn report(tally: &mut Tally, name: &str, guess: &Guess, outcome: Outcome, verbos
 }
 
 enum Failure {
-    /// The OCR runtime itself is unusable: stop the batch.
     Fatal(String),
-    /// This file could not be handled: report it and go on.
     FileError(String),
 }
 use Failure::{Fatal, FileError};
@@ -274,7 +264,6 @@ fn process(
             .filter(|_| want_author)
             .map(|field| field.value.clone()),
     };
-    // Show what the file will hold afterwards, not only what was guessed.
     let had_any = existing.title.is_some() || existing.author.is_some();
     if !want_title && let Some(title) = existing.title {
         guess.title = Some(existing_field(title));
@@ -351,8 +340,6 @@ fn dump_lines(page: &heuristics::PageLines) {
     }
 }
 
-/// The path relative to the input folder, or the file name when the input was
-/// the file itself.
 fn display_name(root: &Path, path: &Path) -> String {
     match path.strip_prefix(root) {
         Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
@@ -369,7 +356,6 @@ fn is_pdf(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
 
-/// PDFs under `folder`, sorted. A single PDF path is accepted too.
 fn discover(folder: &Path, recursive: bool) -> Result<Vec<PathBuf>, String> {
     if folder.is_file() {
         return if is_pdf(folder) {

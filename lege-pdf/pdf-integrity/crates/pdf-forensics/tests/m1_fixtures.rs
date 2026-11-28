@@ -1,34 +1,20 @@
-//! M1 fixture suite: one known-answer document per triage shape.
-//!
-//! Each test audits a fixture built by `pdf-test-support` — or, for the
-//! PDF-Verse export, the committed bytes those builders produce — and pins
-//! the per-page representation classification and the document feature
-//! flags. A new fixture shape belongs here, next to its siblings, rather
-//! than in a one-off test.
+//! M1 fixture suite: one known-answer document per triage shape; add new shapes here.
 #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
 use exprim::test_support::builder;
 use pdf_forensics::{AuditReport, FeatureFacts, OpenState, PageRepresentation, audit_bytes};
 
-/// The committed PDF-Verse-style export, written by
-/// `crates/pdf-forensics/examples/gen_m1_fixtures.rs`. The include fails to
-/// compile when the file is missing, so the suite cannot silently skip it.
 const PDFVERSE_EXPORT: &[u8] = include_bytes!("../../../fixtures/pdfverse-export.pdf");
 
-/// Page count shared with that generator: three full-page-raster pages, no
-/// fonts. The byte-equality check in `pdfverse_export_matches_its_generator`
-/// keeps the two in step.
+// Mirrors examples/gen_m1_fixtures.rs; pdfverse_export_matches_its_generator keeps them in step.
 const PDFVERSE_PAGES: u32 = 3;
 
-/// Audit `bytes` and require the report to satisfy the schema's own rules.
 fn audit(bytes: &[u8]) -> AuditReport {
     let report = audit_bytes(bytes, None);
     report.validate().unwrap();
     report
 }
 
-/// The expected flags for a fixture that sets none of them. Written out so
-/// a new flag fails to compile here rather than passing silently.
 fn no_features() -> FeatureFacts {
     FeatureFacts {
         has_acroform: false,
@@ -84,7 +70,6 @@ fn ordinary_scan_is_raster_on_every_page() {
         ]
     );
     assert_eq!(*report.document.features.value().unwrap(), no_features());
-    // A scan has no fonts at all; every page carries its own image.
     assert!(report.document.fonts.value().unwrap().is_empty());
     assert_eq!(report.document.images.value().unwrap().len(), 3);
     let pages = report.document.pages.value().unwrap();
@@ -110,8 +95,6 @@ fn scan_with_ocr_layer_carries_invisible_text() {
 
 #[test]
 fn pdfverse_export_matches_its_generator() {
-    // Byte-equality with the builder output is the reproducibility gate: the
-    // committed file must be exactly what the generator writes.
     assert_eq!(PDFVERSE_EXPORT, builder::raster_scan(PDFVERSE_PAGES, false));
 
     let report = audit(PDFVERSE_EXPORT);
@@ -156,7 +139,6 @@ fn form_filled_acroform() {
     let features = report.document.features.value().unwrap();
     assert!(features.has_acroform);
     assert!(!features.has_xfa);
-    // Bare field dictionaries, not widgets: no annotations, no signatures.
     assert_eq!(report.document.annotations.value().unwrap().total(), 0);
     let signatures = report.document.signatures.value().unwrap();
     assert!(signatures.signatures.is_empty());
@@ -188,7 +170,6 @@ fn malformed_but_recoverable_document() {
     assert_eq!(report.document.parse.state, OpenState::Recovered);
     assert!(report.document.parse.xref_rebuilt);
     assert!(!report.document.parse.recovery_events.is_empty());
-    // It opened, so the inventory is full — resting on repaired structure.
     assert_eq!(
         representations(&report),
         vec![PageRepresentation::Vector, PageRepresentation::Vector]
@@ -211,7 +192,6 @@ fn linearized_document() {
     assert_eq!(report.document.parse.state, OpenState::Clean);
     assert_eq!(representations(&report), vec![PageRepresentation::Vector]);
     assert_eq!(*report.document.features.value().unwrap(), no_features());
-    // The first-object marker is a determined fact, not a pending gap.
     let linearization = report.document.linearization.value().unwrap();
     assert!(
         linearization.linearized,

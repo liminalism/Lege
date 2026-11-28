@@ -1,21 +1,6 @@
-//! The findings engine: every detector's findings, one verdict, and the PNG
-//! evidence behind them.
-//!
-//! [`collect_evidence`] runs the six detectors — signature byte ranges, CMS
-//! digests, post-signature DocMDP/FieldMDP policy, revision text diffs,
-//! annotation overlays, and flattened occlusion — over a full audit and keeps
-//! their outcomes (findings plus the renders behind them) in one
-//! [`AuditEvidence`] bundle. [`decide_disposition`] turns the collected
-//! findings into the document-level verdict.
-//! [`write_evidence_pngs`] exports the bundle's renders as deterministic PNG
-//! files for `--evidence-dir`.
-//!
-//! Detectors run only in [`AnalysisMode::Full`]. A structure-only run cannot
-//! reach decrypted stream contents, so every detector finding — each needing
-//! [`AnalysisMode::Full`] — would exceed its mode; the bundle stays empty and
-//! the verdict follows from the pending inventory instead. Per-page skips
-//! stay on the bundle rather than entering the report: the report's parse
-//! assessment and section availability already mark how far the run reached.
+//! The findings engine: runs the detectors, decides the disposition, exports evidence PNGs.
+//! Detectors run only in `AnalysisMode::Full`; a structure-only run leaves the bundle empty and the
+//! verdict follows from the pending inventory.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -30,26 +15,14 @@ use crate::overlays::{OverlayOptions, OverlayOutcome, detect_annotation_overlays
 use crate::report::{AnalysisMode, Disposition, Finding};
 use crate::revision_diff::{RevisionTextDiffOptions, RevisionTextDiffOutcome, diff_revision_text};
 
-/// Every detector outcome behind one audit: findings plus the renders the
-/// PNG evidence is exported from.
-///
-/// Outcomes keep their detectors' own order — byte ranges, digests, and
-/// post-signature policy in signature order, revision pairs in pair order,
-/// overlays in page order, occlusions in page then painter order — so
-/// [`AuditEvidence::findings`] and [`write_evidence_pngs`] are deterministic.
+/// Every detector outcome behind one audit: findings plus the renders the PNG evidence is exported from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuditEvidence {
-    /// Signature `/ByteRange` violations, in signature order. Structural
-    /// facts with no renders behind them.
+    /// Signature `/ByteRange` violations, in signature order.
     pub byte_ranges: Vec<Finding>,
-    /// CMS digest mismatches, in signature order. Cryptographic facts with
-    /// no renders behind them.
+    /// CMS digest mismatches, in signature order.
     pub digests: Vec<Finding>,
-    /// Post-signature DocMDP/FieldMDP policy findings, in signature order:
-    /// at most one [`POST_SIGNATURE_REVISION`](crate::docmdp::POST_SIGNATURE_REVISION)
-    /// plus one [`DOCMDP_POLICY_VIOLATION`](crate::docmdp::DOCMDP_POLICY_VIOLATION)
-    /// per signature. Structural and derived facts with no renders behind
-    /// them.
+    /// Post-signature DocMDP/FieldMDP policy findings, in signature order: at most one [`POST_SIGNATURE_REVISION`](crate::docmdp::POST_SIGNATURE_REVISION) plus one [`DOCMDP_POLICY_VIOLATION`](crate::docmdp::DOCMDP_POLICY_VIOLATION) per signature.
     pub docmdp: Vec<Finding>,
     /// Semantic text comparison of every consecutive revision pair.
     pub revision_text: RevisionTextDiffOutcome,
@@ -60,7 +33,6 @@ pub struct AuditEvidence {
 }
 
 impl AuditEvidence {
-    /// An empty bundle: what a structure-only run collects.
     fn empty() -> Self {
         Self {
             byte_ranges: Vec::new(),
@@ -81,9 +53,7 @@ impl AuditEvidence {
         }
     }
 
-    /// Every finding in the bundle, in canonical order: byte ranges, digests,
-    /// and post-signature policy first, then revision text changes, annotation
-    /// overlays, and flattened occlusions.
+    /// Every finding in the bundle, in canonical order: byte ranges, digests, and post-signature policy first, then revision text changes, annotation overlays, and flattened occlusions.
     #[must_use]
     pub fn findings(&self) -> Vec<Finding> {
         let mut findings = Vec::new();
@@ -113,15 +83,6 @@ impl AuditEvidence {
 }
 
 /// Run every detector over a full audit and bundle their outcomes.
-///
-/// `facts` and `mode` come from the same intake run over `bytes`; `password`
-/// is tried exactly as the audit tried it. In [`AnalysisMode::StructureOnly`]
-/// no detector runs and the bundle is empty — every detector finding needs
-/// [`AnalysisMode::Full`] evidence, so emitting any would break the schema's
-/// mode rule.
-///
-/// Never fails and never panics: each detector already converts its own
-/// failures into skip entries.
 #[must_use]
 pub fn collect_evidence(
     bytes: &[u8],
@@ -162,18 +123,7 @@ pub fn collect_evidence(
     }
 }
 
-/// Decide the document-level verdict from the collected findings.
-///
-/// A CMS digest mismatch fails on the document's own terms, so it reports
-/// [`Disposition::IntegrityFailure`]; any other finding recommends review.
-/// With none, an outstanding [`PendingSection`] means the audit did not finish
-/// looking and the honest answer is inconclusive. Only a complete, empty audit
-/// — nothing pending, nothing found — reports that no review indicator was
-/// found.
-///
-/// The policy keeps [`AuditReport::validate`](crate::report::AuditReport::validate)
-/// green by construction: a problem verdict always has findings behind it,
-/// and the all-clear requires an empty pending list.
+/// Digest mismatch: IntegrityFailure; any other finding: review; else pending sections: Inconclusive; only a complete empty audit: no indicator.
 #[must_use]
 pub fn decide_disposition(findings: &[Finding], pending: &[PendingSection]) -> Disposition {
     if findings.is_empty() {
@@ -193,31 +143,6 @@ pub fn decide_disposition(findings: &[Finding], pending: &[PendingSection]) -> D
 }
 
 /// Export the bundle's renders as deterministic PNGs into `dir`.
-///
-/// Creates `dir` (with parents) when needed. One file per render, with
-/// fixed encoder settings, so the same document always yields the same
-/// bytes under the same names:
-///
-/// * `rev{prev}-to-rev{rev}-page-{page}-before.png` and `-after.png` for
-///   every revision text change, plus `-diff.png` — the after render with
-///   the changed regions boxed — unless the page geometry itself changed.
-/// * `page-{page}-annot-off.png`, `-on.png`, and `-diff.png` for every page
-///   carrying a covering annotation: the page without appearances, with
-///   them, and the boxed difference. One triple per page however many
-///   annotations it carries, since the renders are per-page.
-/// * `page-{page}-content.png` for every page carrying flattened
-///   occlusion: the page render the cover was measured against, again one
-///   per page.
-///
-/// Returns the written file names (not paths), sorted, for the terminal
-/// report to list. An empty bundle writes nothing and returns an empty
-/// list — still creating the directory, so the flag's effect is
-/// predictable.
-///
-/// # Errors
-///
-/// Returns [`EvidenceError::PngFailed`] when the directory cannot be
-/// created or a PNG cannot be encoded or written.
 pub fn write_evidence_pngs(
     evidence: &AuditEvidence,
     dir: &Path,
@@ -273,7 +198,6 @@ pub fn write_evidence_pngs(
     Ok(written)
 }
 
-/// Write one render under `name` in `dir` and record the name.
 fn write_named(
     dir: &Path,
     name: &str,

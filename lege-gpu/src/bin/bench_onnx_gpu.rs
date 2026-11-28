@@ -20,8 +20,7 @@ fn main() -> Result<()> {
     let session = OnnxSession::from_path_with_input_dims(&model, Some(&dims))?;
     println!("prepare {:?}", t.elapsed());
     let n: usize = dims.iter().map(|&d| d as usize).product();
-    // LEGE_BENCH_EACH=<dir>: run every <dir>/<stem>.in.f32 through one compiled
-    // graph and write <dir>/<stem>.<output>.f32 (evaluation over many pages).
+    // LEGE_BENCH_EACH=<dir>: run every <dir>/<stem>.in.f32 through one graph, write <dir>/<stem>.<output>.f32.
     if let Some(dir) = std::env::var_os("LEGE_BENCH_EACH").map(std::path::PathBuf::from) {
         let mut stems: Vec<String> = std::fs::read_dir(&dir)?
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
@@ -47,8 +46,7 @@ fn main() -> Result<()> {
         println!("ran {} inputs in {:?}", stems.len(), t.elapsed());
         return Ok(());
     }
-    // LEGE_BENCH_IO=<dir>: read <dir>/input.f32 (raw little-endian f32) if present,
-    // and write every output as <dir>/<name>.f32 plus <dir>/shapes.txt.
+    // LEGE_BENCH_IO=<dir>: read <dir>/input.f32 (raw LE f32) if present; write each output as <dir>/<name>.f32 + shapes.txt.
     let io_dir = std::env::var_os("LEGE_BENCH_IO").map(std::path::PathBuf::from);
     let data: Vec<f32> = match io_dir
         .as_ref()

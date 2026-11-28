@@ -1,27 +1,16 @@
-//! Word-parallel shape comparison for the glyph dictionary.
-//!
-//! Two glyph bitmaps aligned by the comparator are laid into one frame as
-//! rows of 64-bit words (bit `x` of a row is pixel `x`, least significant
-//! bit first), a pixel of padding all round. Every measure the matching
-//! gates use is then a few word operations per row: the differing pixels
-//! are the XOR, a two-pixel-thick difference is the AND of a row with the
-//! next and of that with itself shifted, and "ink within a pixel" is the
-//! OR of a row with its shifts and its neighbours. Each is a popcount.
+//! Two aligned glyph bitmaps share one frame of u64 rows (bit x = pixel x, LSB first, one pixel of
+//! padding all round), so every gate measure is a few word operations and a popcount per row.
 
 use jbig2enc_rust::jbig2sym::BitImage;
 
-/// A bitmap as rows of 64-bit words, least significant bit first.
 pub struct BitRows {
-    /// Words per row.
     pub words: usize,
-    /// Frame size in pixels.
     pub width: usize,
     pub height: usize,
     pub bits: Vec<u64>,
 }
 
 impl BitRows {
-    /// A frame of `width × height` pixels, blank.
     pub fn blank(width: usize, height: usize) -> Self {
         let words = width.div_ceil(64).max(1);
         Self {
@@ -32,26 +21,21 @@ impl BitRows {
         }
     }
 
-    /// `image` drawn with its top-left at `(ox, oy)` in a `width × height`
-    /// frame; pixels outside the frame are dropped.
     pub fn place(image: &BitImage, ox: i32, oy: i32, width: usize, height: usize) -> Self {
         let mut rows = Self::blank(width, height);
         rows.draw(image, ox, oy);
         rows
     }
 
-    /// The image itself, one pixel of padding all round.
     pub fn padded(image: &BitImage) -> Self {
         Self::place(image, 1, 1, image.width + 2, image.height + 2)
     }
 
-    /// OR `image` in with its top-left at `(ox, oy)`.
     pub fn draw(&mut self, image: &BitImage, ox: i32, oy: i32) {
         let stride = image.width.div_ceil(32);
         let src = image.packed_words();
         let words = self.words;
         let width_bits = words * 64;
-        // Pixels past the frame width would sit in the last word's spare bits.
         let spare = width_bits - self.width;
         for y in 0..image.height {
             let fy = y as i32 + oy;
@@ -63,8 +47,6 @@ impl BitRows {
                 if word == 0 {
                     continue;
                 }
-                // The source packs pixel `i·32 + k` at bit `31 − k`; reverse
-                // it so bit `k` is pixel `k`, then shift into place.
                 let v = word.reverse_bits() as u64;
                 let p = ox as i64 + (i as i64) * 32;
                 if p >= width_bits as i64 || p <= -32 {
@@ -80,6 +62,7 @@ impl BitRows {
                     row[w + 1] |= v >> (64 - s);
                 }
             }
+            // Pixels past the frame width sit in the last word's spare bits; popcounts need them clear.
             if spare > 0 {
                 let last = row.len() - 1;
                 row[last] &= u64::MAX >> spare;
@@ -87,18 +70,15 @@ impl BitRows {
         }
     }
 
-    /// The row at `y`.
     #[inline]
     pub fn row(&self, y: usize) -> &[u64] {
         &self.bits[y * self.words..(y + 1) * self.words]
     }
 
-    /// Ink pixels.
     pub fn count(&self) -> u32 {
         self.bits.iter().map(|w| w.count_ones()).sum()
     }
 
-    /// Ink pixels whose four neighbours are all ink.
     pub fn interior_count(&self) -> u32 {
         let mut total = 0u32;
         let n = self.words;
@@ -116,15 +96,11 @@ impl BitRows {
     }
 }
 
-/// Row word `k` shifted one pixel right (towards higher x), the carry
-/// coming from the word before.
 #[inline]
 fn shl1(row: &[u64], k: usize) -> u64 {
     (row[k] << 1) | if k > 0 { row[k - 1] >> 63 } else { 0 }
 }
 
-/// Row word `k` shifted one pixel left (towards lower x), the carry coming
-/// from the word after.
 #[inline]
 fn shr1(row: &[u64], k: usize) -> u64 {
     (row[k] >> 1)
@@ -135,42 +111,26 @@ fn shr1(row: &[u64], k: usize) -> u64 {
         }
 }
 
-/// A row with its one-pixel horizontal shifts OR'd in.
 fn spread(row: &[u64], out: &mut [u64]) {
     for k in 0..row.len() {
         out[k] = row[k] | shl1(row, k) | shr1(row, k);
     }
 }
 
-/// How two aligned shapes differ; see the gates in `glyphfont`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Diff {
-    /// Pixels that are ink in `a` and paper in `b`.
     pub only_a: u32,
-    /// Pixels that are ink in `b` and paper in `a`.
     pub only_b: u32,
-    /// Pixels that are ink in exactly one of the two (`only_a + only_b`).
     pub total: u32,
-    /// 2×2 blocks of differing pixels in `a ^ b`.
     pub thick: u32,
-    /// 2×2 blocks of pixels present only in `a` (`a & !b`).
     pub thick_a: u32,
-    /// 2×2 blocks of pixels present only in `b` (`b & !a`).
     pub thick_b: u32,
-    /// Differing pixels in `a` with no ink of `b` within one pixel.
     pub far_a: u32,
-    /// Differing pixels in `b` with no ink of `a` within one pixel.
     pub far_b: u32,
-    /// Differing pixels with no ink of the other shape within one pixel (`far_a + far_b`).
     pub far: u32,
-    /// The largest 8-connected group of `far` pixels.
     pub far_blob: u32,
 }
 
-/// Compare `a` against `b` placed at `(dx, dy)` in `a`'s frame. Stops as
-/// soon as the difference exceeds `total_limit`, or the far pixels exceed
-/// `far_limit`, returning `None`, so a hopeless candidate costs one XOR
-/// pass. The far measures are only computed when `far_limit` is given.
 pub fn diff(
     a: &BitImage,
     b: &BitImage,
@@ -190,7 +150,6 @@ pub fn diff(
     diff_impl(a, b, dx, dy, total_limit, far_limit)
 }
 
-/// [`diff_impl`] compiled with hardware bit counting.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "popcnt")]
 unsafe fn diff_popcnt(
@@ -217,7 +176,6 @@ fn diff_impl(
     let min_y = 0.min(dy);
     let max_x = (a.width as i32).max(dx + b.width as i32);
     let max_y = (a.height as i32).max(dy + b.height as i32);
-    // One pixel of padding all round, so shifts never lose ink.
     let w = (max_x - min_x) as usize + 2;
     let h = (max_y - min_y) as usize + 2;
     let ra = BitRows::place(a, 1 - min_x, 1 - min_y, w, h);
@@ -274,9 +232,6 @@ fn diff_impl(
         });
     };
 
-    // Each shape spread by a pixel (horizontally, then with the rows
-    // above and below); a differing pixel is far when the other shape's
-    // spread does not cover it.
     let mut spread_a = vec![0u64; n * h];
     let mut spread_b = vec![0u64; n * h];
     for y in 0..h {
@@ -329,7 +284,6 @@ fn diff_impl(
     })
 }
 
-/// 2×2 blocks of set bits in a plane of `h` rows of `n` words.
 #[inline(always)]
 fn count_thick(plane: &[u64], n: usize, h: usize) -> u32 {
     let mut count = 0u32;
@@ -350,7 +304,6 @@ fn count_thick(plane: &[u64], n: usize, h: usize) -> u32 {
     count
 }
 
-/// The largest 8-connected group of set bits in `h` rows of `n` words.
 fn largest_blob(mask: &[u64], n: usize, h: usize) -> u32 {
     let mut left = mask.to_vec();
     let mut largest = 0u32;
@@ -368,9 +321,6 @@ fn largest_blob(mask: &[u64], n: usize, h: usize) -> u32 {
     largest
 }
 
-/// Take out of `left` every set bit 8-connected to the pixels on `stack`,
-/// which leaves it empty, and return the size of the group (the pixels
-/// that were on the stack included).
 #[inline]
 fn drain_blob(left: &mut [u64], stack: &mut Vec<(usize, usize)>, n: usize, h: usize) -> u32 {
     let mut size = 0u32;
@@ -381,7 +331,6 @@ fn drain_blob(left: &mut [u64], stack: &mut Vec<(usize, usize)>, n: usize, h: us
     size
 }
 
-/// Take the set bits around `(x, y)` out of `left` and push them on `stack`.
 #[inline]
 fn push_taken_neighbours(
     left: &mut [u64],
@@ -399,7 +348,6 @@ fn push_taken_neighbours(
     }
 }
 
-/// Clear bit `(x, y)` of `left` (rows of `n` words); whether it was set.
 #[inline]
 fn take_bit(left: &mut [u64], n: usize, x: usize, y: usize) -> bool {
     let i = y * n + x / 64;
@@ -429,7 +377,6 @@ mod tests {
         b
     }
 
-    /// The per-pixel reference the word-parallel kernel replaced.
     fn reference(a: &BitImage, b: &BitImage, dx: i32, dy: i32) -> Diff {
         let min_x = 0.min(dx);
         let min_y = 0.min(dy);
@@ -482,8 +429,6 @@ mod tests {
                 if !xor[i] {
                     continue;
                 }
-                // A differing pixel of one shape is far when the other
-                // shape has no ink within a pixel of it.
                 let (near_other, far_count) = if on(a, gx, gy) {
                     (near(b, gx - dx, gy - dy), &mut far_a)
                 } else {
@@ -511,7 +456,6 @@ mod tests {
         }
     }
 
-    /// 2x2 blocks of set pixels in a `w` x `h` plane, per pixel.
     fn count_2x2(plane: &[bool], w: usize, h: usize) -> u32 {
         let mut count = 0;
         for y in 0..h.saturating_sub(1) {
@@ -528,7 +472,6 @@ mod tests {
         count
     }
 
-    /// Largest 8-connected blob of a `w` x `h` mask, per pixel.
     fn largest_blob_per_pixel(mask: &[bool], w: usize, h: usize) -> u32 {
         let mut seen = vec![false; w * h];
         let mut largest = 0u32;
@@ -548,7 +491,6 @@ mod tests {
         largest
     }
 
-    /// Mark the unseen set neighbours of pixel `i` seen and push them.
     fn push_unseen_neighbours(
         mask: &[bool],
         seen: &mut [bool],
@@ -572,7 +514,6 @@ mod tests {
         }
     }
 
-    /// Ink pixels whose four neighbours are all ink, per pixel.
     fn interior_per_pixel(img: &BitImage) -> u32 {
         let mut count = 0u32;
         for y in 1..img.height - 1 {
@@ -590,7 +531,6 @@ mod tests {
         count
     }
 
-    /// A deterministic pseudo-random bitmap.
     fn noise(w: usize, h: usize, seed: u64, density: u64) -> BitImage {
         let mut b = BitImage::new(w as u32, h as u32).unwrap();
         let mut s = seed;
@@ -620,7 +560,6 @@ mod tests {
             }
         }
         assert_eq!(rows.count() as usize, img.count_ones());
-        // Nothing outside the frame.
         let clipped = BitRows::place(&img, -5, -2, 20, 4);
         let mut expected = 0;
         for y in 2..min(img.height, 6) {
@@ -687,10 +626,8 @@ mod tests {
             ".####.", "#....#", "#.....", "#.....", "#.....", "#....#", ".####.",
         ]);
         let d = diff(&e, &c, 0, 0, u32::MAX, Some(u32::MAX)).unwrap();
-        // The bar, and the e's right stem where the c is open.
         assert_eq!(d.total, 6);
         assert_eq!(d.thick, 0);
-        // The bar is far from the c except where it meets the left stem.
         assert_eq!(d.far, 4);
         assert_eq!(d.far_blob, 4);
     }

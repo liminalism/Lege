@@ -11,7 +11,6 @@ use pdf_forensics::{
     audit_bytes, diff_revision_text, encode_png, highlight_changed_regions,
 };
 
-/// Audit `bytes` and require the report to satisfy the schema's own rules.
 fn audit(bytes: &[u8]) -> AuditReport {
     let report = audit_bytes(bytes, None);
     report.validate().unwrap();
@@ -55,7 +54,6 @@ fn gpa_edit_reports_exact_strings_rect_objects_and_revision() {
     assert!(change.finding.explanation.contains("Cumulative GPA: 2.84"));
     assert!(change.finding.explanation.contains("Cumulative GPA: 3.84"));
 
-    // The emitted finding satisfies the schema's own rules.
     let finding_report = AuditReport::new_with_facts(
         AnalysisMode::Full,
         Disposition::ReviewRecommended,
@@ -117,8 +115,6 @@ fn single_revision_document_has_no_text_changes() {
     assert!(outcome.skipped.is_empty());
 }
 
-/// Two revisions where the later save's end was never established: the pair
-/// is reported as skipped, never as unchanged and never as an error.
 #[test]
 fn revision_without_an_established_end_is_skipped() {
     let bytes = builder::multipage_classic(1);

@@ -1,9 +1,5 @@
-//! Small surface shared between the `lege` CLI and its GUI front-end
-//! (`lege-gui`). The GUI drives processing by spawning the
-//! `lege` CLI as a subprocess and reading its newline-delimited JSON; it needs
-//! only these log/interchange types, not the whole `lege` library. Keeping them
-//! here lets the GUI avoid linking `lege` (and its wgpu/renderer/OCR build
-//! graph) entirely.
+//! Types shared by the `lege` CLI and `lege-gui`, which spawns the CLI and reads its JSON lines.
+//! Kept here so the GUI does not link `lege` and its wgpu/renderer/OCR build graph.
 
 use std::path::{Path, PathBuf};
 
@@ -20,15 +16,7 @@ fn ensure_directory(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Application data directory (`%LOCALAPPDATA%\Lege` on Windows,
-/// `~/.local/share/Lege` or the platform equivalent elsewhere). Matches
-/// `lege`'s `app_dirs::data_dir()` so the CLI and GUI read/write the same
-/// processing log.
-///
-/// Windows deliberately uses the LOCAL (non-roaming) app-data dir: this tree
-/// holds logs and scratch data, which are machine-specific and must not be
-/// synced by roaming profiles — and it consolidates everything under the one
-/// `Lege` folder the GUI already uses for its settings and worker log.
+// Must match lege's `app_dirs::data_dir()`. Windows: LOCAL app data, logs must not roam.
 pub fn data_dir() -> PathBuf {
     let base = dirs::data_local_dir()
         .or_else(dirs::data_dir)
@@ -44,9 +32,6 @@ pub fn data_dir() -> PathBuf {
     ensure_directory(&base.join("Lege"))
 }
 
-/// One-time, lazy migration of a file this app historically wrote to the
-/// Windows ROAMING app-data dir. No-op when the target already exists, when
-/// there is no legacy copy, or on platforms where both dirs coincide.
 pub fn migrate_legacy_roaming_file(file_name: &str, target: &Path) {
     if target.exists() {
         return;
@@ -66,7 +51,6 @@ pub fn migrate_legacy_roaming_file(file_name: &str, target: &Path) {
     }
 }
 
-/// Directory holding the processing log (same as [`data_dir`]).
 pub fn logs_dir() -> PathBuf {
     data_dir()
 }

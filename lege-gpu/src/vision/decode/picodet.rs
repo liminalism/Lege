@@ -1,19 +1,11 @@
-//! Decoder for PP-DocLayout (PicoDet/GFL) prepared heads.
-//!
-//! The prepared ONNX (NMS stripped, see `doclayout-m/onnx-work/provenance.json`)
-//! emits two tensors already decoded in-graph:
-//!   * boxes  `[1, N, 4]` — `[x1,y1,x2,y2]` in the 640×640 input space
-//!     (before the `scale_factor` divide, which we strip and redo per-axis here);
-//!   * scores `[1, C, N]` — per-class sigmoid confidences.
-//! This module thresholds, runs class-aware NMS, and maps boxes back to the
-//! original image via the stretch-resize ratio.
+//! Decoder for prepared PP-DocLayout heads (NMS stripped): boxes `[1,N,4]` x1,y1,x2,y2 in 640x640
+//! input space (the `scale_factor` divide is redone per axis here), scores `[1,C,N]` per-class sigmoid.
 
 use anyhow::{Result, bail};
 
 use crate::vision::preprocess::PreprocessMeta;
 use crate::vision::reference;
 
-/// PP-DocLayout-M 23-class label list, in model output order (class id = index).
 pub(crate) const CLASS_NAMES: &[&str] = &[
     "paragraph_title",
     "image",
@@ -54,7 +46,6 @@ pub(crate) struct Detection {
     pub(crate) y2: f32,
 }
 
-/// Decode the `(boxes, scores)` head pair into original-image detections.
 pub(crate) fn decode(
     boxes: &reference::Tensor,
     scores: &reference::Tensor,
@@ -73,7 +64,6 @@ pub(crate) fn decode(
         return Ok(Vec::new());
     }
 
-    // boxes: [1, N, 4]; scores: [1, C, N].
     if boxes.shape.len() != 3 || boxes.shape[0] != 1 || boxes.shape[2] != 4 {
         bail!("PicoDet boxes must be [1,N,4], got {:?}", boxes.shape);
     }
@@ -96,7 +86,6 @@ pub(crate) fn decode(
         );
     }
 
-    // Per-axis scale from the stretch resize (input space -> original pixels).
     let sx = meta.orig_w as f32 / meta.input_w as f32;
     let sy = meta.orig_h as f32 / meta.input_h as f32;
     let orig_w = meta.orig_w as f32;
@@ -106,7 +95,6 @@ pub(crate) fn decode(
     let mut image_candidates = trace.then(Vec::new);
     let mut detections = Vec::new();
     for anchor in 0..num_anchors {
-        // Best class for this anchor. scores are laid out [C, N] row-major.
         let mut best_class = 0usize;
         let mut best_score = 0.0f32;
         for class_id in 0..num_classes {

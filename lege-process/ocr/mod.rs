@@ -1,22 +1,9 @@
-// src/ocr/mod.rs
-// OCR interface — delegates to lege-ocr for all engine and pipeline logic.
-//
-// Four mutually exclusive implementations of the same small interface follow:
-// Tesseract discovery on Linux/macOS, the Windows built-in OCR, a
-// feature-disabled stub, and an unsupported-platform stub. Each lives in its
-// own `#[cfg]`-gated module and is re-exported so callers see one flat API.
-
 pub mod fast;
 pub mod orient;
 pub mod slow;
 
-/// Re-export the shared `OcrResult` type from lege-ocr.
 pub use lege_ocr::OcrResult;
 
-/// Run the platform OCR engine on raw image data and return hOCR + plain text.
-///
-/// `is_binary` = true when `image_data` is 1bpp (0=ink, 255=background).
-/// Delegates to `lege_ocr::engine::default_engine().run_image(…)`.
 pub fn run_ocr(
     image_data: &[u8],
     width: usize,
@@ -42,7 +29,6 @@ mod tesseract {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    /// Directories searched for `<language>.traineddata`, in priority order.
     const SYSTEM_TESSDATA_DIRS: [&str; 4] = [
         "/usr/share/tesseract-ocr/tessdata/",
         "/usr/share/tessdata/",
@@ -50,7 +36,6 @@ mod tesseract {
         "/usr/share/lege/tessdata/",
     ];
 
-    /// Check if Tesseract is available on Linux/macOS systems
     pub fn check_tesseract_availability() -> Result<String, String> {
         check_tesseract_availability_for_language("eng")
     }
@@ -92,9 +77,7 @@ mod tesseract {
         }
     }
 
-    /// Check for partial Tesseract installation (libraries/data without binary)
     fn check_for_partial_installation() -> Result<String, String> {
-        // Check for library files (indicates installation)
         let lib_paths = [
             "/usr/lib/x86_64-linux-gnu/libtesseract.so",
             "/usr/lib/libtesseract.so",
@@ -112,7 +95,6 @@ mod tesseract {
             }
         }
 
-        // Check for tessdata directories (indicates partial installation)
         for data_path in &SYSTEM_TESSDATA_DIRS {
             if Path::new(data_path).exists() {
                 return Err(format!(
@@ -129,7 +111,6 @@ mod tesseract {
         )
     }
 
-    /// Get the appropriate tessdata directory path, preferring local eng.traineddata
     pub fn get_tessdata_path() -> Option<String> {
         get_tessdata_path_for_language("eng")
     }
@@ -174,8 +155,6 @@ mod tesseract {
         None
     }
 
-    /// Run `<binary> --version` and return its first line, or `None` when the
-    /// binary is missing or reports failure.
     fn tesseract_version_line(binary: &Path) -> Option<String> {
         let output = Command::new(binary).arg("--version").output().ok()?;
         if !output.status.success() {
@@ -238,8 +217,6 @@ pub use windows_ocr::*;
 
 #[cfg(target_os = "windows")]
 mod windows_ocr {
-    // Windows uses Windows OCR automatically, so there is nothing to discover
-    // and no tessdata to locate.
     const AVAILABLE: &str = "Windows OCR available (no Tesseract required)";
 
     pub fn check_tesseract_availability() -> Result<String, String> {

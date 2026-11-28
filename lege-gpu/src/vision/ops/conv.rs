@@ -9,17 +9,6 @@ use crate::vision::reference::Tensor;
 #[cfg(test)]
 use crate::vision::runtime::device::{GpuContext, dispatch_compute};
 
-// params (19 x u32):
-//   [0] total_out (N*cout*hout*wout)  [1] cin  [2] hin  [3] win
-//   [4] cout  [5] cin/group  [6] kh  [7] kw
-//   [8] hout  [9] wout
-//   [10] stride_h  [11] stride_w
-//   [12] pad_top  [13] pad_left
-//   [14] dilation_h  [15] dilation_w
-//   [16] use_bias  [17] cout/group  [18] n_batch
-//
-// Batch-aware naive convolution: the only conv kernel that handles N>1 (the
-// optimized kernels assume N=1). Weights are shared across the batch.
 pub(crate) const CONV2D_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read>       wt     : array<f32>;
@@ -83,16 +72,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// ── Tiled 1×1 conv as GEMM ────────────────────────────────────────────────────
-//
-// Tiles stored in column-major order to avoid 8-way shared memory bank conflicts.
-//   tile_w[k * 16 + row_local]  — loaded as tile_w[lid.y * 16 + lid.x]
-//   tile_x[col_local * 16 + k] — loaded as tile_x[lid.y * 16 + lid.x]
-// Inner: acc += tile_w[k * 16 + lid.x] * tile_x[lid.y * 16 + k]
-//
-// Dispatch: (ceil(Cout/16), ceil(Hout*Wout/16), 1).
-// params (9 x u32): [0]cout [1]cin [2]hout [3]wout [4]hin [5]win
-//                   [6]stride_h [7]stride_w [8]use_bias
 pub(crate) const CONV1X1_WGSL: &str = r#"
 var<workgroup> tile_w: array<f32, 256>;
 var<workgroup> tile_x: array<f32, 256>;
@@ -168,14 +147,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 1×1 conv as GEMM, 2×2 register-blocked output tile ────────────────
-//
-// Workgroup covers 32 output channels × 32 flattened spatial positions using
-// 16×16 threads. Each thread accumulates four outputs:
-//   (row, col), (row, col+16), (row+16, col), (row+16, col+16).
-//
-// Dispatch: (ceil(Cout/32), ceil(Hout*Wout/32), 1).
-// params match CONV1X1_WGSL.
 pub(crate) const CONV1X1_BLOCK2X2_WGSL: &str = r#"
 var<workgroup> tile_w: array<f32, 512>;
 var<workgroup> tile_x: array<f32, 512>;
@@ -286,14 +257,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 1×1 conv as GEMM, 4×2 register-blocked output tile ────────────────
-//
-// Workgroup covers 64 output channels × 32 flattened spatial positions using
-// 16×16 threads. Each thread accumulates eight outputs:
-//   four output channels × two flattened spatial positions.
-//
-// Dispatch: (ceil(Cout/64), ceil(Hout*Wout/32), 1).
-// params match CONV1X1_WGSL.
 pub(crate) const CONV1X1_BLOCK4X2_WGSL: &str = r#"
 var<workgroup> tile_w: array<f32, 1024>;
 var<workgroup> tile_x: array<f32, 512>;
@@ -437,13 +400,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 1×1 conv as GEMM, 2×4 register-blocked output tile ────────────────
-//
-// Same eight outputs per thread as CONV1X1_BLOCK4X2_WGSL, but favors spatial
-// width over output-channel width: 32 output channels × 64 flattened positions.
-//
-// Dispatch: (ceil(Cout/32), ceil(Hout*Wout/64), 1).
-// params match CONV1X1_WGSL.
 pub(crate) const CONV1X1_BLOCK2X4_WGSL: &str = r#"
 var<workgroup> tile_w: array<f32, 512>;
 var<workgroup> tile_x: array<f32, 1024>;
@@ -569,13 +525,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 1×1 conv, 2×4 tile, stride-1 same-size specialization ─────────────
-//
-// This is the hot YOLO 1×1 case: no padding/dilation, stride=1, H/W unchanged.
-// It removes flattened-position division/modulo from input addressing.
-//
-// Dispatch: (ceil(Cout/32), ceil(H*W/64), 1).
-// params: [0]cout [1]cin [2]plane [3]use_bias
 pub(crate) const CONV1X1_BLOCK2X4_S1_WGSL: &str = r#"
 var<workgroup> tile_w: array<f32, 512>;
 var<workgroup> tile_x: array<f32, 1024>;
@@ -685,20 +634,6 @@ fn main(
 }
 "#;
 
-// ── 1×1 conv as register-blocked GEMM, stride-1 same-size ───────────────────
-//
-// Classic 2D-blocked SGEMM. Computes C[M,N] = A[M,K] · B[K,N] where
-//   A = weight [Cout, Cin]  (row-major, K contiguous)
-//   B = input  [Cin, plane] (row-major, N=plane contiguous)
-//   C = output [Cout, plane]
-//
-// Block tile BM×BN = 64×64, K-tile BK=16, micro-tile TM×TN = 4×4 per thread,
-// 256 threads. Global loads are coalesced: for the dominant input (B) traffic,
-// consecutive threads read consecutive spatial columns (contiguous memory),
-// unlike the BLOCK2X4 kernels whose `inp[k*plane+col]` strided by `plane`.
-//
-// Dispatch: (ceil(Cout/64), ceil(plane/64), 1).
-// params: [0]M(cout) [1]K(cin) [2]N(plane) [3]use_bias
 pub(crate) const CONV1X1_GEMM_S1_WGSL: &str = r#"
 const BM: u32 = 64u;
 const BN: u32 = 64u;
@@ -815,12 +750,6 @@ fn main(
 }
 "#;
 
-// vec4 variant of the stride-1 1×1 GEMM. Requires K (cin) and N (plane) to be
-// multiples of 4 so the input/weight/output buffers can be viewed as
-// `array<vec4<f32>>`. Loading 128 bits per transaction cuts the global load
-// instruction count and, by storing the B tile as `vec4`, removes the 2-way
-// shared-memory bank conflict the scalar kernel has on the `thread_col*4` reads.
-// Same params and dispatch as CONV1X1_GEMM_S1_WGSL; falls back to it otherwise.
 pub(crate) const CONV1X1_GEMM_S1_VEC4_WGSL: &str = r#"
 const BM: u32 = 64u;
 const BN: u32 = 64u;
@@ -936,17 +865,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 3×3 direct conv with shared-memory input patches ───────────────────
-//
-// Each workgroup processes one output channel and a 16×16 spatial output tile.
-// For each input channel, the required input patch (with halo) is cooperatively
-// loaded into shared memory — reducing global memory reads by ~7× vs naive.
-//
-// Dispatch: (ceil(Wout/16), ceil(Hout/16), Cout).
-// params (16 x u32):
-//   [0]cout [1]cin [2]hin [3]win [4]hout [5]wout [6]kh [7]kw
-//   [8]stride_h [9]stride_w [10]pad_top [11]pad_left [12]dil_h [13]dil_w
-//   [14]use_bias [15]cin_per_group
 pub(crate) const CONV3X3_TILED_WGSL: &str = r#"
 // Max patch: 34×34 = 1156 for 3×3 stride-2; fits in 1296-element buffer.
 var<workgroup> smem: array<f32, 1296>;
@@ -1045,16 +963,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 3×3 conv computing four output channels per workgroup ──────────────
-//
-// This is for group=1 3×3 convolutions. It loads each input-channel patch once
-// and reuses it for four output channels, reducing redundant global input reads
-// versus CONV3X3_TILED_WGSL's one-output-channel workgroup.
-//
-// Dispatch: (ceil(Wout/16), ceil(Hout/16), ceil(Cout/4)).
-// params (15 x u32):
-//   [0]cout [1]cin [2]hin [3]win [4]hout [5]wout [6]stride_h [7]stride_w
-//   [8]pad_top [9]pad_left [10]dil_h [11]dil_w [12]use_bias [13..14] unused
 pub(crate) const CONV3X3_COBLOCK4_WGSL: &str = r#"
 var<workgroup> smem: array<f32, 1296>;
 
@@ -1159,14 +1067,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 3×3 conv computing eight output channels per workgroup ─────────────
-//
-// Same spatial tiling as CONV3X3_COBLOCK4_WGSL, but reuses each shared input
-// patch for eight output channels. This halves the number of channel-block
-// workgroups for the group=1 3×3 layers at the cost of more accumulator
-// registers per thread.
-//
-// Dispatch: (ceil(Wout/16), ceil(Hout/16), ceil(Cout/8)).
 pub(crate) const CONV3X3_COBLOCK8_WGSL: &str = r#"
 var<workgroup> smem: array<f32, 1296>;
 var<workgroup> wmem: array<f32, 72>;
@@ -1303,17 +1203,6 @@ fn main(
 }
 "#;
 
-// ── 3×3 s1/d1 conv: 2×2 spatial × 8 output channels per thread ───────────────
-//
-// Spatial register-blocking analog of the 1×1 GEMM win. Each thread computes a
-// 2×2 spatial micro-tile for 8 output channels (32 accumulators), raising
-// arithmetic intensity from 72 to 288 MACs per input channel between barriers.
-// Specialized to stride-1, dilation-1 (the dominant 3×3 family). Each workgroup
-// covers a 32×32 spatial tile (16×16 threads × 2×2) and 8 output channels.
-//
-// Dispatch: (ceil(Wout/32), ceil(Hout/32), ceil(Cout/8)).
-// params (9 x u32): [0]cout [1]cin [2]hin [3]win [4]hout [5]wout
-//                   [6]pad_top [7]pad_left [8]use_bias
 pub(crate) const CONV3X3_CO8_SP2X2_S1D1_WGSL: &str = r#"
 const PW: u32 = 34u;  // 32 spatial + 2 halo
 var<workgroup> smem: array<f32, 1156>; // PW*PW
@@ -1496,34 +1385,13 @@ fn main(
 }
 "#;
 
-/// Smem-derived dilation ceilings for the `*_SP2X2_DIL` shaders. The workgroup
-/// patch is (32 + 2·k·dil)² floats (k=1 for 3×3, k=2 for 5×5); these are the
-/// largest `dil` that still fit the hardcoded smem arrays below. The compile.rs
-/// routing guards reference these consts so the WGSL array size and the routing
-/// bound stay coupled — bumping a ceiling without resizing the array trips the
-/// `debug_assert!` in `compile.rs` (and in the `run_*` validation wrappers).
-///
-/// 3×3: (32 + 2·dil)² ≤ 1764 ⟹ dil ≤ 5 (d5 → 42² = 1764).
+// Dilation ceilings follow from the smem arrays ((32+2d)^2, (32+4d)^2); *_DIL_SMEM must equal the WGSL array sizes.
 pub(crate) const CONV3X3_DIL_MAX: i64 = 5;
-/// 5×5: (32 + 4·dil)² ≤ 1936 ⟹ dil ≤ 3 (d3 → 44² = 1936).
 pub(crate) const CONV5X5_DIL_MAX: i64 = 3;
 
-/// Smem element count for `CONV3X3_CO8_SP2X2_DIL_WGSL` (keep in sync with the
-/// `var<workgroup> smem` declaration). `debug_assert`ed against `pw*pw`.
 pub(crate) const CONV3X3_DIL_SMEM: usize = 1764;
-/// Smem element count for `CONV5X5_CO8_SP2X2_DIL_WGSL` (keep in sync with the
-/// `var<workgroup> smem5` declaration).
 pub(crate) const CONV5X5_DIL_SMEM: usize = 1936;
 
-// 3×3 stride-1, runtime dilation, 2×2 spatial register tile × 8 output channels.
-// Generalizes CONV3X3_CO8_SP2X2_S1D1_WGSL to dilation > 1 by sizing the shared
-// patch for the dilated span (32 + 2*dil per side) and striding tap reads by
-// `dil`. This is the d2..d5 route, replacing the 1×2 fallback
-// (CONV3X3_CO8_SP1X2) with the same 32-accumulator arithmetic intensity the
-// s1d1 tile already achieves. Smem: up to 42×42 = 1764 floats (d5).
-// dispatch: (ceil(Wout/32), ceil(Hout/32), ceil(Cout/8)).
-// params: [0]cout [1]cin [2]hin [3]win [4]hout [5]wout [6]pad_top [7]pad_left
-//         [8]use_bias [9]dil
 pub(crate) const CONV3X3_CO8_SP2X2_DIL_WGSL: &str = r#"
 var<workgroup> smem: array<f32, 1764>;   // up to PW * PW (PW = 32 + 2*dil, d5 → 42)
 var<workgroup> wmem: array<f32, 72>;     // 8 channels * 9 taps
@@ -1698,11 +1566,6 @@ fn main(
 }
 "#;
 
-// Same compute tile as CONV3X3_CO8_SP2X2_S1D1_WGSL, but interior tiles load the
-// 34×34 input patch through vec4 reads. With pad=1, the patch starts one column
-// before the 32-wide output tile, so the aligned vec4 base is shifted left and
-// the shared-memory row is padded to 37 floats. Edge tiles use scalar extraction
-// from vec4 storage and keep the original unshifted coordinates.
 pub(crate) const CONV3X3_CO8_SP2X2_S1D1_VEC4LOAD_WGSL: &str = r#"
 const PW: u32 = 34u;
 const PWV: u32 = 37u;
@@ -1902,10 +1765,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 5×5 conv computing four output channels per workgroup ──────────────
-//
-// Used by YOLO dilated blocks. Supports group=1, stride/pad/dilation variants.
-// Dispatch: (ceil(Wout/16), ceil(Hout/16), ceil(Cout/4)).
 pub(crate) const CONV5X5_COBLOCK4_WGSL: &str = r#"
 var<workgroup> smem: array<f32, 1296>;
 
@@ -2010,13 +1869,6 @@ fn main(
 }
 "#;
 
-// ── Tiled 5×5 conv computing eight output channels per workgroup ─────────────
-//
-// Same as the Co4 5×5 path, but amortizes each shared input patch over eight
-// output channels. This is aimed at the 96-channel dilated blocks that dominate
-// the current profile.
-//
-// Dispatch: (ceil(Wout/16), ceil(Hout/16), ceil(Cout/8)).
 pub(crate) const CONV5X5_COBLOCK8_WGSL: &str = r#"
 var<workgroup> smem: array<f32, 1296>;
 var<workgroup> wmem: array<f32, 200>;
@@ -2148,14 +2000,6 @@ fn main(
 }
 "#;
 
-// 5×5 stride-1 dilation-1 with 2×2 spatial register tiling × 8 output channels.
-// Mirrors CONV3X3_CO8_SP2X2_S1D1_WGSL exactly, extended to a 5×5 kernel.
-// Each thread accumulates 2×2 spatial × 8 ch = 32 values, 4× the arithmetic
-// intensity vs the scalar-output CONV5X5_COBLOCK8_WGSL.
-// Smem: 36×36 = 1296 floats (32 output + 4 halo = 36 each side for d1).
-// Wmem: 8 channels × 25 taps = 200 floats.
-// dispatch: (ceil(Wout/32), ceil(Hout/32), ceil(Cout/8)).
-// params: [0]cout [1]cin [2]hin [3]win [4]hout [5]wout [6]pad_top [7]pad_left [8]use_bias
 pub(crate) const CONV5X5_CO8_SP2X2_D1_WGSL: &str = r#"
 const PW5: u32 = 36u;  // 32 spatial + 4 halo (5x5 d1)
 
@@ -2332,16 +2176,6 @@ fn main(
 }
 "#;
 
-// 5×5 stride-1, runtime dilation, 2×2 spatial register tile × 8 output channels.
-// Generalizes CONV5X5_CO8_SP2X2_D1_WGSL to dilation > 1 by sizing the shared
-// patch for the dilated receptive span (32 + 4*dil per side) and striding the
-// tap reads by `dil`. The d1 variant keeps its hardcoded PW5=36 fast path; this
-// is the d2/d3 route (44×44 = 1936 smem max), giving the same 32-accumulator
-// arithmetic intensity the 1×2 fallback (CONV5X5_CO8_SP1X2) lacks.
-// Smem: up to 44×44 = 1936 floats (d3). Wmem: 8 channels × 25 taps = 200.
-// dispatch: (ceil(Wout/32), ceil(Hout/32), ceil(Cout/8)).
-// params: [0]cout [1]cin [2]hin [3]win [4]hout [5]wout [6]pad_top [7]pad_left
-//         [8]use_bias [9]dil
 pub(crate) const CONV5X5_CO8_SP2X2_DIL_WGSL: &str = r#"
 var<workgroup> smem5: array<f32, 1936>;   // up to PW * PW (PW = 32 + 4*dil, d3 → 44)
 var<workgroup> wmem5: array<f32, 200>;    // 8 channels * 25 taps
@@ -2521,13 +2355,6 @@ fn main(
 }
 "#;
 
-// 5×5 stride-1 1×2 spatial tile × 8 output channels.
-// Each thread accumulates 2 consecutive output columns × 8 channels = 16 values,
-// doubling arithmetic intensity vs the scalar CONV5X5_COBLOCK8_WGSL while keeping
-// 256 threads/workgroup for occupancy. Works for any dilation where
-// (16 + 4*dil) * (32 + 4*dil) ≤ 1296, i.e., d≤3.
-// Same params layout as CONV5X5_COBLOCK8_WGSL.
-// dispatch: (ceil(Wout/32), ceil(Hout/16), ceil(Cout/8)).
 pub(crate) const CONV5X5_CO8_SP1X2_WGSL: &str = r#"
 var<workgroup> smem: array<f32, 1296>;  // max 28*44=1232 for d3
 var<workgroup> wmem: array<f32, 200>;   // 8 * 25 taps
@@ -2680,12 +2507,6 @@ fn main(
 }
 "#;
 
-// 5×5 stride-1 2×1 spatial tile × 8 output channels.
-// YOLO-specific trial for the 96-channel 128×128 d2/d3 dilated blocks. It mirrors
-// CONV5X5_CO8_SP1X2_WGSL but computes two consecutive rows per thread instead of
-// two consecutive columns. Patch footprint is 40×24 for d2 and 44×28 for d3.
-// Same params layout as CONV5X5_COBLOCK8_WGSL.
-// dispatch: (ceil(Wout/16), ceil(Hout/32), ceil(Cout/8)).
 pub(crate) const CONV5X5_CO8_SP2X1_WGSL: &str = r#"
 var<workgroup> smem: array<f32, 1296>;
 var<workgroup> wmem: array<f32, 200>;
@@ -2831,11 +2652,6 @@ fn main(
 }
 "#;
 
-// 3×3 stride-1 1×2 spatial tile × 8 output channels.
-// Targets the dilated 3×3 blocks where the 2×2 spatial tile would exceed the
-// 1296-float shared-memory budget at d=5. Patch for d=5 is 26×42=1092.
-// params match CONV3X3_COBLOCK8_WGSL.
-// dispatch: (ceil(Wout/32), ceil(Hout/16), ceil(Cout/8)).
 pub(crate) const CONV3X3_CO8_SP1X2_WGSL: &str = r#"
 var<workgroup> smem: array<f32, 1296>;
 var<workgroup> wmem: array<f32, 72>;
@@ -2988,15 +2804,6 @@ fn main(
 }
 "#;
 
-// ── Depthwise 3×3 direct conv ────────────────────────────────────────────────
-//
-// One output element per invocation. This avoids the shared-memory/barrier
-// overhead of the generic tiled 3×3 shader for depthwise layers, where each
-// output channel only reads one input channel.
-//
-// params (11 x u32):
-//   [0]num_out [1]channels [2]hin [3]win [4]hout [5]wout
-//   [6]stride_h [7]stride_w [8]pad_top [9]pad_left [10]use_bias
 pub(crate) const DEPTHWISE3X3_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read>       wt     : array<f32>;
@@ -3051,9 +2858,6 @@ pub(crate) fn conv3x3_tile_patch_fits(plan: &Conv2dPlan) -> bool {
     patch_h * patch_w <= 1296
 }
 
-/// 3×3 stride-1 dilation-1 conv via the 2×2-spatial × 8-channel register tile.
-/// Test harness: mirrors the compiled-executor selection so the shader can be
-/// validated against the CPU reference.
 #[cfg(test)]
 pub(crate) async fn run_conv3x3_co8_sp2x2_s1d1(
     ctx: &GpuContext,
@@ -3105,9 +2909,6 @@ pub(crate) async fn run_conv3x3_co8_sp2x2_s1d1(
     Tensor::new(vec![1, cout, hout, wout], f32_from_bytes(&raw))
 }
 
-/// Stride-1 same-size 1×1 conv via the register-blocked GEMM kernel.
-/// Test harness: mirrors the compiled-executor selection so the shader can be
-/// validated against the CPU reference.
 #[cfg(test)]
 pub(crate) async fn run_conv1x1_gemm_s1(
     ctx: &GpuContext,
@@ -3162,9 +2963,6 @@ pub(crate) fn conv_out_usize(
     usize::try_from(v).context("conv output dimension is non-positive")
 }
 
-/// 5×5 stride-1, dilation 1..3, group-1 conv via the 2×2-spatial × 8-channel
-/// register tile. Test harness: mirrors the compiled-executor routing so tests
-/// can validate `CONV5X5_CO8_SP2X2_DIL_WGSL` against the CPU reference.
 #[cfg(test)]
 pub(crate) async fn run_conv5x5_co8_sp2x2_dil(
     ctx: &GpuContext,
@@ -3218,9 +3016,6 @@ pub(crate) async fn run_conv5x5_co8_sp2x2_dil(
     Tensor::new(vec![1, cout, hout, wout], f32_from_bytes(&raw))
 }
 
-/// 3×3 stride-1, dilation 1..5, group-1 conv via the 2×2-spatial × 8-channel
-/// register tile. Test harness: mirrors the compiled-executor routing for
-/// validation against the CPU reference.
 #[cfg(test)]
 pub(crate) async fn run_conv3x3_co8_sp2x2_dil(
     ctx: &GpuContext,
@@ -3281,7 +3076,6 @@ mod tests {
     use crate::vision::reference;
     use crate::vision::runtime::device::GpuContext;
 
-    // Deterministic pseudo-random fill in [-1, 1).
     fn fill(n: usize, seed: u64) -> Vec<f32> {
         let mut s = seed.wrapping_add(0x9E3779B97F4A7C15);
         (0..n)
@@ -3297,11 +3091,10 @@ mod tests {
     async fn check_5x5_dil(dil: i64) -> Result<()> {
         let ctx = match GpuContext::shared().await {
             Ok(c) => c,
-            Err(_) => return Ok(()), // no GPU adapter (e.g. CI) — skip
+            Err(_) => return Ok(()),
         };
-        // Sizes that exercise full interior tiles + edge tiles (not a multiple of 32).
         let (cin, cout, h, w) = (12usize, 16usize, 40usize, 37usize);
-        let pad = (dil * 2) as i64; // keep output size == input for 5×5 dilation d
+        let pad = (dil * 2) as i64;
         let plan = Conv2dPlan {
             group: 1,
             pads: [pad, pad, pad, pad],
@@ -3338,7 +3131,7 @@ mod tests {
             Err(_) => return Ok(()),
         };
         let (cin, cout, h, w) = (12usize, 16usize, 40usize, 37usize);
-        let pad = dil; // keep output size == input for 3×3 dilation d (pad = dil)
+        let pad = dil;
         let plan = Conv2dPlan {
             group: 1,
             pads: [pad, pad, pad, pad],
@@ -3448,7 +3241,6 @@ mod tests {
     #[test]
     fn conv1x1_gemm_matches_reference() {
         pollster::block_on(async {
-            // Vec4 path (cin and plane 4-aligned) and scalar path.
             check_1x1_gemm(16, 40, 40).await.unwrap();
             check_1x1_gemm(13, 39, 37).await.unwrap();
         });

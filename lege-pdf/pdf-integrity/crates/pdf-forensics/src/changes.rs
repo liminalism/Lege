@@ -1,19 +1,6 @@
-//! Per-revision object-change classification.
-//!
-//! Each logical revision's member sections declare a set of objects; this
-//! module classifies every declared object against the previous save's
-//! view of the same number — [`ObjectChangeKind::Added`],
-//! [`ObjectChangeKind::Redefined`], [`ObjectChangeKind::Freed`], or
-//! [`ObjectChangeKind::RepeatedIdentically`] — and attaches the evidence
-//! each classification rests on: where the save claims the object lives,
-//! the raw-byte and semantic hashes of the declared definition, the role
-//! the object plays, and the pages it serves.
-//!
-//! Classification itself is structural and runs in every mode. Hashes are
-//! parsed from the file bytes at each entry's declared location (see
-//! [`crate::hashes`]); roles and page associations come from the resolved
-//! latest view (see [`crate::roles`]) and degrade to
-//! [`ObjectRole::Unknown`] when the document did not open.
+//! Per-revision object-change classification against the previous save's view of each number.
+//! Classification is structural and runs in every mode; roles and pages come from the latest view
+//! and degrade to `ObjectRole::Unknown` when the document did not open.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,46 +16,23 @@ use crate::hashes::{ByteHashes, HashSources, LocationKey};
 use crate::revisions::membership;
 use crate::roles::{self, RoleMap};
 
-/// Everything the classifier needs beyond the grouped history.
 pub(crate) struct ChangeInputs<'a> {
-    /// The walked xref sections, newest first, with entries preserved.
     pub sections: &'a [XrefSectionFacts],
-    /// The whole file, for hashing declared definitions.
     pub bytes: &'a [u8],
-    /// Bytes of leading garbage before `%PDF`, for placing
-    /// header-relative offsets. `None` when no header was found.
     pub header_offset: Option<u64>,
-    /// Whether the first object is a `/Linearized` parameter dictionary.
     pub linearized: bool,
-    /// The fact layer's compiled-page font inventory, for roles.
     pub fonts: &'a [FontRecord],
-    /// The fact layer's compiled-page image inventory, for roles.
     pub images: &'a [ImageRecord],
-    /// The open document, when the run reached one. Roles, page
-    /// associations, and the resolved/unresolved distinction all need it;
-    /// without it every change reports [`ObjectRole::Unknown`].
     pub snapshot: Option<&'a DocumentSnapshot>,
 }
 
-/// What the previous save knew about one object number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PriorEntry {
-    /// The generation the previous save declared.
     generation: u16,
-    /// Where the previous save claimed the object lives.
     location: LocationKey,
-    /// The raw-byte hash of the previous save's declaration, when its
-    /// bytes could be established.
     raw: Option<String>,
 }
 
-/// Classify every member object of every logical revision, attach the
-/// per-revision changes to `history`, and build the reverse
-/// object-to-page map.
-///
-/// `history` must be the grouping of `inputs.sections` with
-/// `inputs.linearized`: membership is recomputed from the same inputs,
-/// so the changes land on the revisions whose sections declared them.
 pub(crate) fn attach_changes(history: &mut RevisionHistoryFacts, inputs: ChangeInputs<'_>) {
     let (members, _) = membership(inputs.sections, inputs.linearized);
     let resolved = inputs.snapshot.map(|snapshot| {
@@ -82,10 +46,6 @@ pub(crate) fn attach_changes(history: &mut RevisionHistoryFacts, inputs: ChangeI
     let mut object_pages: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
 
     for (member, revision) in members.iter().zip(history.revisions.iter_mut()) {
-        // The revision's declared objects: primary section first, then
-        // auxiliaries. A number declared twice in one save keeps its
-        // first declaration; hybrid saves are disjoint by construction,
-        // so a duplicate is a malformed section either way.
         let mut declared: BTreeMap<u32, &XrefEntryFacts> = BTreeMap::new();
         let mut sections = Vec::with_capacity(1 + member.auxiliaries.len());
         sections.push(member.primary);
@@ -98,9 +58,6 @@ pub(crate) fn attach_changes(history: &mut RevisionHistoryFacts, inputs: ChangeI
                 declared.entry(entry.id.number).or_insert(entry);
             }
         }
-        // Locations live as of this save — the previous saves' plus this
-        // save's own — for decoding object-stream members through the
-        // container definition this save actually sees.
         let mut live: BTreeMap<u32, LocationKey> = prior
             .iter()
             .map(|(&number, entry)| (number, entry.location))
@@ -155,7 +112,6 @@ pub(crate) fn attach_changes(history: &mut RevisionHistoryFacts, inputs: ChangeI
         .collect();
 }
 
-/// The location in this crate's terms, plus the reported form.
 fn translate_location(location: XrefEntryLocation) -> (LocationKey, ObjectLocationFacts) {
     match location {
         XrefEntryLocation::Offset(offset) => (
@@ -170,9 +126,6 @@ fn translate_location(location: XrefEntryLocation) -> (LocationKey, ObjectLocati
     }
 }
 
-/// Classify one declared entry against what the previous save knew about
-/// its number. `raw` is this save's raw-byte hash, when its bytes could
-/// be established.
 fn classify(
     previous: Option<&PriorEntry>,
     entry: &XrefEntryFacts,
@@ -192,17 +145,11 @@ fn classify(
         };
     }
     if matches!(previous.location, LocationKey::Free) {
-        // A freed number reused for a live object: the number is old,
-        // the definition is new.
         return ObjectChangeKind::Redefined;
     }
     let same_declaration =
         previous.generation == entry.id.generation && previous.location == location;
-    // Same file offset means same bytes: incremental updates append, so
-    // earlier bytes never change. A member's bytes instead live inside
-    // its container, which may itself have been redefined — only equal
-    // stored hashes prove the member identical, and unhashable members
-    // stay redefined rather than claimed identical.
+    // Same offset means same bytes (updates append); an object-stream member's container may be redefined, so only equal stored hashes prove identity.
     let same_bytes = match location {
         LocationKey::Offset(_) => true,
         LocationKey::InStream { .. } => previous.raw.is_some() && previous.raw.as_ref() == raw,
@@ -215,8 +162,6 @@ fn classify(
     }
 }
 
-/// The role and pages for one changed object number: the resolved
-/// latest view's answer, or unknown when the run never opened.
 fn role_and_pages(
     resolved: &Option<(&DocumentSnapshot, RoleMap)>,
     number: u32,
@@ -225,11 +170,11 @@ fn role_and_pages(
     let Some((snapshot, map)) = resolved else {
         return (ObjectRole::Unknown, Vec::new());
     };
-    let role = map.roles.get(&number).copied().unwrap_or_else(|| {
-        // Reached by no walk: other when it resolves at all, unknown
-        // when even that fails.
-        roles::default_role(snapshot, entry.id)
-    });
+    let role = map
+        .roles
+        .get(&number)
+        .copied()
+        .unwrap_or_else(|| roles::default_role(snapshot, entry.id));
     let pages = map.pages.get(&number).cloned().unwrap_or_default();
     (role, pages)
 }

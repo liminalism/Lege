@@ -1,44 +1,9 @@
-//! Post-signature change policy: DocMDP and FieldMDP compliance.
-//!
-//! A signature's introducing revision (see [`crate::byterange`]) divides the
-//! M2 save history into what the signer saw and what came after. This module
-//! lists the exact post-signature object changes — the M2 change records of
-//! every later revision, minus restated entries and first free declarations,
-//! which change nothing — and evaluates them against the DocMDP and FieldMDP
-//! policies the signature declares.
-//!
-//! The semantics in one paragraph: an approval signature (no DocMDP, no
-//! FieldMDP) constrains nothing, so its later revisions are the ordinary
-//! workflow and stay silent here — byte-range validity and revision text
-//! diffs already cover them. A certification policy whose later changes it
-//! permits is likewise silent: a permitted form fill is the expected
-//! workflow, not a review indicator, and the facts (revision list, signature
-//! association) still record it. Only forbidden changes — or a policy too
-//! malformed to evaluate — become findings: [`POST_SIGNATURE_REVISION`]
-//! states the structural observation (which later revisions changed which
-//! objects under which policy) and [`DOCMDP_POLICY_VIOLATION`] the policy
-//! judgement (which of those changes the policy forbids).
-//!
-//! What the evaluator knows: DocMDP `/P` 1–3 per ISO 32000 Table 254, and
-//! FieldMDP lock sets from `/Action` plus `/Fields`. Form-fill changes are
-//! the `/AcroForm` field tree (fields, widget kids, and one level of widget
-//! appearance streams) plus the `/AcroForm` dictionary itself; new signature
-//! objects are signing, permitted under DocMDP `/P` 2–3 and under any
-//! FieldMDP lock. Everything else — page dictionaries, content streams,
-//! fonts, images, metadata, non-field annotations (under `/P` 1–2), object
-//! deletions, and changes whose role cannot be established — is forbidden
-//! under a certification policy.
-//!
-//! Two honest gaps, both stated on the violation finding: page-dictionary
-//! bookkeeping for an otherwise permitted annotation or signature addition
-//! (the `/Annots` array the addition extends lives on a page dictionary
-//! whose redefinition reads as a content change) is not specially
-//! recognized, and FieldMDP `/P` is recorded but not evaluated. Catalog
-//! `/Perms` document locks are out of scope: only the policies the
-//! signature itself declares are evaluated.
-//!
-//! No cryptography lives here: only the policies the signatures claim and
-//! the object changes the later saves declare.
+//! Post-signature change policy: DocMDP (`/P` 1-3, ISO 32000 Table 254) and FieldMDP compliance.
+//! Approval signatures and permitted changes stay silent; only forbidden changes or an unevaluable
+//! policy become findings. Form fill = the `/AcroForm` field tree (plus one level of widget
+//! appearances) and dictionary; new signature objects are permitted under `/P` 2-3 and FieldMDP.
+//! Known gaps (stated on the finding): page-dictionary `/Annots` bookkeeping reads as a content
+//! change; FieldMDP `/P` is recorded, not evaluated; catalog `/Perms` is out of scope. No crypto here.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -53,16 +18,12 @@ use crate::document::{
 };
 use crate::report::{AnalysisMode, EvidenceStrength, Finding, FindingCode};
 
-/// Later revisions changed objects under a signature carrying a DocMDP or
-/// FieldMDP lock — either beyond what the policy permits, or under a policy
-/// too malformed to evaluate.
+/// Later revisions changed objects under a signature carrying a DocMDP or FieldMDP lock — either beyond what the policy permits, or under a policy too malformed to evaluate.
 pub const POST_SIGNATURE_REVISION: FindingCode = FindingCode::new("POST_SIGNATURE_REVISION");
 
-/// Post-signature object changes exceed the DocMDP or FieldMDP policy the
-/// signature declares.
+/// Post-signature object changes exceed the DocMDP or FieldMDP policy the signature declares.
 pub const DOCMDP_POLICY_VIOLATION: FindingCode = FindingCode::new("DOCMDP_POLICY_VIOLATION");
 
-/// What the violation finding cannot establish, carried on every one of them.
 const VIOLATION_LIMITATION: &str = "Permission is evaluated from the M2 object-change records \
     and latest-revision object roles: page-dictionary bookkeeping for an otherwise permitted \
     annotation or signature addition is not specially recognized, FieldMDP /P is recorded but \
@@ -70,12 +31,9 @@ const VIOLATION_LIMITATION: &str = "Permission is evaluated from the M2 object-c
     timestamp updates are not specially recognized. This finding says nothing about whether \
     the signature's cryptographic digest verifies.";
 
-/// Cap on form-tree nodes visited, so a cyclic or adversarial `/Kids` graph
-/// cannot make the walk run away. Matches the fact layer's own cap.
 const MAX_FORM_FIELDS: usize = 65_536;
 
-/// One object change from a revision later than a signature's introducing
-/// revision: the M2 change record plus which later save introduced it.
+/// One object change from a revision later than a signature's introducing revision: the M2 change record plus which later save introduced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostSignatureChange {
     /// Chronological index of the later revision that introduced the change.
@@ -83,8 +41,6 @@ pub struct PostSignatureChange {
     /// The changed object as `N G R`.
     pub object: String,
     /// How the later save's declaration relates to the previous save's.
-    /// Never [`ObjectChangeKind::RepeatedIdentically`]: a restated entry
-    /// changed nothing.
     pub change: ObjectChangeKind,
     /// The role the object plays in the latest view.
     pub role: ObjectRole,
@@ -92,16 +48,7 @@ pub struct PostSignatureChange {
     pub pages: Vec<u32>,
 }
 
-/// List the exact post-signature object changes for one signature: the M2
-/// change records of every revision later than its introducing revision.
-///
-/// Restated entries ([`ObjectChangeKind::RepeatedIdentically`]) are not
-/// changes and are skipped, as are first free declarations — a later save
-/// declaring free a number that was never live changes no object. A number
-/// freed after being live is a deletion and is listed.
-///
-/// Empty when revisions are unavailable, the signature's introducing
-/// revision is unknown, or no later save changed anything.
+/// List the exact post-signature object changes for one signature: the M2 change records of every revision later than its introducing revision.
 #[must_use]
 pub fn post_signature_changes(
     facts: &DocumentFacts,
@@ -113,9 +60,6 @@ pub fn post_signature_changes(
     let Some(signed) = signature.revision else {
         return Vec::new();
     };
-    // Whether each number is live as revisions are walked oldest first. A
-    // number appears at most once per revision, so checking before
-    // recording the current change reads the state the previous saves left.
     let mut live: BTreeMap<u32, bool> = BTreeMap::new();
     let mut post = Vec::new();
     for revision in &history.revisions {
@@ -144,18 +88,7 @@ pub fn post_signature_changes(
     post
 }
 
-/// Check every signed signature's later revisions against the DocMDP and
-/// FieldMDP policies it declares.
-///
-/// An approval signature (no policy) and a certification policy whose later
-/// changes it permits are both silent; only forbidden changes — or a policy
-/// too malformed to evaluate — become [`POST_SIGNATURE_REVISION`] and
-/// [`DOCMDP_POLICY_VIOLATION`] findings, in signature order with at most one
-/// pair per signature.
-///
-/// Never fails and never panics: unavailable signatures or revisions, an
-/// unknown introducing revision, and a document that cannot be reopened for
-/// the form-field walk all yield fewer findings, never an error.
+/// Check every signed signature's later revisions against the DocMDP and FieldMDP policies it declares.
 #[must_use]
 pub fn check_post_signature_policies(
     bytes: &[u8],
@@ -179,12 +112,8 @@ pub fn check_post_signature_policies(
             continue;
         }
         if signature.docmdp.is_none() && signature.fieldmdp.is_none() {
-            // Approval signature: later revisions are the ordinary workflow.
             continue;
         }
-        // Defensive: `changes` is non-empty only with a known revision, but
-        // the explanations below print it, so establish it rather than
-        // default it.
         let Some(signed) = signature.revision else {
             continue;
         };
@@ -240,18 +169,12 @@ pub fn check_post_signature_policies(
     findings
 }
 
-/// What one post-signature change means under one policy.
 enum ChangeVerdict {
-    /// The policy permits the change.
     Permitted,
-    /// The policy forbids the change, with why.
     Forbidden(String),
-    /// Permission could not be decided, with why. Never silently treated as
-    /// either of the above.
     Unestablished(String),
 }
 
-/// One post-signature change under a DocMDP permission.
 fn evaluate_docmdp(
     change: &PostSignatureChange,
     permission: DocMdpPermission,
@@ -299,9 +222,6 @@ fn evaluate_docmdp(
     }
 }
 
-/// Whether the changed object belongs to the form: the `/AcroForm` field
-/// tree, the `/AcroForm` dictionary itself, or a field widget's appearance
-/// stream. `None` when the walk never ran or the identity is unreadable.
 fn form_membership(form: Option<&FormInventory>, object: &str) -> Option<bool> {
     let inventory = form?;
     let number = change_number(object)?;
@@ -312,7 +232,6 @@ fn form_membership(form: Option<&FormInventory>, object: &str) -> Option<bool> {
     )
 }
 
-/// Why form membership could not be decided for one change.
 fn membership_unknown_reason(form: Option<&FormInventory>, object: &str) -> String {
     if form.is_none() {
         "form-field membership could not be established (the document could not be reopened \
@@ -326,18 +245,11 @@ fn membership_unknown_reason(form: Option<&FormInventory>, object: &str) -> Stri
     }
 }
 
-/// An established FieldMDP lock set: the action plus the field names it
-/// applies to (`None` for `/All`, which needs no list).
 struct LockSet {
-    /// Which fields the lock applies to.
     action: FieldMdpAction,
-    /// The qualified field names, for `/Include` and `/Exclude`.
     fields: Option<Vec<String>>,
 }
 
-/// The lock set of a FieldMDP policy, or `None` when it cannot be
-/// established: an absent or unrecognized `/Action`, or `/Include` /
-/// `/Exclude` without `/Fields`.
 fn lock_set(policy: &FieldMdpPolicyFacts) -> Option<LockSet> {
     let action = policy.action?;
     match action {
@@ -352,7 +264,6 @@ fn lock_set(policy: &FieldMdpPolicyFacts) -> Option<LockSet> {
     }
 }
 
-/// Why a FieldMDP lock set could not be established.
 fn fieldmdp_unestablished_reason(policy: &FieldMdpPolicyFacts) -> String {
     if policy.action.is_none() {
         "FieldMDP lock set is unestablished (/Action is missing or unrecognized)".to_owned()
@@ -363,7 +274,6 @@ fn fieldmdp_unestablished_reason(policy: &FieldMdpPolicyFacts) -> String {
     }
 }
 
-/// Whether the lock covers a field of this qualified name.
 fn locked(lock: &LockSet, name: &str) -> bool {
     let fields: &[String] = lock.fields.as_deref().unwrap_or(&[]);
     match lock.action {
@@ -373,9 +283,6 @@ fn locked(lock: &LockSet, name: &str) -> bool {
     }
 }
 
-/// One post-signature change under an established FieldMDP lock set: locked
-/// fields and everything outside form filling are forbidden; unlocked fields
-/// are permitted.
 fn evaluate_fieldmdp(
     change: &PostSignatureChange,
     lock: &LockSet,
@@ -438,8 +345,6 @@ fn evaluate_fieldmdp(
     }
 }
 
-/// Judge every change under one policy (`verdict`), recording the forbidden
-/// ones and the reasons permission could not be decided.
 fn sort_verdicts(
     changes: &[PostSignatureChange],
     verdict: impl Fn(&PostSignatureChange) -> ChangeVerdict,
@@ -455,8 +360,6 @@ fn sort_verdicts(
     }
 }
 
-/// Record a forbidden change, keeping the first reason when both policies
-/// forbid the same object.
 fn push_forbidden(
     forbidden: &mut Vec<(PostSignatureChange, String)>,
     change: &PostSignatureChange,
@@ -470,42 +373,25 @@ fn push_forbidden(
     }
 }
 
-/// Record an unestablished reason once.
 fn push_unique(reasons: &mut Vec<String>, reason: String) {
     if !reasons.iter().any(|known| known == &reason) {
         reasons.push(reason);
     }
 }
 
-/// What the `/AcroForm` field tree holds in the latest view: which objects
-/// are form filling when they change.
 #[derive(Debug, Default)]
 struct FormInventory {
-    /// Object numbers of the field tree: fields, sub-fields, and widget
-    /// kids alike. A field dictionary redefined to carry a new `/V` is the
-    /// form fill itself.
     fields: BTreeSet<u32>,
-    /// Qualified field names (`a.b.c` from `/T` partial names) by object
-    /// number, when every level on the path carried a readable name.
     names: BTreeMap<u32, String>,
-    /// The `/AcroForm` dictionary's own object number, when indirect.
     acroform: Option<u32>,
-    /// Appearance streams reachable from field widgets' `/AP`: filling a
-    /// form regenerates these, so they are form filling, not smuggled
-    /// content.
     appearances: BTreeSet<u32>,
 }
 
-/// Reopen the document for the form-field walk, exactly as the audit opened
-/// it. `None` when the reopen fails; the caller degrades to unestablished
-/// rather than guessing.
 fn open_snapshot(bytes: &[u8], password: Option<&str>) -> Option<DocumentSnapshot> {
     let source: Arc<dyn PdfSource> = Arc::new(OwnedBytesSource::new(bytes.to_vec()));
     DocumentSnapshot::open_with_password(source, DocumentLimits::default(), password).ok()
 }
 
-/// Walk the `/AcroForm` field tree for membership, qualified names, and
-/// widget appearance streams.
 fn form_inventory(snapshot: &DocumentSnapshot) -> FormInventory {
     let mut walk = FieldWalk {
         snapshot,
@@ -549,22 +435,15 @@ fn form_inventory(snapshot: &DocumentSnapshot) -> FormInventory {
     walk.inventory
 }
 
-/// The state of one `/AcroForm` field-tree walk.
 struct FieldWalk<'a> {
-    /// The open document.
     snapshot: &'a DocumentSnapshot,
-    /// Resolver context for the walk.
     ctx: ParseContext,
-    /// The inventory being built.
     inventory: FormInventory,
-    /// Field identities already visited: the cycle guard.
     visited: HashSet<ObjectId>,
-    /// Nodes visited: the runaway guard.
     seen: usize,
 }
 
 impl FieldWalk<'_> {
-    /// Resolve a possibly-indirect value to its target object.
     fn resolve(&mut self, value: &PdfObject) -> Option<Arc<PdfObject>> {
         match value {
             PdfObject::Reference(id) => self
@@ -576,8 +455,6 @@ impl FieldWalk<'_> {
         }
     }
 
-    /// One field-tree node: an array of fields, or a field dictionary whose
-    /// `/T` extends the qualified name and whose `/Kids` recurse.
     fn node(&mut self, node: &PdfObject, id: Option<ObjectId>, prefix: String) {
         if self.seen >= MAX_FORM_FIELDS {
             return;
@@ -625,15 +502,12 @@ impl FieldWalk<'_> {
         }
     }
 
-    /// A dictionary entry resolved to its target object, when the key exists
-    /// and the value resolves.
     fn named(&mut self, dict: &Dictionary, key: &[u8]) -> Option<Arc<PdfObject>> {
         let key = self.snapshot.names().lookup(key)?;
         let value = dict.get(key)?;
         self.resolve(value)
     }
 
-    /// A field dictionary's `/T` partial name, resolved and decoded lossy.
     fn partial_name(&mut self, dict: &Dictionary) -> Option<String> {
         let resolved = self.named(dict, b"T")?;
         match resolved.as_ref() {
@@ -642,8 +516,6 @@ impl FieldWalk<'_> {
         }
     }
 
-    /// Object numbers reachable from a widget's `/AP` dictionary: appearance
-    /// streams, plus one level of appearance-state subdictionaries.
     fn appearances(&mut self, appearance: &PdfObject) {
         let Some(dict) = appearance.as_dict() else {
             return;
@@ -668,12 +540,10 @@ impl FieldWalk<'_> {
     }
 }
 
-/// The object number of a change record's `N G R` identity.
 fn change_number(identity: &str) -> Option<u32> {
     identity.split_whitespace().next()?.parse().ok()
 }
 
-/// The `/P` number behind a permission.
 fn permission_p(permission: DocMdpPermission) -> i64 {
     match permission {
         DocMdpPermission::NoChanges => 1,
@@ -682,7 +552,6 @@ fn permission_p(permission: DocMdpPermission) -> i64 {
     }
 }
 
-/// What a DocMDP permission allows, as a noun phrase.
 fn docmdp_allows(permission: DocMdpPermission) -> &'static str {
     match permission {
         DocMdpPermission::NoChanges => "no changes",
@@ -693,7 +562,6 @@ fn docmdp_allows(permission: DocMdpPermission) -> &'static str {
     }
 }
 
-/// The role as a noun: `contents`, `annotation`, and so on.
 fn role_name(role: ObjectRole) -> &'static str {
     match role {
         ObjectRole::Page => "page",
@@ -708,8 +576,6 @@ fn role_name(role: ObjectRole) -> &'static str {
     }
 }
 
-/// The change kind as a verb. Restated entries never reach a post-signature
-/// list, but the phrase exists so the arm names rather than panics.
 fn kind_name(kind: ObjectChangeKind) -> &'static str {
     match kind {
         ObjectChangeKind::Added => "added",
@@ -719,9 +585,6 @@ fn kind_name(kind: ObjectChangeKind) -> &'static str {
     }
 }
 
-/// The policies one signature declares, as a noun phrase: `DocMDP P=2 (only
-/// form filling and signing)` and/or `FieldMDP (fields ["a"] locked)`, with
-/// unestablished policies named as such.
 fn policy_summary(signature: &SignatureFacts) -> String {
     let mut parts = Vec::new();
     if let Some(policy) = &signature.docmdp {
@@ -740,7 +603,6 @@ fn policy_summary(signature: &SignatureFacts) -> String {
     parts.join(" and ")
 }
 
-/// The FieldMDP lock as a noun phrase.
 fn fieldmdp_summary(policy: &FieldMdpPolicyFacts) -> String {
     match (policy.action, policy.fields.as_deref()) {
         (Some(FieldMdpAction::All), _) => "FieldMDP (all fields locked)".to_owned(),
@@ -754,8 +616,6 @@ fn fieldmdp_summary(policy: &FieldMdpPolicyFacts) -> String {
     }
 }
 
-/// The post-signature changes grouped by later revision: `rev 1: 11 0 R
-/// redefined (contents), 12 0 R added (other); rev 2: ...`.
 fn describe_changes(changes: &[PostSignatureChange]) -> String {
     describe_grouped(changes, |change| {
         format!(
@@ -767,9 +627,6 @@ fn describe_changes(changes: &[PostSignatureChange]) -> String {
     })
 }
 
-/// The forbidden changes grouped by later revision, each with its reason:
-/// `rev 1: 11 0 R redefined (contents): page content changes are not
-/// permitted under DocMDP P=2`.
 fn describe_forbidden(forbidden: &[(PostSignatureChange, String)]) -> String {
     let changes: Vec<PostSignatureChange> =
         forbidden.iter().map(|(change, _)| change.clone()).collect();
@@ -793,7 +650,6 @@ fn describe_forbidden(forbidden: &[(PostSignatureChange, String)]) -> String {
     })
 }
 
-/// Group revision-ordered changes as `rev N: item, item; rev M: item`.
 fn describe_grouped(
     changes: &[PostSignatureChange],
     mut item: impl FnMut(&PostSignatureChange) -> String,
@@ -817,8 +673,6 @@ fn describe_grouped(
     parts.join("; ")
 }
 
-/// The structural observation: which later revisions changed which objects
-/// under which policy.
 fn explain_post(
     signature: &SignatureFacts,
     name: &str,
@@ -839,7 +693,6 @@ fn explain_post(
     out
 }
 
-/// The policy judgement: which post-signature changes the policy forbids.
 fn explain_violation(
     signature: &SignatureFacts,
     name: &str,

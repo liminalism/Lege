@@ -42,7 +42,6 @@ fn a_folder_opens_on_the_book_manager_and_is_remembered() {
     std::env::set_var("LIMINAL_ANNOTATOR_CONFIG_DIR", cfg_dir.path());
     let mut buf = WindowBuffer::new(1000, 700);
 
-    // Nothing to open: the start screen.
     let mut shell = Shell::new(ShellConfig::default());
     assert!(shell.app().is_none());
     shell.render(&mut buf, Scale::ONE);
@@ -69,18 +68,15 @@ fn a_folder_opens_on_the_book_manager_and_is_remembered() {
         &std::path::absolute(&project).unwrap()
     ));
 
-    // Dropping the same folder again: nothing new, so no import.
     shell.on_file_drop(data.path().to_path_buf());
     assert!(!shell.importing());
     assert!(shell.app().is_some_and(|a| a.books_showing()));
 
-    // A plain start reopens the last project.
     drop(shell);
     let mut shell = Shell::new(ShellConfig::default());
     assert!(shell.app().is_some_and(|a| a.books_showing()));
     shell.render(&mut buf, Scale::ONE);
 
-    // A folder with nothing usable is an error on the start screen, not a crash.
     let empty = tempfile::tempdir().unwrap();
     shell.on_file_drop(empty.path().to_path_buf());
     settle(&mut shell, &mut buf);

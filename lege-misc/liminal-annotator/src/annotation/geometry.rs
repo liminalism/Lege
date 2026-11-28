@@ -30,7 +30,6 @@ impl Box2 {
         Box2 { x0, y0, x1, y1 }
     }
 
-    /// The box spanned by two arbitrary corners.
     pub fn from_corners(a: Point, b: Point) -> Box2 {
         Box2 {
             x0: a.x.min(b.x),
@@ -79,8 +78,6 @@ impl Box2 {
         if union <= 0.0 { 0.0 } else { inter / union }
     }
 
-    /// Clamp into `[0, w] × [0, h]`. May return an invalid (empty) box if the
-    /// box lies entirely outside; callers validate afterwards.
     pub fn clamp_to(&self, w: f64, h: f64) -> Box2 {
         Box2 {
             x0: self.x0.clamp(0.0, w),
@@ -94,7 +91,6 @@ impl Box2 {
         Box2::new(self.x0 + dx, self.y0 + dy, self.x1 + dx, self.y1 + dy)
     }
 
-    /// Exact-enough geometric equality for "was this edited?".
     pub fn approx_eq(&self, other: &Box2, eps: f64) -> bool {
         (self.x0 - other.x0).abs() <= eps
             && (self.y0 - other.y0).abs() <= eps
@@ -118,26 +114,13 @@ impl Handle {
     }
 }
 
-/// Which handle a pointer at `p` grabs on box `b`, with `slop` the
-/// half-width of the invisible hit band around the outline (all in the same
-/// coordinate system — the application passes *screen* coordinates so the
-/// band is the same physical size at every zoom).
-///
-/// The whole perimeter is a target: the left half of the top edge moves the
-/// top-left corner, the right half the top-right corner, and so on. Where two
-/// edge bands overlap the closest edge wins. On a box too small for the bands
-/// to leave an interior, the band shrinks on the inside to a third of the
-/// box, so a narrow paragraph can still be moved.
+// `p` and `slop` are screen px, so the band keeps its physical size at any zoom; the inward band is capped at a third of the box.
 pub fn hit_box(b: Box2, p: Point, slop: f64) -> Option<Handle> {
     hit_box_scored(b, p, slop).map(|(_, h)| h)
 }
 
-/// [`hit_box`] plus the distance to the grabbed edge (0 for `Move`), so
-/// overlapping boxes can be ranked.
 pub fn hit_box_scored(b: Box2, p: Point, slop: f64) -> Option<(f64, Handle)> {
     let inside = b.contains(p);
-    // Inward slop: never more than a third of the box, so the middle third
-    // of any box remains a Move target.
     let in_slop_x = slop.min(b.width() / 3.0);
     let in_slop_y = slop.min(b.height() / 3.0);
     let in_x = p.x >= b.x0 - slop && p.x <= b.x1 + slop;
@@ -232,21 +215,14 @@ pub fn hit_box_scored(b: Box2, p: Point, slop: f64) -> Option<(f64, Handle)> {
     }
 }
 
-/// Constraints a drag is applied under, in image pixels.
 #[derive(Clone, Copy, Debug)]
 pub struct DragLimits {
-    /// Smallest width/height a resize may produce. A drag that crosses the
-    /// opposite edge stops here instead of flipping the box.
     pub min_size: f64,
-    /// Image bounds; boxes never leave `[0, w] × [0, h]`.
     pub bounds_w: f64,
     pub bounds_h: f64,
 }
 
-/// The preview geometry for a drag of `handle`, computed from the *original*
-/// box and the total pointer displacement since the press. Recomputing from
-/// the original every move (never from the previous preview) means no drift
-/// accumulates however many events a gesture produces.
+// Always from the original box plus the total delta, never from the previous preview (no drift).
 pub fn apply_drag(original: Box2, handle: Handle, delta: Point, limits: DragLimits) -> Box2 {
     let DragLimits {
         min_size,
@@ -287,9 +263,6 @@ pub fn apply_drag(original: Box2, handle: Handle, delta: Point, limits: DragLimi
     }
 }
 
-/// Alt-resize: only the edge nearest the press moves (the other axis of the
-/// grabbed corner stays put). `axis_x` selects whether the vertical (x) edge
-/// or the horizontal (y) edge moves.
 pub fn apply_edge_drag(
     original: Box2,
     handle: Handle,
@@ -305,8 +278,7 @@ pub fn apply_edge_drag(
     apply_drag(original, handle, d, limits)
 }
 
-/// Stretch a box from a `source_w × source_h` image to `target_w × target_h`
-/// (Lege's contract: the page is stretched to a square, not letterboxed).
+// Lege's contract: the page is stretched to the square target, not letterboxed.
 pub fn stretch_box(
     original: Box2,
     source_w: u32,
@@ -330,7 +302,6 @@ pub fn coco_xywh(b: Box2) -> [f64; 4] {
     [b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0]
 }
 
-/// The box as a closed rectangle polygon, COCO `segmentation` style.
 pub fn coco_polygon(b: Box2) -> Vec<f64> {
     vec![b.x0, b.y0, b.x1, b.y0, b.x1, b.y1, b.x0, b.y1]
 }
@@ -381,7 +352,6 @@ mod tests {
 
     #[test]
     fn narrow_box_keeps_a_move_target() {
-        // 6 px wide on screen: bands of 8 px would swallow the interior.
         let b = Box2::new(100.0, 100.0, 106.0, 400.0);
         assert_eq!(
             hit_box(b, Point::new(103.0, 250.0), 8.0),

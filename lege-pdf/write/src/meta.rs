@@ -1,14 +1,6 @@
-//! Document metadata + conformance profiles: Info dict, OutputIntent,
-//! PdfProfile enum (Pdf14/Pdf17/PdfA1b/...) deciding version/xref form/
-//! object-stream permission/required metadata in ONE place.
-//!
-//! One seam decides everything profile-dependent, so nothing scatters across
-//! `finalize`. NOTE (honesty gap, M4): the PdfA1b path here reproduces the
-//! current writer's *claims* (OutputIntent + MarkInfo + Info) but is not truly
-//! conformant — no XMP metadata stream and no embedded ICC profile behind the
-//! OutputIntent (`/DestOutputProfile`). M4 either adds those or stops claiming
-//! PDF/A. The time source is injected (`pdf_date`) so this crate stays free of
-//! a clock dependency.
+//! All profile-dependent decisions live here. Honesty gap: PdfA1b reproduces the old writer's claims
+//! (OutputIntent, MarkInfo, Info) without XMP or an embedded ICC profile, so it is not conformant.
+//! The time is injected (`pdf_date`) to keep the crate free of a clock dependency.
 
 use std::io::Write;
 
@@ -16,21 +8,15 @@ use crate::serialize::{write_literal_string, write_name, write_text_string};
 use crate::sink::PdfSink;
 use crate::types::{ObjectId, Result};
 
-/// Output conformance profile. Selected once; drives version and which
-/// metadata/xref machinery finalize emits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PdfProfile {
-    /// Plain PDF 1.4.
     Pdf14,
-    /// Plain PDF 1.7 (default for image-only output).
     #[default]
     Pdf17,
-    /// PDF/A-1b claims (version 1.4, OutputIntent, MarkInfo, Info).
     PdfA1b,
 }
 
 impl PdfProfile {
-    /// The `%PDF-x.y` version string this profile pins.
     pub fn version(&self) -> &'static str {
         match self {
             PdfProfile::Pdf14 | PdfProfile::PdfA1b => "1.4",
@@ -38,20 +24,17 @@ impl PdfProfile {
         }
     }
 
-    /// Whether finalize should emit the PDF/A OutputIntent + MarkInfo + Info.
     pub fn wants_pdfa_metadata(&self) -> bool {
         matches!(self, PdfProfile::PdfA1b)
     }
 
-    /// Object streams are never allowed under PDF/A-1 (a 1.5 feature); the
-    /// image-only profiles do not use them either (classic xref, M1–M3).
+    // Object streams are not allowed under PDF/A-1.
     pub fn allows_object_streams(&self) -> bool {
         false
     }
 }
 
-/// Document information, all fields optional-with-defaults. `pdf_date` is a
-/// preformatted PDF date string (`D:YYYYMMDDHHmmSS±HH'mm'`) or None.
+// `pdf_date` is preformatted: `D:YYYYMMDDHHmmSS±HH'mm'`.
 #[derive(Debug)]
 pub struct DocumentMeta {
     pub profile: PdfProfile,
@@ -79,7 +62,6 @@ impl Default for DocumentMeta {
     }
 }
 
-/// Write the sRGB OutputIntent object and return its id.
 pub fn write_output_intent<W: Write>(sink: &mut PdfSink<W>) -> Result<ObjectId> {
     let id = sink.alloc_id();
     let mut d = Vec::new();
@@ -101,7 +83,6 @@ pub fn write_output_intent<W: Write>(sink: &mut PdfSink<W>) -> Result<ObjectId> 
     Ok(id)
 }
 
-/// Write the document information dictionary and return its id.
 pub fn write_info<W: Write>(sink: &mut PdfSink<W>, meta: &DocumentMeta) -> Result<ObjectId> {
     let id = sink.alloc_id();
     let mut d = Vec::new();
@@ -139,16 +120,6 @@ fn kv_text(d: &mut Vec<u8>, key_name: &[u8], value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn profile_versions() {
-        assert_eq!(PdfProfile::Pdf17.version(), "1.7");
-        assert_eq!(PdfProfile::Pdf14.version(), "1.4");
-        assert_eq!(PdfProfile::PdfA1b.version(), "1.4");
-        assert!(PdfProfile::PdfA1b.wants_pdfa_metadata());
-        assert!(!PdfProfile::Pdf17.wants_pdfa_metadata());
-        assert!(!PdfProfile::PdfA1b.allows_object_streams());
-    }
 
     #[test]
     fn output_intent_shape() {

@@ -1,6 +1,3 @@
-// params layout (8 x u32):
-//   [0] num_elems (this slice)
-//   [1] inner_stride  [2] local_axis_size  [3] axis_offset  [4] total_axis_size
 pub(crate) const CONCAT_SLICE_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       src    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> dst    : array<f32>;

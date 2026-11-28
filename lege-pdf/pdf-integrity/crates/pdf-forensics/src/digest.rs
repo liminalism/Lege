@@ -1,36 +1,8 @@
-//! CMS digest verification over signature `/ByteRange`s (M4 crypto layer).
-//!
-//! Layer one ([`crate::byterange`]) asks whether a signature's claimed ranges
-//! are well-formed and end where their own save ends. This layer asks the next
-//! question: does the content those ranges cover hash to the digest the CMS
-//! `SignedData` in `/Contents` claims? It parses the CMS with the RustCrypto
-//! stack (`cms` for `SignedData`, `x509-cert` for certificates, `sha2` for the
-//! digest — see `@audit.decision.crypto-crate-choice`), reports signer
-//! identity, certificate validity windows, and structural issuer chaining, and
-//! keeps the five signature statuses separate:
-//!
-//! * digest valid ([`DigestValidity`]) — computed here,
-//! * certificate trusted ([`TrustStatus`]) — explicitly [`TrustStatus::Unevaluated`]
-//!   in M4; trust-anchor validation is follow-up work, never an implied claim,
-//! * certificate time-valid ([`TimeValidity`]) — the signer certificate's
-//!   window evaluated at verification time,
-//! * later revision present — [`crate::docmdp::post_signature_changes`],
-//! * later change permitted — [`crate::docmdp::check_post_signature_policies`].
-//!
-//! Timestamp tokens are reported by presence only ([`SignatureDigestFacts::timestamp_present`]);
-//! TSA-chain verification is explicitly [`TimestampStatus::Unevaluated`] per the
-//! decision. RSA/ECDSA signature math over the signed attributes is likewise
-//! out of M4: a [`DigestValidity::Valid`] digest means the covered bytes match
-//! what the CMS claims, not that the CMS itself is authentic. A
-//! [`DigestValidity::Mismatch`] proves the covered bytes changed after the CMS
-//! was built.
-//!
-//! Verification never fails and never panics: unparseable CMS, unsupported
-//! digest algorithms, missing attributes, and out-of-bounds ranges all degrade
-//! to [`DigestValidity::Unestablished`] (or
-//! [`DigestValidity::UnsupportedAlgorithm`]) with a reason, and trust and
-//! timestamp stay explicitly unevaluated. Only a proven mismatch becomes a
-//! [`SIGNATURE_DIGEST_MISMATCH`] finding.
+//! CMS digest verification over signature `/ByteRange`s (RustCrypto `cms`/`x509-cert`/`sha2`).
+//! Keep the five statuses separate: digest validity, trust (always `Unevaluated` for now, never
+//! implied), certificate time validity, later revision present, later change permitted. TSA chains
+//! and RSA/ECDSA math are not evaluated: `Valid` means the bytes match the CMS, not that the CMS is
+//! authentic. Never fails or panics: problems degrade to `Unestablished`; only a proven mismatch is a finding.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -48,21 +20,15 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use crate::document::{ByteRangeValidity, DocumentFacts, SignatureFacts};
 use crate::report::{AnalysisMode, EvidenceStrength, Finding, FindingCode};
 
-/// The CMS content digest over a signature's `/ByteRange` does not match the
-/// `messageDigest` the CMS claims: the covered bytes changed after signing.
+/// The CMS content digest over a signature's `/ByteRange` does not match the `messageDigest` the CMS claims: the covered bytes changed after signing.
 pub const SIGNATURE_DIGEST_MISMATCH: FindingCode = FindingCode::new("SIGNATURE_DIGEST_MISMATCH");
 
-/// OID of the `id-aa-signatureTimeStampToken` unsigned attribute (RFC 3161
-/// token carried in CMS). Compared as a string because `const-oid` 0.9 carries
-/// no symbol for it.
 const TIMESTAMP_TOKEN_OID: &str = "1.2.840.113549.1.9.16.2.14";
 
-/// Why trust is never evaluated in M4, carried on every digest report.
 const TRUST_DETAIL: &str = "M4 does not evaluate certificate trust anchors; chain \
     validation to a trust store is follow-up work per the crypto-crate decision, and no \
     claim about trust is made here.";
 
-/// Why timestamp verification is never evaluated in M4, with presence noted.
 const TIMESTAMP_ABSENT_DETAIL: &str = "no signature timestamp token is present; TSA-chain \
     verification is follow-up work per the crypto-crate decision and is not attempted.";
 
@@ -78,12 +44,9 @@ pub enum DigestValidity {
     Valid,
     /// The computed digest differs: the covered bytes changed.
     Mismatch,
-    /// No claim is made: unparseable CMS, missing attributes, malformed
-    /// ranges, or another gap spelled out in
-    /// [`SignatureDigestFacts::digest_detail`].
+    /// No claim is made: unparseable CMS, missing attributes, malformed ranges, or another gap spelled out in [`SignatureDigestFacts::digest_detail`].
     Unestablished,
-    /// The signer's digest algorithm is not SHA-256/384/512. The CMS is
-    /// parsed and identity is still reported; only the comparison is skipped.
+    /// The signer's digest algorithm is not SHA-256/384/512.
     UnsupportedAlgorithm,
 }
 
@@ -97,8 +60,7 @@ pub enum TimeValidity {
     Expired,
     /// Verification time precedes `not_before`.
     NotYetValid,
-    /// No claim is made: no signer certificate was matched, or the window
-    /// could not be read.
+    /// No claim is made: no signer certificate was matched, or the window could not be read.
     Unestablished,
 }
 
@@ -106,8 +68,7 @@ pub enum TimeValidity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustStatus {
-    /// Explicitly not evaluated in M4: chain validation to a trust store is
-    /// follow-up work, and this status must never be read as trusted.
+    /// Explicitly not evaluated in M4: chain validation to a trust store is follow-up work, and this status must never be read as trusted.
     Unevaluated,
 }
 
@@ -115,8 +76,7 @@ pub enum TrustStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimestampStatus {
-    /// Explicitly not evaluated in M4: TSA-chain verification is follow-up
-    /// work, whether or not a token is present.
+    /// Explicitly not evaluated in M4: TSA-chain verification is follow-up work, whether or not a token is present.
     Unevaluated,
 }
 
@@ -148,10 +108,7 @@ pub struct IssuerLinkFacts {
     pub self_issued: bool,
 }
 
-/// Structural issuer chaining: distinguished-name linkage only, never
-/// signature verification. A `complete` chain means every certificate's issuer
-/// matches some carried subject (or is self-issued); it says nothing about
-/// whether any signature verifies or any anchor is trusted.
+/// Structural issuer chaining by distinguished name only; says nothing about signature validity or trust.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IssuerChainFacts {
     /// One link per carried X.509 certificate, in CMS order.
@@ -165,8 +122,7 @@ pub struct IssuerChainFacts {
 /// The single CMS signer: identity plus the digest it claims.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignerDigestFacts {
-    /// Who signed: the matched certificate's subject, or the raw
-    /// issuer-and-serial / key-identifier when no certificate matched.
+    /// Who signed: the matched certificate's subject, or the raw issuer-and-serial / key-identifier when no certificate matched.
     pub identity: String,
     /// Issuer distinguished name from an issuer-and-serial sid, when present.
     pub issuer: Option<String>,
@@ -175,13 +131,10 @@ pub struct SignerDigestFacts {
     /// Digest algorithm name (`sha256`, `sha384`, `sha512`), when recognized.
     pub digest_algorithm: Option<String>,
     /// Claimed signing time from the signed attributes, verbatim rendering.
-    /// A claim by the signer, not an observation; unused by validity.
     pub signing_time: Option<String>,
 }
 
-/// M4 crypto report for one signature: digest comparison, signer identity,
-/// certificate windows, and structural chaining — with trust and timestamp
-/// verification as explicit unevaluated states.
+/// M4 crypto report for one signature: digest comparison, signer identity, certificate windows, and structural chaining — with trust and timestamp verification as explicit unevaluated states.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignatureDigestFacts {
     /// Whether the computed `/ByteRange` digest matches the CMS claim.
@@ -204,8 +157,7 @@ pub struct SignatureDigestFacts {
     pub trust: TrustStatus,
     /// Why trust is unevaluated.
     pub trust_detail: String,
-    /// Time validity of the matched signer certificate, or
-    /// [`TimeValidity::Unestablished`] when no certificate matched.
+    /// Time validity of the matched signer certificate, or [`TimeValidity::Unestablished`] when no certificate matched.
     pub time_validity: TimeValidity,
     /// Whether any signer carries a timestamp-token unsigned attribute.
     pub timestamp_present: bool,
@@ -216,15 +168,6 @@ pub struct SignatureDigestFacts {
 }
 
 /// Verify one signature's CMS digest over the original PDF bytes.
-///
-/// `covered` and `byte_range_validity` come from the signature's structural
-/// facts; `cms_der` is the raw `/Contents` bytes (zero padding tolerated).
-/// Ranges are re-checked against `pdf_bytes` here rather than trusted from the
-/// tolerant parse, per the strict-parse decision.
-///
-/// Never fails and never panics: every gap degrades to
-/// [`DigestValidity::Unestablished`] or
-/// [`DigestValidity::UnsupportedAlgorithm`] with a reason.
 #[must_use]
 pub fn verify_signature_digest(
     pdf_bytes: &[u8],
@@ -339,15 +282,6 @@ pub fn verify_signature_digest(
     facts
 }
 
-/// Attach M4 crypto reports to every signed signature.
-///
-/// Opens the document exactly as the audit opened it, extracts each
-/// signature's `/Contents` via its field/value object identity, and verifies
-/// the digest over the original bytes. Signatures whose bytes cannot be
-/// reached keep `crypto` as `None`; unparseable CMS becomes an explicit
-/// [`DigestValidity::Unestablished`] report, never a silent gap.
-///
-/// Never fails and never panics.
 pub(crate) fn attach_crypto(
     pdf_bytes: &[u8],
     password: Option<&str>,
@@ -378,12 +312,7 @@ pub(crate) fn attach_crypto(
     }
 }
 
-/// Emit a [`SIGNATURE_DIGEST_MISMATCH`] finding for every signature whose
-/// digest provably mismatches.
-///
-/// Unestablished and unsupported digests are facts, not findings: only a
-/// computed comparison that disagrees becomes a cryptographic fact. Never
-/// fails and never panics.
+/// Emit a [`SIGNATURE_DIGEST_MISMATCH`] finding for every signature whose digest provably mismatches.
 #[must_use]
 pub fn check_signature_digests(facts: &DocumentFacts) -> Vec<Finding> {
     let Some(inventory) = facts.signatures.value() else {
@@ -420,8 +349,6 @@ pub fn check_signature_digests(facts: &DocumentFacts) -> Vec<Finding> {
     findings
 }
 
-/// Parse `/Contents` as CMS `SignedData`, tolerating the zero padding a PDF
-/// signer leaves after the DER in an oversized `/Contents` hole.
 fn parse_signed_data(cms_der: &[u8]) -> Option<cms::signed_data::SignedData> {
     if let Some(data) = parse_exact(cms_der) {
         return Some(data);
@@ -433,7 +360,6 @@ fn parse_signed_data(cms_der: &[u8]) -> Option<cms::signed_data::SignedData> {
     parse_exact(trimmed)
 }
 
-/// Parse exactly these bytes as `ContentInfo` wrapping `SignedData`.
 fn parse_exact(bytes: &[u8]) -> Option<cms::signed_data::SignedData> {
     if bytes.is_empty() {
         return None;
@@ -445,7 +371,6 @@ fn parse_exact(bytes: &[u8]) -> Option<cms::signed_data::SignedData> {
     info.content.decode_as().ok()
 }
 
-/// Strip trailing zero bytes left by an oversized `/Contents` hole.
 fn trim_padding(bytes: &[u8]) -> &[u8] {
     let mut end = bytes.len();
     while end > 0 {
@@ -458,7 +383,6 @@ fn trim_padding(bytes: &[u8]) -> &[u8] {
     bytes.get(..end).unwrap_or(&[])
 }
 
-/// Digest algorithm name for a CMS digest OID, when M4 supports it.
 fn digest_name(oid: &der::asn1::ObjectIdentifier) -> Option<&'static str> {
     if *oid == rfc5912::ID_SHA_256 {
         Some("sha256")
@@ -471,9 +395,7 @@ fn digest_name(oid: &der::asn1::ObjectIdentifier) -> Option<&'static str> {
     }
 }
 
-/// Hash the covered runs in `/ByteRange` order. `None` when any run escapes
-/// the file: the independent bounds re-check the strict-parse decision
-/// requires.
+// None when any run escapes the file: the independent bounds re-check the strict-parse decision requires.
 fn hash_covered(
     pdf_bytes: &[u8],
     covered: &[crate::document::ByteRangeSpan],
@@ -509,8 +431,6 @@ fn hash_covered(
     }
 }
 
-/// The `messageDigest` octets from the signed attributes, when present and
-/// well-formed.
 fn message_digest_of(signer: &cms::signed_data::SignerInfo) -> Option<Vec<u8>> {
     let attrs = signer.signed_attrs.as_ref()?;
     let attr = attrs
@@ -521,7 +441,6 @@ fn message_digest_of(signer: &cms::signed_data::SignerInfo) -> Option<Vec<u8>> {
     Some(digest.as_bytes().to_vec())
 }
 
-/// Whether any signer carries a timestamp-token unsigned attribute.
 fn has_timestamp(signed_data: &cms::signed_data::SignedData) -> bool {
     signed_data.signer_infos.0.iter().any(|signer| {
         signer.unsigned_attrs.as_ref().is_some_and(|attrs| {
@@ -532,7 +451,6 @@ fn has_timestamp(signed_data: &cms::signed_data::SignedData) -> bool {
     })
 }
 
-/// Every carried X.509 certificate with its window evaluated at `now`.
 fn certificates_of(
     signed_data: &cms::signed_data::SignedData,
     now: SystemTime,
@@ -558,7 +476,6 @@ fn certificates_of(
     out
 }
 
-/// Structural issuer chaining over the carried certificates.
 fn chain_of(signed_data: &cms::signed_data::SignedData) -> IssuerChainFacts {
     let Some(set) = signed_data.certificates.as_ref() else {
         return IssuerChainFacts {
@@ -613,10 +530,6 @@ fn chain_of(signed_data: &cms::signed_data::SignedData) -> IssuerChainFacts {
     }
 }
 
-/// The single signer's identity, plus its certificate window when matched.
-///
-/// Writes the matched window into `time_validity`, leaving it unestablished
-/// when no certificate matches the sid.
 fn signer_of(
     signer: &cms::signed_data::SignerInfo,
     signed_data: &cms::signed_data::SignedData,
@@ -674,7 +587,6 @@ fn signer_of(
     }
 }
 
-/// The carried certificate matching an issuer-and-serial sid, when present.
 fn find_certificate<'a>(
     signed_data: &'a cms::signed_data::SignedData,
     sid: &cms::cert::IssuerAndSerialNumber,
@@ -693,7 +605,6 @@ fn find_certificate<'a>(
     None
 }
 
-/// Whether `now` falls within a certificate validity window.
 fn window_validity(validity: &x509_cert::time::Validity, now: SystemTime) -> TimeValidity {
     let before: SystemTime = validity.not_before.into();
     let after: SystemTime = validity.not_after.into();
@@ -706,7 +617,6 @@ fn window_validity(validity: &x509_cert::time::Validity, now: SystemTime) -> Tim
     }
 }
 
-/// Lowercase hex of bytes, without pulling in a hex crate.
 fn hex_of(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -717,16 +627,11 @@ fn hex_of(bytes: &[u8]) -> String {
     out
 }
 
-/// Reopen the document exactly as the audit opened it.
 fn open_snapshot(pdf_bytes: &[u8], password: Option<&str>) -> Option<DocumentSnapshot> {
     let source: Arc<dyn PdfSource> = Arc::new(OwnedBytesSource::new(pdf_bytes.to_vec()));
     DocumentSnapshot::open_with_password(source, DocumentLimits::default(), password).ok()
 }
 
-/// Raw `/Contents` bytes for one signature, via its object identity.
-///
-/// Prefers the `/V` value object; falls back to the field's `/V` entry when
-/// the value is direct. `None` when nothing resolves to a byte string.
 fn contents_of(
     snapshot: &DocumentSnapshot,
     field_object: Option<&str>,
@@ -753,7 +658,6 @@ fn contents_of(
     contents_from_dict(snapshot, dict, ctx)
 }
 
-/// `/Contents` from a signature value dictionary, resolved when indirect.
 fn contents_from_dict(
     snapshot: &DocumentSnapshot,
     dict: &exprim::object::Dictionary,
@@ -771,7 +675,6 @@ fn contents_from_dict(
     }
 }
 
-/// Parse an `N G R` identity into an object id.
 fn parse_object_id(identity: &str) -> Option<ObjectId> {
     let mut parts = identity.split_whitespace();
     let number: u32 = parts.next()?.parse().ok()?;

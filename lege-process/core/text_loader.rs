@@ -2,7 +2,6 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
-// Import dbglog macro for debug logging
 #[allow(unused_imports)]
 use crate::dbglog;
 
@@ -256,7 +255,6 @@ pub struct IndicatorText {
     pub bullet: String,
 }
 
-// Global static instance for easy access
 pub static CLI_TEXT: LazyLock<CliText> = LazyLock::new(|| {
     load_cli_text().unwrap_or_else(|_e| {
         dbglog!(
@@ -498,7 +496,6 @@ fn default_cli_text() -> CliText {
     }
 }
 
-// Convenience functions for common formatting patterns
 impl CliText {
     pub fn format_page_range_found(&self, range: &str) -> String {
         self.interactive

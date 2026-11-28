@@ -1,14 +1,8 @@
-//! Set `dc:title` / `dc:creator` in an XMP packet.
-//!
-//! Readers such as Acrobat and calibre prefer XMP over the Info dictionary when
-//! both exist, so a document that carries a packet must have it updated too or
-//! the new Info values would be shadowed. This is a targeted text edit, not an
-//! XML round trip: everything outside the two elements is left byte-for-byte.
+//! Set `dc:title` / `dc:creator` in an XMP packet (readers prefer XMP over Info, so it must be updated
+//! too). A targeted text edit, not an XML round trip: everything else stays byte-for-byte.
 
 const DC_NAMESPACE: &str = "http://purl.org/dc/elements/1.1/";
 
-/// The packet with the given fields replaced or inserted, or `None` if the
-/// packet is not UTF-8 or has no `rdf:RDF` element to put them in.
 pub fn rewrite(packet: &[u8], title: Option<&str>, author: Option<&str>) -> Option<Vec<u8>> {
     let (bom, body) = match packet.strip_prefix(b"\xEF\xBB\xBF") {
         Some(rest) => (true, rest),
@@ -54,14 +48,13 @@ pub fn rewrite(packet: &[u8], title: Option<&str>, author: Option<&str>) -> Opti
     Some(out)
 }
 
-/// Replace the first `<name …>…</name>` or `<name …/>` with `element`.
 fn replace_element(text: &mut String, name: &str, element: &str) -> bool {
     let open = format!("<{name}");
     let mut search = 0;
     while let Some(found) = text[search..].find(&open) {
         let start = search + found;
         let after_name = start + open.len();
-        // `<dc:titleX` is a different element.
+        // <dc:titleX is a different element.
         let boundary = text[after_name..].chars().next();
         if !matches!(boundary, Some(ch) if ch == '>' || ch == '/' || ch.is_whitespace()) {
             search = after_name;

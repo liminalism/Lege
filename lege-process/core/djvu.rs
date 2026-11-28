@@ -1,8 +1,3 @@
-// djvu.rs
-// DjVu output driver.
-//
-// Native Rust DjVu encoding through the typed DJVULibrust API.
-
 use anyhow::{Context, Result, anyhow};
 use image::RgbImage;
 use serde::{Deserialize, Serialize};
@@ -27,7 +22,6 @@ fn djvu_hidden_text_enabled() -> bool {
     std::env::var("LEGE_DJVU_HIDDEN_TEXT").ok().as_deref() != Some("0")
 }
 
-/// Diagnostic string for the active native DjVu acceleration paths.
 pub fn active_backend_info() -> String {
     format!(
         "primitives={}, parallel={}",
@@ -36,33 +30,19 @@ pub fn active_backend_info() -> String {
     )
 }
 
-/// Configuration for DJVU encoding
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DjvuConfig {
-    /// DPI setting for output (default: 300)
     pub dpi: u32,
-    /// Use clean encoding for bilevel (removes flyspecks)
     pub clean: bool,
-    /// Lossy compression level for bilevel (0-200, None for lossless)
     pub lossy: Option<u32>,
-    /// IW44 quality (0-100, default 100 = high quality, maps to slice count)
-    /// 100 = 97 slices (30% more than C44 default)
-    /// 50 = 74 slices (C44 default)
-    /// 0 = 50 slices (lower quality, smaller files)
     pub iw44_quality: u8,
-    /// Working directory for optional debug dumps (encoding is in memory).
     pub work_dir: PathBuf,
-    /// When true, apply PBM (binarized background) as a transparency mask for color layer
     pub pre_mask_color_layer: bool,
-    /// If true, process in no-binarization mode (RGB image as IW44, no JB2 mask)
     pub no_binarization_mode: bool,
-    /// When true, image regions are dithered directly into the JB2 foreground.
     pub dither_image_regions: bool,
-    /// Margin centering (handled upstream in pipeline, not here)
+    // Unused here: margins are handled upstream in the pipeline.
     pub center_margins: bool,
-    /// Crop margins mode (handled upstream in pipeline, not here)
     pub crop_margins: bool,
-    /// Early page assembly flag (kept for compatibility, unused)
     pub early_page_assembly: bool,
 }
 
@@ -72,7 +52,7 @@ impl Default for DjvuConfig {
             dpi: 300,
             clean: true,
             lossy: None,
-            iw44_quality: 75, // Good quality (85 slices, balanced quality/size)
+            iw44_quality: 75,
             work_dir: app_dirs::djvu_base_dir(),
             pre_mask_color_layer: true,
             no_binarization_mode: false,
@@ -84,52 +64,33 @@ impl Default for DjvuConfig {
     }
 }
 
-/// Represents a detected image region with its location and image data
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageRegion {
-    /// Bounding box [x1, y1, x2, y2] in page coordinates
+    // [x1, y1, x2, y2] in page coordinates.
     pub bbox: [f32; 4],
-    /// Class ID from detection model
     pub class_id: i32,
-    /// Class name (e.g., "image", "chart")
     pub class_name: String,
-    /// Confidence score
     pub confidence: f32,
 }
 
-/// Data for a single page being processed
 pub struct PageData {
-    /// Page index (0-based)
     pub index: usize,
-    /// Render this page as one full-color IW44 background. Used for the source
-    /// document's first page when cover preservation is enabled.
     pub preserve_full_color: bool,
-    /// High-resolution RGB image
     pub rgb_image: RgbImage,
-    /// Binarized image data (0 or 255) - always present for DJVU JB2 encoding
+    // 0 = ink, 255 = paper.
     pub binarized: Vec<u8>,
-    /// Cleaned grayscale full page (0-255), `Some` only in grayscale/MRC mode;
-    /// used as the IW44 background under the JB2 ink mask.
     pub cleaned_gray: Option<Vec<u8>>,
-    /// Preservation mode: the IW44 background is the colour page itself with
-    /// ink whitened under `binarized` (takes precedence over `cleaned_gray`).
     pub preserved: bool,
-    /// Detected regions from layout detection
     pub detections: Vec<Detection>,
-    /// Optional HOCR text (already scaled to page coordinates) if OCR enabled
     pub hocr: Option<String>,
 }
 
-/// A typed page ready for DJVULibrust's page encoder. Covers override the
-/// document background subsampling so their full-page color remains full-res.
 pub struct PreparedDjvuPage {
     pub page: Page,
     pub bg_subsample: Option<u8>,
 }
 
 impl PreparedDjvuPage {
-    /// Compress this page with the document policy, applying a cover-specific
-    /// background-subsampling override when present.
     pub fn encode(
         self,
         document: &DjvuDocument,
@@ -147,17 +108,11 @@ impl PreparedDjvuPage {
     }
 }
 
-// ============================================================================
-// Orchestrator: composes typed page layers in memory
-// ============================================================================
-
-/// Composes DjVu page layers using DJVULibrust's typed API.
 pub struct DjvuOrchestrator {
     config: DjvuConfig,
 }
 
 impl DjvuOrchestrator {
-    /// Create a new DJVU orchestrator
     pub fn new(config: DjvuConfig) -> Result<Self> {
         fs::create_dir_all(&config.work_dir)
             .with_context(|| format!("Failed to create work directory: {:?}", config.work_dir))?;
@@ -167,12 +122,10 @@ impl DjvuOrchestrator {
         Ok(Self { config })
     }
 
-    /// Directory used only for optional PBM debug dumps.
     pub fn work_dir(&self) -> &Path {
         &self.config.work_dir
     }
 
-    /// Compose a single page's typed layers in memory. Thread-safe.
     pub fn process_page(&self, page_data: PageData) -> Result<PreparedDjvuPage> {
         let page_index = page_data.index;
 
@@ -197,7 +150,6 @@ impl DjvuOrchestrator {
 
         dbglog!("[djvu] Composing page {}: {}x{}", page_num, width, height);
 
-        // Extract image-type regions using centralized LabelClassifier
         let classifier = &crate::types::LABEL_CLASSIFIER;
         let mut image_regions = Vec::new();
 
@@ -233,7 +185,6 @@ impl DjvuOrchestrator {
         }
     }
 
-    /// No-binarization mode: whole page as a single IW44 background, no mask.
     fn compose_no_binarization_page(
         &self,
         page_num: usize,
@@ -254,7 +205,6 @@ impl DjvuOrchestrator {
         })
     }
 
-    /// Normal mode: JB2 ink mask + optional IW44 background + optional OCR.
     fn compose_normal_page(
         &self,
         page_num: usize,
@@ -265,7 +215,6 @@ impl DjvuOrchestrator {
     ) -> Result<PreparedDjvuPage> {
         self.maybe_dump_preencode_pbm(page_num, &page_data.binarized, width, height)?;
 
-        // Preserve the current blank-page semantics with an explicit white page.
         if self.is_binarized_blank(&page_data.binarized, width, height) && image_regions.is_empty()
         {
             let builder = PageBuilder::new(page_num, width, height)
@@ -277,20 +226,14 @@ impl DjvuOrchestrator {
             });
         }
 
-        // 1. Prepare the bilevel ink mask (raw Luma8 buffer).
         let mut mask = self.bitmap_from_binarized(&page_data.binarized, width, height)?;
 
         let use_color_background = !self.config.dither_image_regions;
 
-        // 2. White out image regions in the mask (prevents JB2 bleed-through).
         if use_color_background && !image_regions.is_empty() {
             self.whiteout_image_regions(&mut mask, image_regions, width, height);
         }
 
-        // 3. Compose the IW44 background:
-        //    - grayscale/MRC mode (cleaned_gray present): full-page grayscale
-        //      canvas under the ink mask, always written;
-        //    - otherwise: a colour canvas only when image regions exist.
         let background = if page_data.preserved {
             let canvas = self.compose_preserved_canvas(page_data, image_regions, width, height);
             dbglog!("[djvu] IW44 preserved-colour MRC background composed");
@@ -365,7 +308,6 @@ impl DjvuOrchestrator {
         Ok(())
     }
 
-    /// Build the bilevel ink mask: ink → black, background → white.
     fn bitmap_from_binarized(&self, binarized: &[u8], width: u32, height: u32) -> Result<Bitmap> {
         let n = (width as usize) * (height as usize);
         if binarized.len() < n {
@@ -387,8 +329,6 @@ impl DjvuOrchestrator {
         Ok(Bitmap::from_vec(width, height, buf))
     }
 
-    /// White out image regions in the ink mask (set to 255/background) so JB2
-    /// text does not bleed through color/photo regions.
     fn whiteout_image_regions(
         &self,
         mask: &mut Bitmap,
@@ -414,10 +354,6 @@ impl DjvuOrchestrator {
         dbglog!("[djvu] Whited out {} image regions", regions.len());
     }
 
-    /// Compose the IW44 background for a grayscale/MRC page: the cleaned
-    /// grayscale full page with ink cores filled white (the JB2 mask paints
-    /// those), and original colour image-region crops pasted on top so figures
-    /// keep their tone.
     fn compose_grayscale_canvas(
         &self,
         cleaned_gray: &[u8],
@@ -444,10 +380,6 @@ impl DjvuOrchestrator {
         RgbImage::from_raw(width, height, canvas).expect("grayscale canvas buffer sized w*h*3")
     }
 
-    /// Compose the IW44 background for a preserved (colour MRC) page: the
-    /// original RGB page with ink pixels filled toward paper white (the JB2
-    /// mask paints those back), then the original colour image regions pasted
-    /// on top. Subsample 1 here; IW44 subsamples on its own.
     fn compose_preserved_canvas(
         &self,
         page_data: &PageData,
@@ -475,7 +407,6 @@ impl DjvuOrchestrator {
         RgbImage::from_raw(width, height, canvas).expect("preserved canvas buffer sized w*h*3")
     }
 
-    /// Compose a white canvas with the original colour image regions pasted on.
     fn compose_color_canvas(
         &self,
         page_data: &PageData,
@@ -514,7 +445,6 @@ impl DjvuOrchestrator {
         Ok(builder.with_ocr_words(words))
     }
 
-    /// Parse HOCR into (text, x, y, width, height) word boxes in page coords.
     fn parse_hocr_to_words(
         &self,
         hocr: &str,
@@ -607,15 +537,12 @@ impl DjvuOrchestrator {
         Ok(words)
     }
 
-    /// Preflight: the native encoder has no runtime helper; only debug output
-    /// needs a writable work directory.
     pub fn preflight_check(&self, _require_text_layer: bool) -> Result<()> {
         fs::create_dir_all(&self.config.work_dir)
             .with_context(|| format!("Work directory not writable: {:?}", self.config.work_dir))?;
         Ok(())
     }
 
-    /// Native encoding creates no page staging files.
     pub fn cleanup(&self) -> Result<()> {
         dbglog!("[djvu] cleanup() called (native encoder has no staging files)");
         Ok(())
@@ -626,8 +553,6 @@ impl DjvuOrchestrator {
     }
 }
 
-/// Pack the mask row of `width` pixels starting at `row_start` into PBM bytes,
-/// most significant bit first, ink as 1.
 fn push_pbm_row(
     bytes: &mut Vec<u8>,
     binarized: &[u8],
@@ -652,7 +577,6 @@ fn push_pbm_row(
     }
 }
 
-/// Paste original colour image-region crops onto an RGB canvas buffer.
 fn paste_regions(
     canvas: &mut [u8],
     width: u32,
@@ -742,24 +666,15 @@ fn outline_to_navigation(
     })
 }
 
-//==============================================================================
-// DjVu Writer Actor - deterministic in-memory document assembly
-//==============================================================================
-
-/// Message types for the DjVu writer actor.
 pub enum DjvuWriterMessage {
-    /// Insert an already encoded page into the document.
     AppendEncoded {
         encoded: EncodedPage,
         page_index: usize,
     },
-    /// Set the accepted document navigation tree before finalization.
     SetOutline(Vec<lege_pdf_write::outline::OutlineItem>),
-    /// Finalize and atomically publish the document.
     Finalize,
 }
 
-/// Handle for sending encoded pages to the DjVu writer actor.
 #[derive(Clone)]
 pub struct DjvuWriterHandle {
     sender: mpsc::Sender<DjvuWriterMessage>,
@@ -791,7 +706,6 @@ impl DjvuWriterHandle {
             .map_err(|_| anyhow!("DjVu writer actor has stopped"))
     }
 
-    /// Finalize and atomically publish the document.
     pub async fn finalize(&self) -> Result<(), anyhow::Error> {
         self.sender
             .send(DjvuWriterMessage::Finalize)
@@ -810,7 +724,6 @@ fn drain_ready_pages<T>(buffer: &mut BTreeMap<usize, T>, next_expected: &mut usi
     ready
 }
 
-/// Map IW44 quality (0-100) to a slice count (kept from the previous encoder).
 fn quality_to_slices(iw44_quality: u8) -> usize {
     match iw44_quality {
         100 => 97,
@@ -819,9 +732,6 @@ fn quality_to_slices(iw44_quality: u8) -> usize {
     }
 }
 
-/// Spawn the DjVu writer actor. Page compression happens concurrently in the
-/// pipeline; this actor inserts completed pages in deterministic order and
-/// performs the final atomic publication.
 pub fn spawn_djvu_writer_actor(
     output_path: PathBuf,
     total_pages: usize,
@@ -887,8 +797,6 @@ pub fn spawn_djvu_writer_actor(
     (handle, doc, task)
 }
 
-/// The DjVu writer actor's state: the document, the pages that arrived ahead
-/// of their predecessors, and the navigation accepted so far.
 struct DjvuWriterState {
     doc: Arc<DjvuDocument>,
     total_pages: usize,
@@ -902,7 +810,6 @@ struct DjvuWriterState {
 }
 
 impl DjvuWriterState {
-    /// Buffer `encoded` and insert every page that is now next in order.
     fn append_in_order(&mut self, encoded: EncodedPage, page_index: usize) -> Result<()> {
         self.page_buffer.insert(page_index, encoded);
         for encoded in drain_ready_pages(&mut self.page_buffer, &mut self.next_expected) {
@@ -922,8 +829,6 @@ impl DjvuWriterState {
         Ok(())
     }
 
-    /// Check that every page arrived, then assemble and atomically publish
-    /// the document.
     async fn finalize(self) -> Result<()> {
         if self.pages_written != self.total_pages {
             return Err(anyhow!(
@@ -1042,7 +947,7 @@ mod tests {
         })
         .expect("orchestrator");
         let mut binarized = vec![255u8; 64];
-        binarized[9] = 0; // ink at (1,1)
+        binarized[9] = 0;
         let page = PageData {
             index: 0,
             preserve_full_color: false,
@@ -1135,8 +1040,6 @@ mod tests {
         let encoded_cover = cover.encode(&doc, 75, 3).expect("encode cover");
         let encoded_mrc = mrc.encode(&doc, 75, 3).expect("encode MRC");
 
-        // The document collection accepts out-of-order completion while final
-        // assembly remains page-index ordered.
         doc.add_encoded_page(encoded_mrc).expect("add MRC");
         doc.add_encoded_page(encoded_cover).expect("add cover");
         let bytes = doc.finalize().expect("finalize");

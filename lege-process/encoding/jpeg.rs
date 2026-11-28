@@ -1,9 +1,6 @@
-//! Adapter for the `jpeg-encoder` crate used by Lege's encoding pipeline.
-
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use std::io::Write;
 
-/// Input pixel layout for JPEG encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
     Rgb,
@@ -11,18 +8,14 @@ pub enum ImageFormat {
     Gray,
 }
 
-/// JPEG encoding options.
 #[derive(Debug, Clone, Copy)]
 pub struct EncodeOptions {
     pub width: u32,
     pub height: u32,
     pub format: ImageFormat,
     pub quality: u8,
-    /// Encode a baseline stream when true, or a progressive stream when false.
     pub baseline: bool,
-    /// Generate image-specific optimized Huffman tables.
     pub optimized: bool,
-    /// Use 4:2:0 chroma subsampling for color images.
     pub downsample: bool,
 }
 
@@ -40,7 +33,6 @@ impl Default for EncodeOptions {
     }
 }
 
-/// Encode an image with vstroebel's `jpeg-encoder`.
 pub fn encode_jpeg<W: Write>(
     pixels: &[u8],
     options: EncodeOptions,

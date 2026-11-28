@@ -1,27 +1,16 @@
-//! Row detection and vertical grouping within a text region.
-//!
-//! Rows are the primary *safe* breakpoints for composition and pagination, so
-//! this stage is deliberately conservative: it detects row bands from the
-//! horizontal ink projection, bridges faint-scan dropouts, estimates per-row
-//! text height and inter-row gaps, and exposes line-spacing statistics plus the
-//! "logical chunk" boundaries (large gaps → region breaks) used downstream.
+//! Rows are the safe breakpoints for composition and pagination, so detection is deliberately conservative.
 
 use super::analyze::{self, blank_threshold};
 use super::config::RasterReflowConfig;
 use super::types::{PxRect, ReflowRegion, SourcePageImage, TextRow};
 
-/// Detect text rows inside a region. Returned rows are in top-to-bottom order
-/// with `gap_above` set (the first row's gap is `None`) and `reading_order`
-/// numbered sequentially from 0 within this region.
 pub fn detect_rows(
     page: &SourcePageImage,
     region: &ReflowRegion,
     cfg: &RasterReflowConfig,
 ) -> Vec<TextRow> {
     let mask = analyze::build_ink_mask(&page.gray, region.rect, cfg);
-    // Reject near-blank regions (scanner texture / faint bleed). Without this,
-    // the horizontal projection finds spurious "rows" in the noise and Otsu
-    // binarization later floods the page black.
+    // Reject near-blank regions here, or projection finds rows in noise and Otsu floods the page black.
     let area = (mask.width as u64) * (mask.height as u64);
     if area == 0 || (mask.ink_count() as f32) < (area as f32) * cfg.min_region_ink_frac {
         return Vec::new();
@@ -29,7 +18,6 @@ pub fn detect_rows(
     let hproj = analyze::horizontal_projection(&mask);
     let blank = blank_threshold(&hproj, cfg.blank_ink_frac);
 
-    // Bridge tiny vertical dropouts (broken glyphs) but keep real line gaps.
     let min_gap = 1u32;
     let bands = analyze::find_bands(&hproj, blank, min_gap, cfg.min_row_height);
 
@@ -50,7 +38,6 @@ pub fn detect_rows(
     rows
 }
 
-/// Upper median of an unsorted iterator. Returns `None` for empty input.
 fn median<T: Ord + Copy>(iter: impl Iterator<Item = T>) -> Option<T> {
     let mut vals: Vec<T> = iter.collect();
     if vals.is_empty() {
@@ -60,20 +47,14 @@ fn median<T: Ord + Copy>(iter: impl Iterator<Item = T>) -> Option<T> {
     Some(vals[vals.len() / 2])
 }
 
-/// Median of the `gap_above` values across rows (ignoring the leading `None`).
-/// Returns `None` if there are fewer than two rows.
 pub fn median_line_gap(rows: &[TextRow]) -> Option<u32> {
     median(rows.iter().filter_map(|r| r.gap_above))
 }
 
-/// Median text height across rows. Returns `None` for empty input.
 pub fn median_text_height(rows: &[TextRow]) -> Option<u32> {
     median(rows.iter().map(|r| r.text_height))
 }
 
-/// Coefficient of variation (stddev / mean) of row heights. A low value implies
-/// regular prose; a high value suggests mixed content (headings, figures, junk)
-/// and lowers reflow confidence. Returns 0.0 for fewer than two rows.
 pub fn row_height_cv(rows: &[TextRow]) -> f32 {
     if rows.len() < 2 {
         return 0.0;
@@ -94,10 +75,6 @@ pub fn row_height_cv(rows: &[TextRow]) -> f32 {
     var.sqrt() / mean
 }
 
-/// Indices (into `rows`) at which a new logical chunk begins because the gap
-/// above is much larger than the median line gap. These are safe pagination /
-/// region-break points (paragraph breaks, section gaps, heading separations).
-/// Index 0 is never reported (it has no gap above).
 pub fn chunk_break_indices(rows: &[TextRow], cfg: &RasterReflowConfig) -> Vec<usize> {
     let median = match median_line_gap(rows) {
         Some(m) if m > 0 => m as f32,
@@ -114,9 +91,6 @@ pub fn chunk_break_indices(rows: &[TextRow], cfg: &RasterReflowConfig) -> Vec<us
         .collect()
 }
 
-/// Normalize an inter-row gap for output: capped at `max_gap_factor *
-/// median_line_gap` so large source whitespace becomes a bounded break rather
-/// than wasted output space.
 pub fn normalize_gap(gap: u32, median_line_gap: u32, cfg: &RasterReflowConfig) -> u32 {
     if median_line_gap == 0 {
         return gap;
@@ -172,7 +146,6 @@ mod tests {
 
     #[test]
     fn detects_three_evenly_spaced_rows() {
-        // rows of height 6 at y=10,30,50 → gaps of 14
         let page = page_with_text_rows(100, 70, &[(10, 16), (30, 36), (50, 56)]);
         let rows = detect_rows(&page, &full_region(100, 70), &cfg());
         assert_eq!(rows.len(), 3);
@@ -194,7 +167,6 @@ mod tests {
 
     #[test]
     fn chunk_break_on_large_gap() {
-        // tight rows then a big gap before the last row (paragraph break)
         let page = page_with_text_rows(100, 140, &[(10, 16), (26, 32), (42, 48), (100, 106)]);
         let rows = detect_rows(&page, &full_region(100, 140), &cfg());
         assert_eq!(rows.len(), 4);
@@ -209,7 +181,6 @@ mod tests {
     #[test]
     fn normalize_gap_caps_large_whitespace() {
         let c = cfg();
-        // median 10, factor 1.5 → cap 15
         assert_eq!(normalize_gap(100, 10, &c), 15);
         assert_eq!(normalize_gap(8, 10, &c), 8);
     }

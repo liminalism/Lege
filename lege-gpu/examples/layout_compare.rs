@@ -1,16 +1,5 @@
-//! Side-by-side comparison of two layout models through the same lege-gpu
-//! runtime: DocLayout-YOLO (DocStructBench) vs PP-DocLayout-M.
-//!
-//! Usage:
-//!   cargo run -p lege-gpu --example layout_compare -- \
-//!     --yolo path/to/yolo-layout.onnx \
-//!     --pp   path/to/doclayout-m.prepared.onnx \
-//!     --out  /tmp/overlays \
-//!     page1.png page2.png ...
-//!
-//! For each image it runs whichever models were given, prints per-detection
-//! label + the 4-way ContentCategory it maps to, a category tally, and warm
-//! inference time, and writes a category-colored overlay per (image, model).
+//! Compares DocLayout-YOLO and PP-DocLayout-M through the lege-gpu runtime.
+//! Usage: cargo run -p lege-gpu --example layout_compare -- [--yolo yolo-layout.onnx] [--pp doclayout-m.prepared.onnx] --out DIR page1.png ...
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,9 +9,6 @@ use anyhow::{Context, Result, bail};
 use image::{Rgb, RgbImage};
 use lege_gpu::vision::{LayoutDetection, LayoutDetector};
 
-/// Collapse a model's raw label into the four categories the Lege pipeline
-/// actually acts on. Covers both the YOLO (DocStructBench) and PP-DocLayout
-/// vocabularies by name.
 fn category(name: &str) -> &'static str {
     match name {
         "figure" | "image" | "chart" | "seal" | "header_image" | "footer_image" => "Image",
@@ -83,7 +69,6 @@ fn run_model(
     name: &Path,
     out_dir: &Path,
 ) -> Result<()> {
-    // Warm once, then take the best of three as the inference time.
     let _ = detector.detect_rgb(image)?;
     let mut best = f64::INFINITY;
     let mut detections = Vec::new();
@@ -145,7 +130,6 @@ fn draw(image: &RgbImage, detections: &[LayoutDetection]) -> RgbImage {
     out
 }
 
-/// Paints a 3-pixel border just inside the box `[x1, y1, x2, y2]`.
 fn draw_box_outline(out: &mut RgbImage, [x1, y1, x2, y2]: [u32; 4], color: Rgb<u8>) {
     let (w, h) = out.dimensions();
     for t in 0..3 {

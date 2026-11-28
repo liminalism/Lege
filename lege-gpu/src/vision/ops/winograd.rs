@@ -1,24 +1,6 @@
-//! Winograd F(2×2, 3×3) convolution helpers.
-//!
-//! F(2,3) computes a 2×2 output tile from a 4×4 input tile and a 3×3 filter with
-//! 16 element-wise multiplies instead of 36 (4 outputs × 9 taps) — a 2.25×
-//! reduction in multiplies, at the cost of small input/weight/output transforms.
-//!
-//! Per single channel:
-//!   U = G · g · Gᵀ          (4×4 transformed weight, `g` is the 3×3 filter)
-//!   V = Bᵀ · d · B          (4×4 transformed input tile, `d` is the 4×4 patch)
-//!   Y = Aᵀ · (U ⊙ V) · A    (2×2 output tile)
-//! Multi-channel accumulates the Hadamard product in transform space before the
-//! output transform: `Y = Aᵀ · (Σ_c U_c ⊙ V_c) · A`.
-//!
-//! Transform matrices for F(2,3) (standard Winograd / Lavin-Gray):
-//!   Bᵀ = [[1,0,-1,0],[0,1,1,0],[0,-1,1,0],[0,1,0,-1]]
-//!   G  = [[1,0,0],[1/2,1/2,1/2],[1/2,-1/2,1/2],[0,0,1]]
-//!   Aᵀ = [[1,1,1,0],[0,1,-1,-1]]
-//!
-//! This module is the numeric source of truth: the GPU weight transform reuses
-//! [`weight_transform_f23`] at graph-prep time, and the input/output transform
-//! WGSL must match [`input_transform_f23`] / [`output_transform_f23`].
+//! Winograd F(2x2, 3x3): Y = AT * (sum_c U_c (.) V_c) * A, U = G g GT, V = BT d B (consts below).
+//! Numeric source of truth: the GPU weight transform reuses [`weight_transform_f23`], and the
+//! input/output transform WGSL must match [`input_transform_f23`] / [`output_transform_f23`].
 
 #[cfg(test)]
 use anyhow::Result;
@@ -30,13 +12,7 @@ use crate::vision::reference::Tensor;
 #[cfg(test)]
 use crate::vision::runtime::device::{GpuContext, dispatch_compute};
 
-// ── GPU input transform: x[1,Cin,H,W] → V[16, Cin, P] ───────────────────────
-//
-// P = ceil(H/2)*ceil(W/2) output tiles (pad=1, the standard F(2,3) layout, keeps
-// H,W). One thread per (ci, tile): gather the 4×4 input patch, apply V = Bᵀ·d·B,
-// scatter the 16 transform-space values to V[e*Cin*P + ci*P + tile] (ξ-major so
-// each ξ slab is a contiguous Cin×P matrix for the batched GEMM).
-// params: [0]cin [1]h [2]w [3]ntw [4]nth
+// x[1,Cin,H,W] -> V[16,Cin,P], pad 1, V[e*Cin*P + ci*P + tile]: each xi slab is a contiguous Cin x P matrix.
 pub(crate) const WINOGRAD_INPUT_TRANSFORM_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> outv   : array<f32>;
@@ -111,11 +87,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// ── GPU output transform: M[16, Cout, P] → y[1, Cout, H, W] ──────────────────
-//
-// One thread per (co, tile): read the 16 transform-space accumulators, apply
-// Y = Aᵀ·m·A, scatter the 2×2 output (bounds-checked) plus bias.
-// params: [0]cout [1]h [2]w [3]ntw [4]nth [5]use_bias
 pub(crate) const WINOGRAD_OUTPUT_TRANSFORM_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       m      : array<f32>;
 @group(0) @binding(1) var<storage, read>       bias   : array<f32>;
@@ -175,14 +146,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// ── Batched 16-GEMM in transform space: M[ξ] = U[ξ]·V[ξ] ────────────────────
-//
-// 16 independent GEMMs, one per transform position ξ = wg.z. For each ξ:
-//   U[ξ] is Cout×Cin (A), V[ξ] is Cin×P (B), M[ξ] is Cout×P (C).
-// Identical register-blocked SGEMM as CONV1X1_GEMM_S1, with ξ-strided global
-// offsets (A += ξ·Cout·Cin, B += ξ·Cin·P, C += ξ·Cout·P). No bias here — the
-// output transform adds it. params: [0]M(cout) [1]K(cin) [2]N(p).
-// dispatch: (ceil(Cout/64), ceil(P/64), 16).
+// 16 GEMMs, xi = wg.z: U[xi] Cout x Cin times V[xi] Cin x P; no bias, the output transform adds it.
 pub(crate) const WINOGRAD_BATCHED_GEMM_WGSL: &str = r#"
 const BM: u32 = 64u;
 const BN: u32 = 64u;
@@ -288,8 +252,6 @@ fn main(
 }
 "#;
 
-/// Run the batched 16-GEMM: `u` flat `[16*Cout*Cin]`, `v` flat `[16*Cin*P]`
-/// → M flat `[16*Cout*P]`.
 #[cfg(test)]
 pub(crate) async fn run_batched_gemm(
     ctx: &GpuContext,
@@ -312,7 +274,6 @@ pub(crate) async fn run_batched_gemm(
     Ok(f32_from_bytes(&raw))
 }
 
-/// Run the GPU input transform, returning V flat `[16*Cin*P]` (ξ-major).
 #[cfg(test)]
 pub(crate) async fn run_input_transform(
     ctx: &GpuContext,
@@ -338,7 +299,6 @@ pub(crate) async fn run_input_transform(
     Ok((f32_from_bytes(&raw), p, ntw, nth))
 }
 
-/// Run the GPU output transform on `m` flat `[16*Cout*P]` → y `[1,Cout,H,W]`.
 #[cfg(test)]
 pub(crate) async fn run_output_transform(
     ctx: &GpuContext,
@@ -373,7 +333,6 @@ pub(crate) async fn run_output_transform(
     Tensor::new(vec![1, cout, h, w], f32_from_bytes(&raw))
 }
 
-/// Bᵀ, row-major 4×4.
 const BT: [[f32; 4]; 4] = [
     [1.0, 0.0, -1.0, 0.0],
     [0.0, 1.0, 1.0, 0.0],
@@ -381,7 +340,6 @@ const BT: [[f32; 4]; 4] = [
     [0.0, 1.0, 0.0, -1.0],
 ];
 
-/// G, row-major 4×3.
 const G: [[f32; 3]; 4] = [
     [1.0, 0.0, 0.0],
     [0.5, 0.5, 0.5],
@@ -389,13 +347,9 @@ const G: [[f32; 3]; 4] = [
     [0.0, 0.0, 1.0],
 ];
 
-/// Aᵀ, row-major 2×4.
 const AT: [[f32; 4]; 2] = [[1.0, 1.0, 1.0, 0.0], [0.0, 1.0, -1.0, -1.0]];
 
-/// Transform a 3×3 filter `g` (row-major) into the 4×4 Winograd weight `U = G·g·Gᵀ`.
-/// Returned row-major 4×4 (16 floats). Computed once per (cout,cin) at prep time.
 pub(crate) fn weight_transform_f23(g: &[f32; 9]) -> [f32; 16] {
-    // tmp(4×3) = G(4×3) · g(3×3)
     let mut tmp = [[0.0f32; 3]; 4];
     for i in 0..4 {
         for j in 0..3 {
@@ -406,7 +360,6 @@ pub(crate) fn weight_transform_f23(g: &[f32; 9]) -> [f32; 16] {
             tmp[i][j] = s;
         }
     }
-    // U(4×4) = tmp(4×3) · Gᵀ(3×4)  (Gᵀ[k][n] = G[n][k])
     let mut u = [0.0f32; 16];
     for i in 0..4 {
         for n in 0..4 {
@@ -420,9 +373,7 @@ pub(crate) fn weight_transform_f23(g: &[f32; 9]) -> [f32; 16] {
     u
 }
 
-/// Transform a 4×4 input tile `d` (row-major) into `V = Bᵀ·d·B`. Row-major 4×4.
 pub(crate) fn input_transform_f23(d: &[f32; 16]) -> [f32; 16] {
-    // tmp(4×4) = Bᵀ · d
     let mut tmp = [0.0f32; 16];
     for i in 0..4 {
         for j in 0..4 {
@@ -433,7 +384,6 @@ pub(crate) fn input_transform_f23(d: &[f32; 16]) -> [f32; 16] {
             tmp[i * 4 + j] = s;
         }
     }
-    // V = tmp · B   (B[k][n] = Bᵀ[n][k])
     let mut v = [0.0f32; 16];
     for i in 0..4 {
         for n in 0..4 {
@@ -447,9 +397,7 @@ pub(crate) fn input_transform_f23(d: &[f32; 16]) -> [f32; 16] {
     v
 }
 
-/// Output transform `Y = Aᵀ·m·A` of a 4×4 transform-space tile `m`. Row-major 2×2.
 pub(crate) fn output_transform_f23(m: &[f32; 16]) -> [f32; 4] {
-    // tmp(2×4) = Aᵀ(2×4) · m(4×4)
     let mut tmp = [0.0f32; 8];
     for i in 0..2 {
         for j in 0..4 {
@@ -460,7 +408,6 @@ pub(crate) fn output_transform_f23(m: &[f32; 16]) -> [f32; 4] {
             tmp[i * 4 + j] = s;
         }
     }
-    // Y(2×2) = tmp(2×4) · A(4×2)   (A[k][n] = Aᵀ[n][k])
     let mut y = [0.0f32; 4];
     for i in 0..2 {
         for n in 0..2 {
@@ -478,7 +425,6 @@ pub(crate) fn output_transform_f23(m: &[f32; 16]) -> [f32; 4] {
 mod tests {
     use super::*;
 
-    // Deterministic pseudo-random fill in [-1, 1).
     fn fill(n: usize, seed: u64) -> Vec<f32> {
         let mut s = seed.wrapping_add(0x9E3779B97F4A7C15);
         (0..n)
@@ -491,7 +437,6 @@ mod tests {
             .collect()
     }
 
-    /// Direct 3×3 stride-1 pad-1 multi-channel conv (NCHW), the oracle.
     #[allow(
         clippy::excessive_nesting,
         reason = "reference convolution: one loop per output and kernel axis keeps the oracle obviously correct"
@@ -534,7 +479,6 @@ mod tests {
         out
     }
 
-    /// Winograd F(2,3) conv using the transform helpers, same layout as direct_conv.
     #[allow(
         clippy::excessive_nesting,
         reason = "reference Winograd convolution: tile, channel and patch loops mirror the algorithm"
@@ -548,7 +492,6 @@ mod tests {
         h: usize,
         wid: usize,
     ) -> Vec<f32> {
-        // Precompute U[cout][cin][16].
         let mut u_all = vec![0.0f32; cout * cin * 16];
         for co in 0..cout {
             for ci in 0..cin {
@@ -563,13 +506,10 @@ mod tests {
         let mut out = vec![0.0f32; cout * h * wid];
         for ty in 0..nth {
             for tx in 0..ntw {
-                // Top-left output coord of this 2×2 tile; input tile starts at -1 (pad).
                 let oh0 = ty * 2;
                 let ow0 = tx * 2;
-                // Accumulate M = Σ_c U_c ⊙ V_c per cout.
                 let mut m = vec![[0.0f32; 16]; cout];
                 for ci in 0..cin {
-                    // Gather 4×4 input patch (pad with zeros).
                     let mut d = [0.0f32; 16];
                     for py in 0..4 {
                         let ih = oh0 as isize + py as isize - 1;
@@ -619,7 +559,6 @@ mod tests {
             let (cin, h, w) = (5usize, 10usize, 11usize);
             let x = Tensor::new(vec![1, cin, h, w], fill(cin * h * w, 7)).unwrap();
             let (v, p, ntw, _nth) = run_input_transform(&ctx, &x).await.unwrap();
-            // CPU oracle per (ci, tile).
             let mut max_diff = 0.0f32;
             for ci in 0..cin {
                 for ty in 0..(h.div_ceil(2)) {
@@ -707,13 +646,11 @@ mod tests {
                 Ok(c) => c,
                 Err(_) => return,
             };
-            // Channel counts ≥64 so the 64×64 GEMM tiles are exercised.
             let (cin, cout, h, w) = (96usize, 128usize, 28usize, 31usize);
             let x = Tensor::new(vec![1, cin, h, w], fill(cin * h * w, 11)).unwrap();
             let wt = fill(cout * cin * 9, 12);
             let bias = fill(cout, 13);
 
-            // Prep-time weight transform: U[ξ][co][ci] = weight_transform(g_co_ci)[ξ].
             let mut u = vec![0.0f32; 16 * cout * cin];
             for co in 0..cout {
                 for ci in 0..cin {
@@ -726,14 +663,12 @@ mod tests {
                 }
             }
 
-            // 3-pass GPU Winograd.
             let (v, p, _ntw, _nth) = run_input_transform(&ctx, &x).await.unwrap();
             let m = run_batched_gemm(&ctx, &u, &v, cout, cin, p).await.unwrap();
             let y = run_output_transform(&ctx, &m, &bias, cout, h, w, true)
                 .await
                 .unwrap();
 
-            // Direct-conv oracle.
             let direct = direct_conv(&x.data, &wt, &bias, cin, cout, h, w);
             let max_diff = y
                 .data

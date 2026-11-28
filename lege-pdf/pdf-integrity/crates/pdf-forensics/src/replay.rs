@@ -1,13 +1,5 @@
-//! Opening the document as it stood at one revision's end.
-//!
-//! A revision's bytes are a prefix of the file —
-//! [`LogicalRevisionFacts::end`](crate::document::LogicalRevisionFacts::end)
-//! is one past its `%%EOF` — so historical replay needs no special parser:
-//! the ordinary [`DocumentSnapshot::open`](exprim::document::DocumentSnapshot::open)
-//! path runs over a [`PrefixSource`](exprim::source::PrefixSource) truncated at
-//! that end. What this module adds is the honest edge: a revision whose end
-//! was never established (low boundary confidence) refuses to replay rather
-//! than opening a guessed prefix.
+//! Opening the document as it stood at one revision's end (a prefix of the file). A revision whose
+//! end was never established refuses to replay rather than opening a guessed prefix.
 
 use std::fmt;
 use std::sync::Arc;
@@ -20,9 +12,7 @@ use crate::document::LogicalRevisionFacts;
 /// Why a historical revision could not be replayed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayError {
-    /// The revision's end is not established — no valid `startxref` names
-    /// its section — so there is no prefix known to hold exactly that
-    /// save. Replaying would mean opening a guessed byte range.
+    /// The revision's end is not established — no valid `startxref` names its section — so there is no prefix known to hold exactly that save.
     NoEstablishedEnd {
         /// Chronological index of the revision that cannot be replayed.
         index: u32,
@@ -51,19 +41,6 @@ impl fmt::Display for ReplayError {
 impl std::error::Error for ReplayError {}
 
 /// Open the document as it stood at the end of `revision`.
-///
-/// `bytes` is the whole file; only the prefix ending at the revision's
-/// established end is opened, through the same
-/// [`DocumentSnapshot::open`](exprim::document::DocumentSnapshot::open) path —
-/// and the same recovery behaviour — as a full-file open. `password` is
-/// tried against an encrypted document exactly as
-/// [`audit_bytes`](crate::intake::audit_bytes) tries it.
-///
-/// A revision with no established end ([`None`] under
-/// [`LogicalRevisionFacts::end`](crate::document::LogicalRevisionFacts::end))
-/// is refused with [`ReplayError::NoEstablishedEnd`]: without its
-/// `startxref` anchor the save's byte range is unknown, and a following
-/// `%%EOF` alone is never a boundary.
 pub fn open_revision(
     bytes: &[u8],
     revision: &LogicalRevisionFacts,

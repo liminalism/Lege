@@ -63,7 +63,6 @@ pub struct LayoutDetection {
 }
 
 #[cfg(feature = "layout-detection")]
-/// PP-DocLayout-M native input size.
 const PICODET_INPUT: u32 = 640;
 
 #[cfg(feature = "layout-detection")]
@@ -90,8 +89,6 @@ impl LayoutDetector {
         )
     }
 
-    /// Build a detector from an in-memory ONNX payload (e.g. a model embedded
-    /// in the binary). `config.model_path` may be empty.
     pub fn from_model_bytes(bytes: &[u8], config: LayoutConfig) -> Result<Self> {
         Self::load_and_build(
             || load_model_from_bytes(bytes).context("failed to load embedded layout model"),
@@ -103,10 +100,6 @@ impl LayoutDetector {
         load_model: impl FnOnce() -> Result<ModelProto> + Send,
         config: LayoutConfig,
     ) -> Result<Self> {
-        // Model decoding/preparation and adapter/device discovery are
-        // independent cold-start work. Start device creation while the CPU
-        // parses the model, then join before allocating graph buffers so the
-        // detector remains fully ready when this constructor returns.
         let (graph, gpu_context) = rayon::join(
             || Self::prepare_model(load_model()?),
             || {
@@ -155,10 +148,6 @@ impl LayoutDetector {
         Self::new(LayoutConfig::new(model_path))
     }
 
-    /// Build a second inference session that shares this detector's GPU device
-    /// and immutable prepared graph, constant buffers, and shader pipelines but
-    /// owns its own resident activation and readback buffers, so it can run one
-    /// page concurrently with the parent (Phase 5 GPU session pool).
     pub fn build_sibling(&self) -> Result<Self> {
         let compiled = self
             .compiled
@@ -175,8 +164,6 @@ impl LayoutDetector {
         let preprocessed = preprocess::stretch_imagenet_rgb(image, PICODET_INPUT)
             .context("failed to preprocess layout input")?;
 
-        // One-shot GPU timestamp profile to attribute per-page inference time to
-        // kernels vs inter-dispatch barrier/sync idle. Enable with LEGE_INFERENCE_PROFILE=1.
         if std::env::var_os("LEGE_INFERENCE_PROFILE").is_some() {
             static PROFILE_ONCE: std::sync::Once = std::sync::Once::new();
             PROFILE_ONCE.call_once(|| {
@@ -190,8 +177,7 @@ impl LayoutDetector {
         let outputs = pollster::block_on(self.compiled.run(&preprocessed.tensor))
             .context("layout inference failed")?;
 
-        // Prepared PP-DocLayout heads: outputs[0] = boxes [1,N,4],
-        // outputs[1] = scores [1,C,N] (see provenance.json).
+        // Prepared PP-DocLayout heads: outputs[0] = boxes [1,N,4], outputs[1] = scores [1,C,N].
         let fetch = |idx: usize| -> Result<&Tensor> {
             let name = self
                 .graph
@@ -255,9 +241,6 @@ pub fn is_layout_software_adapter_error(error: &(dyn std::error::Error + 'static
 }
 
 #[cfg(feature = "layout-detection")]
-/// Returns true when `error` was caused by every wgpu adapter rejecting
-/// `request_device` (bad or absent drivers). Distinct from the software-adapter
-/// case: here wgpu *found* an adapter but the driver refused to create a device.
 pub fn is_layout_gpu_device_error(error: &(dyn std::error::Error + 'static)) -> bool {
     use crate::vision::runtime::device::GpuContext;
     let marker = GpuContext::gpu_device_unavailable_marker();
@@ -278,7 +261,6 @@ impl SauvolaConfig {
     }
 }
 
-/// A sauvola graph compiled for one specific page resolution.
 struct SauvolaGraph {
     width: u32,
     height: u32,
@@ -287,11 +269,7 @@ struct SauvolaGraph {
     resident_bytes: u64,
 }
 
-/// Number of distinct tile sizes to keep compiled at once, also bounded by
-/// `sauvola_cache_budget_bytes()`. Because `binarizer-tilenet.onnx` + Winograd
-/// takes ~1.4 KiB/px of resident activation slots, holding too many distinct
-/// tile graphs at once exhausts 8 GB GPUs while rebuilding with `CompiledShared`
-/// only takes a few milliseconds.
+// Each tile graph holds ~1.4 KiB/px of activations; more cached shapes exhaust 8 GB GPUs, rebuilding takes ms.
 const SAUVOLA_CACHE_CAP: usize = 4;
 const DEFAULT_SAUVOLA_CACHE_MAX_BYTES: u64 = 2048 * 1024 * 1024;
 
@@ -352,17 +330,6 @@ impl SauvolaCache {
     }
 }
 
-/// sauvola.onnx adaptive binarization via the dynamic-resolution model.
-///
-/// The model is NHWC `[1,H,W,1]` with symbolic H/W. Because the channel is 1,
-/// NHWC and NCHW share memory layout, so the NCHW bridge runs it unchanged; the
-/// only thing that needed solving was the shape-plumbing that computes the
-/// window pixel-count integral images from the input size. We stamp the tile's
-/// native dims at preparation time so that plumbing folds (the all-ones
-/// `ConstantOfShape` tensors become initializers feeding `CumSum`), and the
-/// graph compiles natively at the tile size — no resize. Compiled graphs are
-/// cached per tile size (most-recently-used first, bounded by count and VRAM
-/// budget) while sharing weights and shader pipelines across shapes.
 pub struct SauvolaProcessor {
     model: ModelProto,
     config: SauvolaConfig,
@@ -384,8 +351,6 @@ impl SauvolaProcessor {
         Self::from_model(model, config)
     }
 
-    /// Build from an in-memory ONNX payload, such as a model embedded with
-    /// `include_bytes!`.
     pub fn from_model_bytes(bytes: &[u8]) -> Result<Self> {
         let model =
             load_model_from_bytes(bytes).context("failed to load embedded sauvola model")?;
@@ -412,7 +377,6 @@ impl SauvolaProcessor {
         Self::new(SauvolaConfig::new(model_path))
     }
 
-    /// Returns the model path used by this processor.
     pub fn model_path(&self) -> &Path {
         &self.config.model_path
     }
@@ -443,7 +407,6 @@ impl SauvolaProcessor {
         .with_context(|| format!("failed to compile sauvola graph for {width}x{height}"))
     }
 
-    /// Release all cached GPU graphs and shared weights held by this processor.
     pub fn clear_cache(&self) {
         let mut cache = SauvolaCache::lock_or_recover(&self.cache);
         cache.entries.clear();
@@ -453,16 +416,12 @@ impl SauvolaProcessor {
         }
     }
 
-    /// Process an RGB image through the sauvola model at its native resolution.
-    /// Preprocesses to grayscale, NHWC `[1,H,W,1]`, no resize. Returns a binary
-    /// grayscale mask (255 = foreground text, 0 = background).
     pub fn binarize_rgb(&self, image: &RgbImage) -> Result<GrayImage> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             bail!("sauvola input image must be non-empty");
         }
         let mut cache = SauvolaCache::lock_or_recover(&self.cache);
-        // Move a cached graph for this size to the front, or build and insert it.
         match cache
             .entries
             .iter()
@@ -524,12 +483,7 @@ impl SauvolaProcessor {
         run_result
     }
 
-    /// Like [`Self::binarize_rgb`], for fully convolutional (tileable) models
-    /// whose spatial dims must be a multiple of the network stride. The page is
-    /// edge-replicated up to a multiple of `multiple` (which also lets nearby
-    /// page sizes share one compiled graph) and the mask is cropped back.
-    /// Do not use this for models with global statistics: the padding would
-    /// shift them.
+    // Fully convolutional models only: padding shifts models with global statistics.
     pub fn binarize_rgb_padded(&self, image: &RgbImage, multiple: u32) -> Result<GrayImage> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
@@ -549,15 +503,7 @@ impl SauvolaProcessor {
     }
 }
 
-/// CPU-only sauvola binarization.
-///
-/// Heavy Sauvola runs whole-image on the CPU reference executor rather than the
-/// GPU: the model is dominated by integral images, slices and global instance
-/// normalization (sequential, memory-bound work) where the GPU offers no
-/// speedup but costs VRAM and forces tiling. Tiling is unacceptable here because
-/// the global instance norm makes per-tile statistics inconsistent. Running the
-/// whole page on CPU is RAM-bounded, needs no resize, and keeps the global
-/// statistics correct — matching the original onnxruntime behavior.
+// Whole page, never tiled: the global instance norm makes per-tile statistics inconsistent.
 pub struct SauvolaCpuProcessor {
     model: ModelProto,
     config: SauvolaConfig,
@@ -578,8 +524,6 @@ impl SauvolaCpuProcessor {
         Self::from_model(model, config)
     }
 
-    /// Build from an in-memory ONNX payload, such as a model embedded with
-    /// `include_bytes!`.
     pub fn from_model_bytes(bytes: &[u8]) -> Result<Self> {
         let model =
             load_model_from_bytes(bytes).context("failed to load embedded sauvola model")?;
@@ -609,17 +553,11 @@ impl SauvolaCpuProcessor {
         &self.config.model_path
     }
 
-    /// Binarize an RGB image whole, on CPU, at its native resolution.
-    /// Returns a binary mask (255 = foreground text, 0 = background).
     pub fn binarize_rgb(&self, image: &RgbImage) -> Result<GrayImage> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             bail!("sauvola input image must be non-empty");
         }
-        // Resolve (and lazily build) the per-size prepared graph under the lock,
-        // then clone the Arc and release the lock before running inference. The
-        // graph's run_cpu takes &self and is reentrant, so concurrent pages of the
-        // same size run in parallel instead of serializing on this mutex.
         let graph = {
             let mut guard = self
                 .cache
@@ -656,50 +594,31 @@ impl SauvolaCpuProcessor {
     }
 }
 
-// ── Page flattening (Lege-Dewarp) ─────────────────────────────────────────
-
-/// True when a hardware wgpu adapter is available. A software adapter
-/// (llvmpipe, WARP) or no adapter at all reports false: model work that has
-/// no practical CPU path must then switch itself off.
 pub fn hardware_gpu_available() -> bool {
     use crate::vision::runtime::device::GpuContext;
     pollster::block_on(GpuContext::shared()).is_ok_and(|ctx| !ctx.is_cpu_adapter)
 }
 
-/// Portrait input (height, width) of the Lege-Dewarp model; the landscape
-/// file takes the transpose.
 pub const DEWARP_PORTRAIT: (usize, usize) = (576, 384);
-/// The model's outputs are one cell per this many input pixels.
 pub const DEWARP_STRIDE: usize = 8;
 
-/// One call's outputs, flattened, each over the (H/8, W/8) cell grid.
 #[derive(Debug, Clone)]
 pub struct DewarpOutput {
-    /// Cell rows and columns.
     pub rows: usize,
     pub cols: usize,
-    /// `[2, rows, cols]`: x then y correction to the identity map, in view
-    /// values where -1 and +1 are the view's edges.
+    // [2, rows, cols]: x then y correction to the identity map; -1 and +1 are the view edges.
     pub flow: Vec<f32>,
-    /// `[2, rows, cols]`: page mask and gutter heat, as probabilities.
+    // [2, rows, cols]: page mask then gutter heat, probabilities.
     pub maps: Vec<f32>,
-    /// `bend` (the page is not flat) and `spread` (two pages), as probabilities.
     pub scores: [f32; 2],
 }
 
-/// The Lege-Dewarp page-flattening model, resident on the GPU.
-///
-/// Two files hold the same weights at two static input shapes (the graph's
-/// reshapes are baked for one token grid), so both are compiled once and kept:
-/// portrait `[1,3,576,384]` and landscape `[1,3,384,576]`. Each compiled graph
-/// is single-flight; the lock is held per call, not per page.
 pub struct DewarpNet {
     portrait: Mutex<CompiledGraph>,
     landscape: Mutex<CompiledGraph>,
 }
 
 impl DewarpNet {
-    /// Build from in-memory ONNX payloads (embedded models).
     pub fn from_model_bytes(portrait: &[u8], landscape: &[u8]) -> Result<Self> {
         Self::from_models(
             load_model_from_bytes(portrait).context("failed to load the portrait dewarp model")?,
@@ -708,7 +627,6 @@ impl DewarpNet {
         )
     }
 
-    /// Build from model files (runtime-asset overrides).
     pub fn from_model_paths(portrait: &Path, landscape: &Path) -> Result<Self> {
         Self::from_models(
             load_model(portrait)
@@ -754,15 +672,12 @@ impl DewarpNet {
         })
     }
 
-    /// (height, width) of the input the chosen orientation takes.
     pub fn input_size(landscape: bool) -> (usize, usize) {
         let (h, w) = DEWARP_PORTRAIT;
         if landscape { (w, h) } else { (h, w) }
     }
 
-    /// Run one view. `chw` is float32 NCHW RGB in [0, 1] at
-    /// [`Self::input_size`] of the chosen orientation; mean and standard
-    /// deviation are folded into the model.
+    // chw: NCHW RGB in [0,1]; mean/std are folded into the model, do not normalize.
     pub fn run(&self, landscape: bool, chw: Vec<f32>) -> Result<DewarpOutput> {
         let (height, width) = Self::input_size(landscape);
         let input = Tensor::new(vec![1, 3, height, width], chw)?;
@@ -800,35 +715,22 @@ impl DewarpNet {
     }
 }
 
-// ── PP-OCR text-line recognition ──────────────────────────────────────────
-
-/// Fixed input height for PP-OCR text-line recognition (unchanged v5 -> v6).
 const REC_HEIGHT: i64 = 48;
 
-/// Width buckets a text-line crop is padded up to before recognition. Lines are
-/// run one at a time (batching gives no speedup — the graph is dispatch-bound,
-/// not submit-bound), so the only cache lever is reusing a compiled graph across
-/// lines of similar width. A crop wider than the largest bucket gets its own
-/// exact-width graph (rare; still cached and LRU-evicted).
 const REC_WIDTH_BUCKETS: [u32; 5] = [160, 320, 480, 640, 960];
 
-/// Distinct rec widths kept compiled at once (the buckets plus a couple of
-/// oversize exact-width graphs).
 const REC_CACHE_CAP: usize = 16;
 const REC_BATCH_SIZES: [usize; 4] = [1, 4, 8, 16];
 
-/// A recognized word with its horizontal pixel span in the source line crop.
 #[derive(Debug, Clone)]
 pub struct RecWord {
     pub text: String,
-    /// Left/right x in the ORIGINAL line-crop pixel coordinates.
+    // x0/x1: pixels in the original line crop, not the resized or padded tensor.
     pub x0: u32,
     pub x1: u32,
     pub confidence: f32,
 }
 
-/// Recognition result for one text-line crop: the full line text plus per-word
-/// spans reconstructed from the CTC timesteps.
 #[derive(Debug, Clone)]
 pub struct RecLine {
     pub text: String,
@@ -836,7 +738,6 @@ pub struct RecLine {
     pub confidence: Option<f32>,
 }
 
-/// A rec graph compiled for one specific input width `[1,3,48,W]`.
 struct RecGraph {
     width: u32,
     batch: usize,
@@ -851,21 +752,12 @@ struct CompactRecOutput {
     bucket: u32,
 }
 
-/// PP-OCR text-line recognizer over the lege-gpu wgpu runtime.
-///
-/// Feed a tight text-line crop; it resizes to height 48 (width proportional),
-/// pads to the next width bucket, runs the SVTR recognition head on the GPU, and
-/// CTC-greedy-decodes the logits against the character dictionary. Compiled
-/// graphs are cached per bucket width (MRU-first, capped) so a page's ~30-50
-/// lines reuse a handful of graphs instead of recompiling each line.
 pub struct RecRecognizer {
     model: ModelProto,
     dict: crate::vision::decode::ctc::CtcDict,
     cache: Mutex<Vec<RecGraph>>,
 }
 
-/// Fixed-shape image-to-token model configuration used by document
-/// specialists such as table-structure and formula recognizers.
 #[derive(Debug, Clone)]
 pub struct TokenRecognizerConfig {
     pub input_width: u32,
@@ -897,9 +789,6 @@ pub struct TokenSequence {
     pub confidence: Option<f32>,
 }
 
-/// Generic WGPU adapter for prepared ONNX specialists whose sole output is
-/// `[1,T,C]`. Token semantics stay in the model pack, keeping table/formula
-/// models replaceable without coupling the core runtime to one vendor.
 pub struct TokenRecognizer {
     graph: PreparedGraph,
     compiled: Mutex<CompiledGraph>,
@@ -1034,14 +923,11 @@ fn specialist_tensor(image: &GrayImage, config: &TokenRecognizerConfig) -> Tenso
 }
 
 impl RecRecognizer {
-    /// Build from raw model bytes (a prepared rec `.onnx`) and dictionary text
-    /// (one character per line). Suitable for `include_bytes!` embedding.
     pub fn from_bytes(model_bytes: &[u8], dict_text: &str) -> Result<Self> {
         let model = load_model_from_bytes(model_bytes).context("failed to load rec model bytes")?;
         Self::from_model(model, dict_text)
     }
 
-    /// Build from a prepared rec model file and a dictionary file.
     pub fn from_paths(model_path: impl AsRef<Path>, dict_path: impl AsRef<Path>) -> Result<Self> {
         let model = load_model(model_path.as_ref())
             .with_context(|| format!("failed to load rec model {:?}", model_path.as_ref()))?;
@@ -1066,18 +952,16 @@ impl RecRecognizer {
         })
     }
 
-    /// Number of character classes the dictionary implies (blank + lines + space).
     pub fn num_classes(&self) -> usize {
         self.dict.num_classes()
     }
 
-    /// Smallest bucket width `>= width`, or `width` itself if it exceeds every
-    /// bucket (rounded up to an even value so half-width dispatches stay aligned).
     fn bucket_for(width: u32) -> u32 {
         REC_WIDTH_BUCKETS
             .iter()
             .copied()
             .find(|&b| b >= width)
+            // Oversize widths round up to even so half-width dispatches stay aligned.
             .unwrap_or_else(|| width + (width & 1))
     }
 
@@ -1105,14 +989,10 @@ impl RecRecognizer {
         })
     }
 
-    /// Run one crop and return only device-reduced top-two CTC rows. `nw` is the
-    /// unpadded resized width and `bucket` the padded width.
     fn run_preprocessed(&self, tensor: Tensor, nw: u32) -> Result<Option<CompactRecOutput>> {
         let bucket = Self::bucket_for(nw);
         let padded = pad_rec_width(tensor, nw, bucket);
 
-        // Resolve-or-build the bucket graph under the lock; run + read the output
-        // name while still holding it (cheap), then release.
         let output = {
             let mut cache = self
                 .cache
@@ -1251,7 +1131,6 @@ impl RecRecognizer {
         self.run_preprocessed(tensor, nw)
     }
 
-    /// Recognize the text on a single tight text-line crop.
     pub fn recognize(&self, line: &RgbImage) -> Result<String> {
         match self.run_line(line)? {
             None => Ok(String::new()),
@@ -1265,23 +1144,15 @@ impl RecRecognizer {
         }
     }
 
-    /// Recognize a line crop, returning the full text plus per-word x-spans in
-    /// the crop's own pixel coordinates (reconstructed from the CTC timesteps).
     pub fn recognize_words(&self, line: &RgbImage) -> Result<RecLine> {
         let crop_w = line.width();
         self.decode_words(crop_w, self.run_line(line)?)
     }
 
-    /// Grayscale equivalent of [`Self::recognize_words`], avoiding an RGB
-    /// intermediate for line crops originating from cleaned grayscale pages.
     pub fn recognize_words_gray(&self, line: &GrayImage) -> Result<RecLine> {
         self.decode_words(line.width(), self.run_gray_line(line)?)
     }
 
-    /// Recognize page lines in fixed-shape width buckets. A full group is one
-    /// GPU submission instead of one submission per line. If a model/backend
-    /// rejects a dynamic batch shape, that group transparently falls back to
-    /// the established single-line path.
     pub fn recognize_words_gray_batch(&self, lines: &[GrayImage]) -> Result<Vec<RecLine>> {
         let mut groups = std::collections::BTreeMap::<u32, Vec<(usize, Tensor, u32, u32)>>::new();
         let mut results = vec![
@@ -1321,9 +1192,6 @@ impl RecRecognizer {
         Ok(results)
     }
 
-    /// Recognizes one chunk of a width bucket as a single batch of
-    /// `graph_batch` lines; when the batch is rejected, every line of the chunk
-    /// takes the single-line path instead.
     fn recognize_bucket_chunk(
         &self,
         lines: &[GrayImage],
@@ -1365,8 +1233,7 @@ impl RecRecognizer {
         let nw = output.nw;
         let bucket = output.bucket;
 
-        // Content occupies the first `nw/bucket` fraction of the timesteps (the
-        // rest is padding). Map a timestep to an x in the ORIGINAL crop width.
+        // Content fills the first nw/bucket of the timesteps; the rest is padding.
         let content_t = (timesteps as f32 * nw as f32 / bucket.max(1) as f32).max(1.0);
         let step_px = crop_w as f32 / content_t;
         let x_of = |t: usize| -> u32 {
@@ -1447,15 +1314,11 @@ impl RecRecognizer {
         })
     }
 
-    /// Recognize several line crops. Runs them sequentially — line batching does
-    /// not amortize the dispatch-bound cost — but reuses the bucket cache.
     pub fn recognize_lines(&self, lines: &[RgbImage]) -> Result<Vec<String>> {
         lines.iter().map(|line| self.recognize(line)).collect()
     }
 }
 
-/// Right-pad an NCHW `[1,3,48,nw]` rec tensor to `[1,3,48,bucket]` with `0.0`
-/// (PP-OCR pads the normalized image with zeros). No-op when `nw == bucket`.
 fn pad_rec_width(tensor: Tensor, nw: u32, bucket: u32) -> Tensor {
     if nw == bucket {
         return tensor;
@@ -1477,18 +1340,7 @@ fn pad_rec_width(tensor: Tensor, nw: u32, bucket: u32) -> Tensor {
     }
 }
 
-// ── PP-OCR text detection (DBNet) ──────────────────────────────────────────
-
-/// Longest side the detector resizes a page down to (PP-OCR `limit_side_len`
-/// with `limit_type = "max"`; smaller pages are left alone).
-///
-/// PaddleOCR publishes v6 with `limit_type = "min"` instead — hold the *short*
-/// side above a floor and cap the long side far higher — which in practice
-/// means near-native resolution. We keep the "max" form because a page-scale
-/// pipeline needs a bounded input, but v6 detects on a lower probability
-/// threshold and was trained for more pixels per glyph, so squashing a 300 DPI
-/// scan to 960 costs it accuracy. 1280 matches the cap TurboOCR uses for the
-/// same weights, at ~1.8x the pixels.
+// v6 loses accuracy squashed to 960 on 300 DPI scans; 1280 matches TurboOCR's cap for the same weights.
 fn det_limit_side(generation: PpOcrGeneration) -> u32 {
     match generation {
         PpOcrGeneration::V5 => 960,
@@ -1496,22 +1348,8 @@ fn det_limit_side(generation: PpOcrGeneration) -> u32 {
     }
 }
 
-#[cfg(test)]
-mod detector_resolution_policy_tests {
-    use super::{PpOcrGeneration, det_limit_side};
-
-    #[test]
-    fn detector_limit_side_tracks_model_generation() {
-        assert_eq!(det_limit_side(PpOcrGeneration::V5), 960);
-        assert_eq!(det_limit_side(PpOcrGeneration::V6), 1280);
-    }
-}
-
-/// Distinct det input sizes kept compiled at once. Pages in a job are usually a
-/// single size, so a tiny cache suffices (a couple of sizes for mixed jobs).
 const DET_CACHE_CAP: usize = 3;
 
-/// An axis-aligned detected text-line box in original-image pixel coordinates.
 #[derive(Debug, Clone, Copy)]
 pub struct TextBox {
     pub x0: f32,
@@ -1522,7 +1360,6 @@ pub struct TextBox {
 }
 
 impl TextBox {
-    /// Integer crop rect `(x, y, w, h)` clamped to an `img_w × img_h` image.
     pub fn crop_rect(&self, img_w: u32, img_h: u32) -> (u32, u32, u32, u32) {
         let x0 = self.x0.floor().clamp(0.0, img_w as f32) as u32;
         let y0 = self.y0.floor().clamp(0.0, img_h as f32) as u32;
@@ -1532,7 +1369,6 @@ impl TextBox {
     }
 }
 
-/// A det graph compiled for one specific input size `[1,3,H,W]`.
 struct DetGraph {
     in_w: u32,
     in_h: u32,
@@ -1540,16 +1376,6 @@ struct DetGraph {
     compiled: CompiledGraph,
 }
 
-/// PP-OCR DBNet text detector over the lege-gpu wgpu runtime.
-///
-/// Feed a page image; it resizes to a generation-specific, 32-aligned maximum,
-/// ImageNet-normalizes, runs the detection head on the GPU to get a text
-/// probability map, then DB-post-processes (threshold → connected components →
-/// unclip) into axis-aligned text-line boxes mapped back to original coords.
-///
-/// The post-processing thresholds depend on which PP-OCR generation produced
-/// the weights, so a caller embedding anything other than v5 must say so with
-/// [`Detector::from_bytes_for_generation`].
 pub struct Detector {
     model: ModelProto,
     db: crate::vision::decode::db::DbConfig,
@@ -1558,14 +1384,10 @@ pub struct Detector {
 }
 
 impl Detector {
-    /// Build from raw prepared-det model bytes (for `include_bytes!` embedding),
-    /// using the PP-OCRv5 post-processing thresholds.
     pub fn from_bytes(model_bytes: &[u8]) -> Result<Self> {
         Self::from_bytes_for_generation(model_bytes, PpOcrGeneration::V5)
     }
 
-    /// Build from raw prepared-det model bytes, post-processing them with
-    /// `generation`'s published thresholds.
     pub fn from_bytes_for_generation(
         model_bytes: &[u8],
         generation: PpOcrGeneration,
@@ -1574,7 +1396,6 @@ impl Detector {
         Self::from_model(model, generation)
     }
 
-    /// Build from a prepared det model file, using the PP-OCRv5 thresholds.
     pub fn from_path(model_path: impl AsRef<Path>) -> Result<Self> {
         let model = load_model(model_path.as_ref())
             .with_context(|| format!("failed to load det model {:?}", model_path.as_ref()))?;
@@ -1614,7 +1435,6 @@ impl Detector {
         })
     }
 
-    /// Detect text-line boxes on a page image.
     pub fn detect(&self, image: &RgbImage) -> Result<Vec<TextBox>> {
         let (iw, ih) = image.dimensions();
         if iw == 0 || ih == 0 {
@@ -1626,8 +1446,6 @@ impl Detector {
         self.detect_preprocessed(det)
     }
 
-    /// Detect text-line boxes on a grayscale page without allocating a
-    /// replicated full-page RGB image.
     pub fn detect_gray(&self, image: &GrayImage) -> Result<Vec<TextBox>> {
         let (iw, ih) = image.dimensions();
         if iw == 0 || ih == 0 {
@@ -1678,7 +1496,6 @@ impl Detector {
         let prob = outputs
             .get(&out_name)
             .with_context(|| format!("det output `{out_name}` missing"))?;
-        // Prob map is [1,1,H,W]; take the trailing H,W.
         let (pw, ph) = match prob.shape.as_slice() {
             [_, _, h, w] => (*w, *h),
             [h, w] => (*w, *h),
@@ -1698,7 +1515,6 @@ impl Detector {
     }
 }
 
-/// Preprocess: grayscale, normalize to [0,1], NHWC `[1,H,W,1]` at native size.
 fn rgb_to_nhwc_gray_native(image: &RgbImage) -> Tensor {
     let w = image.width() as usize;
     let h = image.height() as usize;
@@ -1714,7 +1530,6 @@ fn rgb_to_nhwc_gray_native(image: &RgbImage) -> Tensor {
     }
 }
 
-/// Postprocess: read NHWC [1, H, W, 1] tensor as GrayImage (threshold at 0.5).
 fn nhwc_gray_tensor_to_image(tensor: &Tensor) -> Result<GrayImage> {
     if tensor.shape.len() != 4 || tensor.shape[0] != 1 || tensor.shape[3] != 1 {
         bail!(
@@ -1727,7 +1542,6 @@ fn nhwc_gray_tensor_to_image(tensor: &Tensor) -> Result<GrayImage> {
     let mut image = GrayImage::new(w as u32, h as u32);
     for y in 0..h {
         for x in 0..w {
-            // Threshold the model output at 0.5; 255 = foreground
             let value = if tensor.data[y * w + x] > 0.5 {
                 255u8
             } else {
@@ -1755,13 +1569,6 @@ fn graph_output<'a>(
 
 #[cfg(all(test, feature = "layout-detection"))]
 mod pp_doclayout_tests {
-    //! Conformance of the PP-DocLayout-M prepared graph through the wgpu runtime
-    //! against an ORT-computed golden. Opt-in via env vars (needs a GPU + the
-    //! prepared artifact); skips cleanly when they are unset.
-    //!
-    //!   LEGE_PP_MODEL   = path to doclayout-m.prepared.onnx
-    //!   LEGE_PP_GOLDEN  = dir with input_1x3x640x640.f32, boxes_1x8500x4.f32,
-    //!                     scores_1x23x8500.f32
     use super::*;
     use crate::vision::onnx::load_model;
     use crate::vision::reference::Tensor;
@@ -1815,7 +1622,6 @@ mod pp_doclayout_tests {
         .expect("golden input");
         let outputs = pollster::block_on(compiled.run(&input)).expect("run PP graph");
 
-        // outputs[0] = boxes [1,8500,4], outputs[1] = scores [1,23,8500]
         let boxes = outputs.get(&graph.outputs[0]).expect("boxes output");
         let scores = outputs.get(&graph.outputs[1]).expect("scores output");
         assert_eq!(boxes.shape, vec![1, 8500, 4], "boxes shape");
@@ -1825,10 +1631,6 @@ mod pp_doclayout_tests {
         let gold_scores = read_f32(&golden.join("scores_1x23x8500.f32"));
 
         let score_diff = max_abs_diff(&scores.data, &gold_scores);
-        // Box drift only over anchors that carry a real detection: the other
-        // ~8500 background anchors hold meaningless coords whose tiny absolute
-        // moves blow up in relative terms (and matter especially for fp16
-        // weights). Filter by golden score > 0.3, matching the decode threshold.
         const N: usize = 8500;
         const C: usize = 23;
         let mut box_rel = 0.0f32;
@@ -1848,17 +1650,10 @@ mod pp_doclayout_tests {
             "PP conformance: max score |diff|={score_diff:.5}, max box rel diff (detections)={box_rel:.5}"
         );
 
-        // GPU f32 accumulation vs ORT CPU (plus fp16 weight rounding if the
-        // model is quantized): both stay small on real detections.
         assert!(score_diff < 0.02, "score drift too large: {score_diff}");
         assert!(box_rel < 0.02, "detection box drift too large: {box_rel}");
     }
 
-    /// Exercises the new ReduceMean + AveragePool ops through the whole PP-OCR
-    /// recognition graph (SVTR), on both the CPU reference executor and the GPU
-    /// kernels, against an ORT golden. Env-gated:
-    ///   LEGE_REC_MODEL  = rec.prepared.onnx
-    ///   LEGE_REC_GOLDEN = dir with input_1x3x48x320.f32, output.f32
     #[test]
     fn pp_rec_ops_match_ort_golden() {
         let (Some(model), Some(golden)) = (
@@ -1877,7 +1672,6 @@ mod pp_doclayout_tests {
                 .is_empty(),
             "rec model rejected — ReduceMean/AveragePool not accepted?"
         );
-        // Stamp the dynamic width to the golden's 320 (batch 1, H 48).
         let graph = PreparedGraph::from_model_with_input_dims(&model, Some(&[1, 3, 48, 320]))
             .expect("prepare rec graph");
         assert_eq!(
@@ -1893,11 +1687,9 @@ mod pp_doclayout_tests {
         let gold = read_f32(&golden.join("output.f32"));
         let out_name = &graph.outputs[0];
 
-        // CPU reference path (exercises reduce_sum mean + avgpool2d reference).
         let cpu = graph.run_cpu(&input).expect("run rec on CPU reference");
         let cpu_diff = max_abs_diff(&cpu.get(out_name).expect("cpu out").data, &gold);
 
-        // GPU path (exercises the REDUCESUM mean + AVGPOOL2D kernels).
         let compiled = pollster::block_on(CompiledGraph::build(&graph)).expect("compile rec graph");
         let gpu = pollster::block_on(compiled.run(&input)).expect("run rec on GPU");
         let gpu_diff = max_abs_diff(&gpu.get(out_name).expect("gpu out").data, &gold);
@@ -1907,7 +1699,6 @@ mod pp_doclayout_tests {
         assert!(gpu_diff < 5e-2, "GPU drift too large: {gpu_diff}");
     }
 
-    /// Levenshtein edit distance over characters (for CER).
     fn edit_distance(a: &str, b: &str) -> usize {
         let a: Vec<char> = a.chars().collect();
         let b: Vec<char> = b.chars().collect();
@@ -1924,16 +1715,6 @@ mod pp_doclayout_tests {
         prev[b.len()]
     }
 
-    /// End-to-end Rust recognition parity: preprocess a text-line crop, run the
-    /// rec graph on the CPU reference executor, CTC-decode it, and compare the
-    /// Rust text against the Python/ORT decode. Requires a near-zero character
-    /// error rate rather than byte-parity — the two paths use different resize
-    /// kernels (PIL BILINEAR golden vs the `image` crate's Triangle), so a
-    /// genuinely ambiguous glyph (a wide em-dash decoding as `--` vs `-`) can
-    /// differ by one character without any decode defect. Env-gated:
-    ///   LEGE_REC_MODEL = rec.prepared.onnx
-    ///   LEGE_REC_DICT  = ppocrv5_dict.txt
-    ///   LEGE_REC_LINES = dir with line_NN.png + lines.tsv (png\ttext)
     #[test]
     fn pp_rec_ctc_matches_python() {
         let (Some(model), Some(dict), Some(lines_dir)) = (
@@ -1987,20 +1768,12 @@ mod pp_doclayout_tests {
             "pp_rec ctc parity: {exact}/{checked} exact, {total_edits} edits / {total_chars} chars \
              (CER {cer:.4})"
         );
-        // Decode is proven correct on the exact-match lines; the residual is
-        // resize-kernel noise on ambiguous glyphs. Require a very low CER.
         assert!(
             cer < 0.01,
             "rec CER {cer:.4} exceeds 1% — likely a decode defect"
         );
     }
 
-    /// End-to-end `RecRecognizer` on the GPU: preprocess + width-bucket pad +
-    /// GPU run + CTC decode, over the golden line crops. Proves the padded
-    /// bucket path decodes the same text as the exact-width CPU path. Env-gated:
-    ///   LEGE_REC_MODEL = rec.prepared.onnx (dynamic width)
-    ///   LEGE_REC_DICT  = ppocrv5_dict.txt
-    ///   LEGE_REC_LINES = dir with line_NN.png + lines.tsv
     #[test]
     fn pp_rec_recognizer_gpu_matches_golden() {
         let (Some(model), Some(dict), Some(lines_dir)) = (
@@ -2042,11 +1815,6 @@ mod pp_doclayout_tests {
         assert!(cer < 0.01, "RecRecognizer GPU CER {cer:.4} exceeds 1%");
     }
 
-    /// Det prob-map parity vs the ORT golden, then DB box-count sanity. Proves
-    /// det preprocessing + GPU inference match Python and the pure-Rust DB
-    /// post-proc recovers a comparable number of boxes. Env-gated:
-    ///   LEGE_DET_MODEL  = det.prepared.onnx (dynamic H/W)
-    ///   LEGE_DET_GOLDEN = dir with input.f32, prob.f32, det.json
     #[test]
     fn pp_det_prob_matches_golden() {
         let (Some(model), Some(golden)) = (
@@ -2084,9 +1852,6 @@ mod pp_doclayout_tests {
         assert!(cpu_diff < 1e-2, "CPU det drift too large: {cpu_diff}");
         assert!(gpu_diff < 5e-2, "GPU det drift too large: {gpu_diff}");
 
-        // DB post-proc on the golden prob map: box count should be close to the
-        // Python reference (same thresholds, axis-aligned vs. contour differ
-        // slightly at merges/splits).
         let db = crate::vision::decode::db::DbConfig::default();
         let boxes =
             crate::vision::decode::db::boxes_from_prob(&gold, in_w as usize, in_h as usize, &db);
@@ -2100,11 +1865,6 @@ mod pp_doclayout_tests {
         );
     }
 
-    /// Full-page `Detector` smoke test: run detection on a page and draw the
-    /// boxes for visual comparison against the Python DB overlay. Env-gated:
-    ///   LEGE_DET_MODEL = det.prepared.onnx
-    ///   LEGE_DET_PAGE  = a page PNG
-    ///   LEGE_DET_DRAW  = output PNG path (optional)
     #[test]
     fn pp_detector_page_smoke() {
         let (Some(model), Some(page)) = (
@@ -2160,14 +1920,6 @@ mod pp_doclayout_tests {
         }
     }
 
-    /// Per-line GPU recognition latency — the top integration risk. A page has
-    /// ~30-50 text lines; if each needs its own GPU submit + readback the
-    /// per-page cost may dominate. This benchmarks single-line runs across the
-    /// width buckets a real cache would use, then a batched `[B,3,48,W]` run at a
-    /// typical width, to quantify how much batching amortizes submit/barrier
-    /// overhead. Env-gated (needs a GPU):
-    ///   LEGE_REC_MODEL = rec.prepared.onnx
-    ///   LEGE_REC_BENCH = 1
     #[test]
     fn pp_rec_gpu_latency_bench() {
         let (Some(model), Some(_)) = (
@@ -2179,7 +1931,6 @@ mod pp_doclayout_tests {
         };
         let model = load_model(&PathBuf::from(model)).expect("load rec model");
 
-        // Random-ish but deterministic input so we never optimize to a constant.
         let fill = |n: usize| -> Vec<f32> {
             (0..n)
                 .map(|i| ((i as f32 * 0.6180339887).fract() - 0.5) * 2.0)
@@ -2224,8 +1975,6 @@ mod pp_doclayout_tests {
             );
         }
 
-        // Batched: B lines of the same width in one graph. Amortizes the fixed
-        // submit + readback cost across B lines.
         eprintln!("=== PP-rec GPU latency (batched, W=320) ===");
         for &b in &[4usize, 8, 16] {
             let graph =

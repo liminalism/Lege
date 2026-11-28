@@ -19,18 +19,10 @@ use crate::reflow::{PlacedKind, PxRect, ReflowPage, SourcePageSet};
 use crate::types::ContentCategory;
 
 thread_local! {
-    /// Per-worker cache of slow-OCR pipelines, keyed by language. Constructing
-    /// an `OcrPipeline` initializes the platform OCR engine, which is expensive;
-    /// reusing one per blocking-pool worker thread avoids paying that cost on
-    /// every page.
     static PIPELINES: RefCell<HashMap<String, OcrPipeline>> = RefCell::new(HashMap::new());
 }
 
-/// The regions slow OCR should recognize, in the OCR image's pixel space.
-///
-/// `detections` are expressed in *output* space (`output_w` × `output_h`); the
-/// text-like ones are scaled by (`image_w`/`output_w`, `image_h`/`output_h`) so
-/// they line up with the (possibly higher-resolution) OCR raster.
+// `detections` are in output space; text-like ones are scaled to the OCR raster.
 fn ocr_regions(
     detections: &[Detection],
     page_index: usize,
@@ -68,9 +60,7 @@ fn ocr_regions(
         return regions;
     }
 
-    // Best OCR must remain useful when layout detection is disabled or finds
-    // no text-like regions. The fast OCR path already falls back to whole-page
-    // tiling in this case; give slow OCR the same full-page recognition region.
+    // With layout off or no text regions, recognize the whole page, as fast OCR does.
     vec![TextRegion {
         page_index,
         region_id: 0,
@@ -80,8 +70,6 @@ fn ocr_regions(
     }]
 }
 
-/// Run `f` against this worker thread's cached pipeline for `language`,
-/// constructing it on first use.
 fn with_pipeline<R>(language: &str, f: impl FnOnce(&mut OcrPipeline) -> R) -> R {
     PIPELINES.with(|cell| {
         let mut pipelines = cell.borrow_mut();
@@ -97,27 +85,8 @@ fn with_pipeline<R>(language: &str, f: impl FnOnce(&mut OcrPipeline) -> R) -> R 
     })
 }
 
-/// Run the slow OCR pipeline on one page and return a page-level hOCR string.
-///
-/// `image` is the raster to recognize — the high-resolution OCR raster when
-/// "render high, resize low" is active, otherwise the page-resolution image.
-/// `binarized` is a binary mask matching `image`'s dimensions; when it does not
-/// match (e.g. only a page-resolution mask is available) the OCR raster is
-/// re-binarized internally.
-///
-/// `detections` and the produced hOCR are both expressed in *output* space
-/// (`output_width` × `output_height`) — the page-pixel space the PDF/DJVU writer
-/// maps 1:1 onto the page. Recognition happens at `image`'s resolution and the
-/// results are scaled back down to output space.
-///
-/// `frame` says how the page's text sits (in output space or any other
-/// size of the same page); a page that is sideways, upside down or at an
-/// angle is recognized upright and the boxes mapped back (see
-/// [`orient`](super::orient)).
-///
-/// This is a drop-in replacement for the fast OCR path when
-/// `config.slow_ocr_enabled()` is true.
 #[allow(clippy::too_many_arguments)]
+// Detections and the returned hOCR are in output space; recognition runs at `image` resolution.
 pub async fn perform_slow_ocr(
     image: &RgbImage,
     binarized: &[u8],
@@ -145,8 +114,6 @@ pub async fn perform_slow_ocr(
 
     let language = config.ocr_language().to_string();
 
-    // Run in spawn_blocking because OCR engine calls (and GPU binarization) are
-    // synchronous. The pipeline (and its OCR engine) is cached per worker thread.
     let has_matching_binary = binarized.len() == image_w as usize * image_h as usize;
     let upright = frame.and_then(|f| Upright::of(&f, image_w, image_h));
     let (image_clone, binarized_clone, canvas_w, canvas_h) = match &upright {
@@ -156,7 +123,6 @@ pub async fn perform_slow_ocr(
                 region.bbox_highres = up.rect_to_canvas(region.bbox_highres);
             }
             let mask = if has_matching_binary {
-                // Resampled mask values are thresholded back to a mask.
                 up.resample(binarized, image_w, image_h, 1)
                     .into_iter()
                     .map(|v| if v <= 128 { 0 } else { 255 })
@@ -181,8 +147,6 @@ pub async fn perform_slow_ocr(
 
     let mut slow_page =
         crate::runtime_stats::spawn_blocking_stage(crate::runtime_stats::Stage::Ocr, move || {
-            // Binarize the OCR raster ourselves when the caller could not supply a
-            // mask at this resolution (the high-res render has none).
             let binary = if binarized_clone.is_empty() {
                 normalize::binarize_page(&image_clone)
             } else {
@@ -198,9 +162,7 @@ pub async fn perform_slow_ocr(
         up.lines_to_page(&mut slow_page.lines);
     }
 
-    // Scale recognition results from the OCR raster's space back to output space
-    // and rebuild the page hOCR there (the writer treats hOCR coordinates as
-    // page-pixel == PDF units).
+    // hOCR coordinates are page pixels == PDF units for the writer.
     let sx = output_width as f32 / image_w as f32;
     let sy = output_height as f32 / image_h as f32;
     scale_lines(&mut slow_page.lines, sx, sy, output_width, output_height);
@@ -209,67 +171,34 @@ pub async fn perform_slow_ocr(
     Ok(Some(hocr))
 }
 
-//==============================================================================
-// Reflow ↔ slow-OCR integration
-//==============================================================================
-//
-// When raster reflow and slow OCR are both enabled, the reflow stage has
-// already detected the page's text rows and word spans (see
-// `reflow::reflow_page_flow`) and re-composed them onto new output pages. Rather
-// than re-running layout detection + line segmentation, we reuse those
-// detections: each reflowed text item (`PlacedKind::Word`) carries both the
-// source rectangle it was lifted from (`src`) and the rectangle it now occupies
-// on the output page (`out_rect`). Words from one source row share an identical
-// source `y`/height, so we can reconstruct each source line, OCR it once at
-// source resolution (best accuracy), then re-project the recognized words onto
-// their reflowed output positions. The result is a text layer whose words
-// overlay the reflowed bitmaps exactly.
-
-/// One reflowed text item: where it came from and where it landed.
 struct ReflowWord {
     src_page: usize,
     src_rect: PxRect,
     out_rect: PxRect,
 }
 
-/// A word's source x-range within a row crop, tied back to its placement.
 struct WordSlot {
     placement_index: usize,
     local_x0: u32,
     local_x1: u32,
 }
 
-/// One OCR job: a grayscale crop of a whole source row plus the word slots it
-/// must be split back into.
 struct RowJob {
     crop: GrayImage,
     slots: Vec<WordSlot>,
 }
 
-/// A recognized word positioned in output-page coordinates.
 struct OutputWord {
     rect: PxRect,
     text: String,
     confidence: Option<f32>,
 }
 
-/// Build a page-level hOCR text layer for a *reflowed* output page by reusing
-/// the text-row / word regions the reflow stage already detected.
-///
-/// `sources` are the source pages this output page draws from (high-resolution
-/// when slow OCR is active, since `source_render_height` scales them up). Only
-/// the pages this output page references are resident; see the reflow compose
-/// window. The
-/// returned hOCR is expressed in `page`'s output-pixel coordinates — the space
-/// the PDF/DJVU writer maps 1:1 onto the page — so the invisible text overlays
-/// the reflowed bitmaps. Returns `None` when the page has no recognizable text.
 pub async fn perform_reflow_page_ocr(
     page: &ReflowPage,
     sources: &SourcePageSet,
     config: &PipelineConfig,
 ) -> Result<Option<String>> {
-    // Gather reflowed text items. Figures and tables carry no recognizable
-    // inline text and are skipped.
     let placements: Vec<ReflowWord> = page
         .items
         .iter()
@@ -285,9 +214,6 @@ pub async fn perform_reflow_page_ocr(
         return Ok(None);
     }
 
-    // Group placements by source text row: words from one row share
-    // (source page, source y, source height). A `BTreeMap` keeps the row order
-    // deterministic.
     let mut groups: std::collections::BTreeMap<(usize, u32, u32), Vec<usize>> =
         std::collections::BTreeMap::new();
     for (i, w) in placements.iter().enumerate() {
@@ -297,8 +223,6 @@ pub async fn perform_reflow_page_ocr(
             .push(i);
     }
 
-    // Build one OCR job per source row: a gray crop spanning all its words and
-    // the per-word source x-ranges (relative to the crop origin).
     let mut jobs: Vec<RowJob> = Vec::new();
     for indices in groups.values() {
         let first = &placements[indices[0]];
@@ -339,8 +263,6 @@ pub async fn perform_reflow_page_ocr(
 
     let language = config.ocr_language().to_string();
 
-    // OCR is synchronous and the engine is cached per worker thread, so run all
-    // row crops on the blocking pool. Returns (placement_index, text, conf).
     let recognized: Vec<(usize, String, Option<f32>)> =
         crate::runtime_stats::spawn_blocking_stage(crate::runtime_stats::Stage::Ocr, move || {
             with_pipeline(&language, |pipeline| recognize_row_jobs(pipeline, &jobs))
@@ -348,7 +270,6 @@ pub async fn perform_reflow_page_ocr(
         .await
         .map_err(|e| anyhow::anyhow!("reflow OCR task panicked: {e}"))?;
 
-    // Attach recognized text to the reflowed output rectangles.
     let mut out_words: Vec<OutputWord> = recognized
         .into_iter()
         .filter(|(_, text, _)| !text.trim().is_empty())
@@ -362,16 +283,12 @@ pub async fn perform_reflow_page_ocr(
         return Ok(None);
     }
 
-    // Order top-to-bottom, left-to-right and group into output lines so the
-    // text layer reads naturally for selection / search.
     out_words.sort_by_key(|w| (w.rect.y, w.rect.x));
     let lines = group_output_lines(out_words);
     let hocr = hocr::build_page_hocr(&lines, page.width, page.height);
     Ok(Some(hocr))
 }
 
-/// OCR each row crop and split the recognized words over its slots, as
-/// (placement_index, text, conf).
 fn recognize_row_jobs(
     pipeline: &mut OcrPipeline,
     jobs: &[RowJob],
@@ -385,12 +302,6 @@ fn recognize_row_jobs(
     out
 }
 
-/// Distribute a recognized line's words back onto the row's word slots by
-/// best source-x overlap, accumulating into `out` as (placement_index, text,
-/// average confidence). Both segmentations are gap-based over the same pixels,
-/// so x-overlap reliably matches OCR words to reflow words even when the counts
-/// differ (a merged OCR word goes to the slot it overlaps most; multiple OCR
-/// words in one slot are concatenated).
 fn assign_words_to_slots(
     line: &OcrLineResult,
     slots: &[WordSlot],
@@ -404,7 +315,6 @@ fn assign_words_to_slots(
         .collect();
 
     if line.words.is_empty() {
-        // No word-level boxes: drop the whole line onto the leftmost slot.
         accum[0].push(line.text.trim(), line.confidence);
     } else {
         for word in &line.words {
@@ -426,9 +336,6 @@ fn assign_words_to_slots(
     }
 }
 
-/// Text and confidence accumulated onto one word slot. Several recognized words
-/// may land in the same slot, so the text is concatenated and the confidences
-/// averaged.
 #[derive(Default)]
 struct SlotAccum {
     text: String,
@@ -456,9 +363,6 @@ impl SlotAccum {
     }
 }
 
-/// The slot a recognized word belongs to: the one it overlaps most in source x,
-/// falling back to the nearest slot centre when it overlaps none of them.
-/// `slots` is never empty, so index 0 is always a valid answer.
 fn best_slot_for(slots: &[WordSlot], wx0: u32, wx1: u32) -> usize {
     let mut best = 0usize;
     let mut best_overlap = 0i64;
@@ -487,9 +391,6 @@ fn best_slot_for(slots: &[WordSlot], wx0: u32, wx1: u32) -> usize {
         .unwrap_or(0)
 }
 
-/// Group output-positioned words (pre-sorted by `(y, x)`) into hOCR lines,
-/// starting a new line when a word's vertical span no longer overlaps the
-/// current line's band by at least half its height.
 fn group_output_lines(words: Vec<OutputWord>) -> Vec<OcrLineResult> {
     let mut lines: Vec<OcrLineResult> = Vec::new();
     let mut current: Vec<OutputWord> = Vec::new();
@@ -522,9 +423,7 @@ fn group_output_lines(words: Vec<OutputWord>) -> Vec<OcrLineResult> {
     lines
 }
 
-/// Assemble one output line's words into an `OcrLineResult`. Word boxes are
-/// stored crop-local (relative to the line origin) because `hocr::build_line_hocr`
-/// offsets them by the line's `bbox_highres` origin.
+// Word boxes are line-relative: build_line_hocr offsets them by the bbox_highres origin.
 fn finish_line(mut words: Vec<OutputWord>) -> OcrLineResult {
     words.sort_by_key(|w| w.rect.x);
     let mut x0 = u32::MAX;
@@ -619,8 +518,6 @@ mod reflow_ocr_tests {
 
     #[test]
     fn merged_recognized_word_goes_to_best_overlap_slot() {
-        // One OCR word spanning both word slots is assigned to the slot it
-        // overlaps most (40px vs 9px), not split.
         let line = OcrLineResult {
             text: "hello".to_string(),
             confidence: None,
@@ -669,10 +566,8 @@ mod reflow_ocr_tests {
             out_word(40, 100, 20, 10, "y"),
             out_word(10, 100, 20, 10, "x"),
         ]);
-        // Words are sorted left-to-right and the line bbox is their union.
         assert_eq!(line.bbox_highres, [10, 100, 60, 110]);
         assert_eq!(line.text, "x y");
-        // Word boxes are relative to the line origin (10, 100).
         assert_eq!(line.words[0].bbox_crop_local, [0, 0, 20, 10]);
         assert_eq!(line.words[1].bbox_crop_local, [30, 0, 50, 10]);
     }

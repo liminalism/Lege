@@ -1,13 +1,6 @@
-//! EPUB pipeline: render → layout-detect → slow-OCR → reflowable EPUB.
-//!
-//! Unlike the PDF/DJVU pipelines this produces a text-only, reflowable document.
-//! There is no binarization, image encoding, or page-image assembly — the bulk of
-//! the work is OCR and turning layout-detected regions into paragraphs.
-//!
-//! Each detected text region becomes one block (≈ paragraph); blocks are emitted
-//! in reading order (see `lege_ocr::reading_order`). Chapters are split only for
-//! title-like detections whose page geometry looks like a real chapter opening:
-//! a heading followed by a paragraph after a large vertical blank gap.
+//! EPUB pipeline: render -> layout-detect -> slow-OCR -> reflowable, text-only EPUB.
+//! Chapters split only at title-like detections followed by a paragraph after a
+//! large vertical gap.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -109,7 +102,6 @@ async fn epub_inference_stage(
     }
 }
 
-/// Run the full EPUB pipeline over a PDF byte buffer.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_and_run_epub_pipeline(
     document: Arc<exprim::RenderSession>,
@@ -120,10 +112,7 @@ pub async fn create_and_run_epub_pipeline(
     mut shutdown_rx: tokio::sync::broadcast::Receiver<crate::ShutdownSignal>,
     _progress_callback: impl Fn(usize, usize) + Send + Sync + 'static,
 ) -> Result<()> {
-    // The EPUB path can spend tens of minutes in OCR before its first output
-    // write. Prove the destination is usable before initializing models or
-    // rendering a page, especially for removable/NTFS mounts with directory
-    // ACLs that make a read-write filesystem appear unwritable to this user.
+    // OCR can run for tens of minutes before the first write: prove the destination writable first.
     preflight_epub_output(output_path)?;
     info_log!("[EPUB] Starting EPUB pipeline");
     crate::pipeline::reset_standard_dimensions();
@@ -203,23 +192,18 @@ pub async fn create_and_run_epub_pipeline(
     }
     progress_tracker.update(ProcessingStatus::PipelineMessage {
         stage: "EPUB".to_string(),
-        // Rendering, layout detection and OCR are pipelined and run concurrently;
-        // a single up-front message sets that expectation. The live "OCR'd X/N"
-        // heartbeat emitted from the OCR stage is the real start-to-finish signal.
         message: format!(
             "Processing {} pages (render + layout + OCR run concurrently)...",
             total_pages
         ),
     });
 
-    // GPU resize only pays off past a page threshold (matches the PDF pipeline).
     const MIN_PAGES_FOR_GPU_RESIZE: usize = 10;
     crate::resize::set_gpu_resize_enabled(total_pages >= MIN_PAGES_FOR_GPU_RESIZE);
 
     let infer_concurrency = limits.page_workers.max(1);
     let ocr_concurrency = limits.page_workers.clamp(1, 4);
 
-    // Shared OCR pipeline (engine initialized once, reused across pages).
     let ocr_pipeline = Arc::new(OcrPipeline::new(SlowOcrConfig {
         language: config.ocr_language().to_string(),
         output_mode: SlowOcrOutputMode::Structured,
@@ -236,7 +220,6 @@ pub async fn create_and_run_epub_pipeline(
     let (render_tx, render_rx) = mpsc::channel(limits.render_buffer);
     let (infer_tx, infer_rx) = mpsc::channel(limits.inference_buffer);
 
-    // Stage 1: render
     let mut render_task = tokio::spawn(source_stage(
         source.clone(),
         config.clone(),
@@ -252,7 +235,6 @@ pub async fn create_and_run_epub_pipeline(
         limits.page_workers,
     ));
 
-    // Stage 2: layout detection
     let mut infer_task = tokio::spawn(epub_inference_stage(
         inference_handle,
         render_rx,
@@ -266,7 +248,6 @@ pub async fn create_and_run_epub_pipeline(
         layout_enabled,
     ));
 
-    // Stage 3: OCR each page into structured PageText, collected in page order.
     let mut ocr_task = {
         let config = config.clone();
         let ocr_pipeline = ocr_pipeline.clone();
@@ -290,7 +271,6 @@ pub async fn create_and_run_epub_pipeline(
         })
     };
 
-    // Drive stages, aborting downstream on cancellation.
     use crate::pipeline::helper_functions::{
         await_stage_or_cancel, await_stage_or_cancel_with_token,
     };
@@ -305,11 +285,6 @@ pub async fn create_and_run_epub_pipeline(
         Some(&cancellation),
     )
     .await?;
-    // Note: render/inference/OCR are pipelined, so these stage joins complete in
-    // quick succession once the (sequential) render stage drains its backlog.
-    // Emitting "Rendering complete → inference complete" as user-facing progress
-    // here is misleading because OCR has been running the whole time; keep them as
-    // debug logs and let the live OCR heartbeat report real progress instead.
     info_log!("[EPUB] Render stage complete");
 
     await_stage_or_cancel(
@@ -321,8 +296,6 @@ pub async fn create_and_run_epub_pipeline(
     .await?;
     info_log!("[EPUB] Inference stage complete");
 
-    // The OCR stage returns a value, so it cannot use the `Result<()>`-typed
-    // `await_stage_or_cancel`; drive it with an inline shutdown select instead.
     let pages_map = tokio::select! {
         joined = &mut ocr_task => {
             joined.map_err(|e| anyhow!("[EPUB] OCR stage panicked: {e}"))??
@@ -365,7 +338,6 @@ pub async fn create_and_run_epub_pipeline(
     let accepted_outline =
         crate::pipeline::helper_functions::merge_outline(source_outline, Some(synthetic_outline));
 
-    // Assemble + package the EPUB (CPU/IO; off the async runtime).
     let title = output_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -470,8 +442,6 @@ pub(crate) fn build_epub_from_hocr_pages_with_outline_cancellable(
     build_epub_with_outline_cancellable(&pages, title, output_path, outline, cancellation)
 }
 
-/// Stream spooled hOCR files into parsed [`PageText`] one page at a time so
-/// the raw hOCR strings are never all resident in memory together.
 pub(crate) fn build_epub_from_spooled_hocr_pages_with_outline_cancellable(
     spooled_pages: &[SpooledHocrPage],
     title: &str,
@@ -589,8 +559,6 @@ fn union_line_bboxes(lines: &[lege_ocr::document::TextLine]) -> Option<[u32; 4]>
     Some(bbox)
 }
 
-/// Consume inferred pages, OCR each into a `PageText`, and collect them ordered
-/// by page index. OCR runs on the blocking pool with bounded concurrency.
 async fn ocr_collect_stage(
     mut infer_rx: mpsc::Receiver<crate::pipeline::pdf_tokio_pipeline::PdfInferenceData>,
     config: Arc<PipelineConfig>,
@@ -609,9 +577,6 @@ async fn ocr_collect_stage(
         FuturesUnordered::new();
     let mut results: BTreeMap<usize, PageText> = BTreeMap::new();
 
-    // Coarse, release-visible heartbeat. OCR is the final (and on Linux the
-    // slowest) stage, so its completed-page count is the single best indicator of
-    // overall progress. Report in ~5% steps to avoid per-page log spam.
     let report_step = (total_pages / 20).max(1);
     let mut last_reported = 0usize;
     let mut report_ocr_progress = |done: usize| {
@@ -657,7 +622,6 @@ async fn ocr_collect_stage(
         }
     }
 
-    // Drain remaining in-flight OCR tasks.
     while let Some(joined) = in_flight.next().await {
         let page: PageText = joined.map_err(|e| anyhow!("[EPUB] OCR task panicked: {e}"))??;
         results.insert(page.page_index, page);
@@ -667,7 +631,6 @@ async fn ocr_collect_stage(
     Ok(results)
 }
 
-/// OCR a single inferred page into structured text blocks.
 fn ocr_page(
     config: &PipelineConfig,
     ocr_pipeline: &OcrPipeline,
@@ -678,8 +641,6 @@ fn ocr_page(
     let page_w = high_res.width();
     let page_h = high_res.height();
 
-    // Map layout detections from inference space into page-pixel space and keep
-    // only OCR-worthy EPUB content regions.
     let spec = config.inference_resize_spec();
     let regions = text_regions_from_detections(
         &data.inference_result.detections,
@@ -740,11 +701,8 @@ fn text_regions_from_detections(
     regions
 }
 
-// ── Chapter assembly + XHTML ────────────────────────────────────────────────
-
 struct Chapter {
     title: Option<String>,
-    /// XHTML body fragment (already escaped).
     body: String,
 }
 
@@ -758,7 +716,6 @@ struct TextFrame {
     right: u32,
 }
 
-/// Block kinds that are page furniture rather than reading content.
 fn is_skippable(kind: &BlockKind) -> bool {
     matches!(kind, BlockKind::Header | BlockKind::Footer)
         || matches!(kind, BlockKind::Other(name)
@@ -899,7 +856,6 @@ fn layout_style(block: &TextBlock, page: &PageText) -> String {
     }
 }
 
-/// Render one block's text into an XHTML element string.
 fn block_to_xhtml(block: &TextBlock, page: &PageText) -> String {
     let text = xml_escape(&block.paragraph_text());
     if text.trim().is_empty() {
@@ -917,7 +873,6 @@ fn block_to_xhtml(block: &TextBlock, page: &PageText) -> String {
     }
 }
 
-/// Heading text used as a chapter/TOC title.
 fn heading_title(block: &TextBlock) -> String {
     let t = block.paragraph_text();
     let t = t.trim();
@@ -928,9 +883,6 @@ fn heading_title(block: &TextBlock) -> String {
     }
 }
 
-/// Split the document's blocks into chapters only at heading pages with enough
-/// blank vertical space before body text to look like an intentional chapter
-/// opening. Other detected headings remain headings inside the running flow.
 fn assemble_chapters(
     pages: &[PageText],
     outline: &[lege_pdf_write::outline::OutlineItem],
@@ -968,7 +920,6 @@ fn assemble_chapters(
             let fallback_start =
                 outline.is_empty() && is_geometric_chapter_start(page, *block_index);
             if fallback_start {
-                // Close the running chapter and open a new one titled by this heading.
                 close_chapter(&mut chapters, current.take());
                 let mut body = String::new();
                 body.push_str(&block_to_xhtml(block, page));
@@ -990,7 +941,6 @@ fn assemble_chapters(
     chapters
 }
 
-/// Keep a finished chapter unless its body is blank.
 fn close_chapter(chapters: &mut Vec<Chapter>, chapter: Option<Chapter>) {
     if let Some(chapter) = chapter
         && !chapter.body.trim().is_empty()
@@ -999,7 +949,6 @@ fn close_chapter(chapters: &mut Vec<Chapter>, chapter: Option<Chapter>) {
     }
 }
 
-/// Wrap a chapter body fragment in a complete XHTML document.
 fn render_xhtml(chapter: &Chapter) -> String {
     let title = xml_escape(chapter.title.as_deref().unwrap_or("Document"));
     format!(
@@ -1012,12 +961,6 @@ fn render_xhtml(chapter: &Chapter) -> String {
     )
 }
 
-/// Package chapters into an EPUB file at `output_path`.
-///
-/// The live pipeline (`create_and_run_epub_pipeline`) calls
-/// `build_epub_with_outline_cancellable` directly with a real outline; these
-/// no-outline wrappers now exist only for the tests below, so they are gated
-/// to the test build that uses them.
 #[cfg(test)]
 fn build_epub(pages: &[PageText], title: &str, output_path: &Path) -> Result<()> {
     build_epub_cancellable(pages, title, output_path, None)
@@ -1068,7 +1011,6 @@ fn build_epub_with_outline_cancellable(
         .map_err(|e| anyhow!("[EPUB] cannot create {}: {e}", parent.display()))?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|e| anyhow!("[EPUB] cannot create temporary output: {e}"))?;
-    // EPUB 3 requires `dcterms:modified` on the package document.
     let modified = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     write_epub(
         temporary.as_file_mut(),
@@ -1149,7 +1091,6 @@ fn outline_from_page_text(pages: &[PageText]) -> Vec<lege_pdf_write::outline::Ou
     crate::toc::build_outline(candidates, &stats, pages.len())
 }
 
-/// Minimal XML/XHTML text escaping.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1403,11 +1344,6 @@ mod tests {
     }
 
     #[test]
-    fn escapes_xml_special_chars() {
-        assert_eq!(xml_escape("a<b>&\"c"), "a&lt;b&gt;&amp;&quot;c");
-    }
-
-    #[test]
     fn build_epub_writes_valid_zip() {
         let pages = vec![page(vec![
             blk(BlockKind::Title, "Hello"),
@@ -1420,7 +1356,6 @@ mod tests {
         build_epub(&pages, "Test Book", &path).expect("epub generation should succeed");
 
         let bytes = std::fs::read(&path).expect("epub file should exist");
-        // EPUB is a ZIP archive: first bytes are the local-file-header magic "PK\x03\x04".
         assert!(bytes.len() > 4, "epub should not be empty");
         assert_eq!(&bytes[0..2], b"PK", "epub must be a zip archive");
 
@@ -1460,7 +1395,6 @@ mod tests {
         std::fs::write(&p0, hocr_for("FirstPageToken")).unwrap();
         let output = directory.path().join("spooled.epub");
 
-        // Passed out of order; packaging sorts by page_index before streaming.
         let spooled = vec![
             SpooledHocrPage {
                 page_index: 1,

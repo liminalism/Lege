@@ -1,6 +1,3 @@
-// params:
-// [0] len [1] rank
-// [4..9] out_strides [10..15] input_strides [16..21] slope_strides
 pub(crate) const PRELU_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read>       slope  : array<f32>;
@@ -27,10 +24,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// params:
-// [0] len [1] rank [2] mode(0 constant, 1 reflect) [3] value_bits
-// [4..9] out_shape [10..15] in_shape [16..21] pads_begin
-// [22..27] out_strides [28..33] in_strides
 pub(crate) const PAD_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -81,7 +74,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// params: [0] total [1] n [2] c [3] hin [4] win [5] hout [6] wout [7] align
 pub(crate) const RESIZE_LINEAR_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -132,7 +124,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// params: [0] total [1] n [2] c [3] hin [4] win [5] hout [6] wout [7] align
 pub(crate) const GRID_SAMPLE_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read>       grid   : array<f32>;

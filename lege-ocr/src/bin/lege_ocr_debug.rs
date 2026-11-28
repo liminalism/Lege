@@ -1,10 +1,4 @@
-/// Standalone debug tool for the slow OCR pipeline.
-///
-/// Usage:
-///   lege-ocr-debug input.png [--out debug/] [--lang eng] [--detections detections.json]
-///
-/// Accepts a pre-rendered PNG (no pdfium dependency). If --detections is not provided,
-/// the whole image is treated as a single text region.
+// Usage: lege-ocr-debug input.png [--out debug/] [--lang eng] [--detections detections.json]
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -21,7 +15,6 @@ fn main() -> Result<()> {
 
     println!("lege-ocr-debug: loading {}", parsed.input.display());
 
-    // Load image
     let rgb: RgbImage = image::open(&parsed.input)
         .with_context(|| format!("cannot open {}", parsed.input.display()))?
         .into_rgb8();
@@ -30,14 +23,12 @@ fn main() -> Result<()> {
     let h = rgb.height();
     println!("  image size: {w}x{h}");
 
-    // Build the same standardized analysis mask used by the integrated path.
     let gray_flat: Vec<u8> = rgb
         .pixels()
         .map(|p| (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32).round() as u8)
         .collect();
     let binary = normalize::build_analysis_binary(&gray_flat, &rgb);
 
-    // Load detections or create a whole-page region
     let regions = if let Some(ref det_path) = parsed.detections {
         load_detections_json(det_path)
             .with_context(|| format!("cannot load detections from {}", det_path.display()))?
@@ -53,10 +44,8 @@ fn main() -> Result<()> {
 
     println!("  {} text regions", regions.len());
 
-    // Build coordinate map (identity since we have no PDF page size info)
     let coord_map = CoordinateMap::identity(w, h, w as f32, h as f32);
 
-    // Configure pipeline with debug output
     let out_dir = parsed
         .out_dir
         .clone()
@@ -136,11 +125,7 @@ fn parse_args(args: &[String]) -> Result<Args> {
     })
 }
 
-/// Load a JSON file that is a list of `TextRegion`-compatible objects.
-///
-/// Expected format:
 /// ```json
-/// [{"region_id": 0, "class_name": "text", "bbox_highres": [x1,y1,x2,y2], "confidence": 0.9}]
 /// ```
 fn load_detections_json(path: &Path) -> Result<Vec<TextRegion>> {
     let raw = std::fs::read_to_string(path)?;

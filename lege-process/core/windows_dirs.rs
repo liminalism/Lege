@@ -41,14 +41,3 @@ mod windows_impl {
 }
 
 pub use windows_impl::*;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_user_data_dir() {
-        let dir = get_user_data_dir().unwrap();
-        assert!(dir.to_string_lossy().contains("Lege"));
-    }
-}

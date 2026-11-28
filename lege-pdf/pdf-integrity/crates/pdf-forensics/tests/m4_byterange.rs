@@ -14,21 +14,18 @@ use pdf_forensics::{
     audit_bytes,
 };
 
-/// Audit `bytes` and require the report to satisfy the schema's own rules.
 fn audit(bytes: &[u8]) -> AuditReport {
     let report = audit_bytes(bytes, None);
     report.validate().unwrap();
     report
 }
 
-/// The single signature of a signed fixture.
 fn signature(report: &AuditReport) -> &SignatureFacts {
     let signatures = report.document.signatures.value().unwrap();
     assert_eq!(signatures.signatures.len(), 1);
     &signatures.signatures[0]
 }
 
-/// Whether the report carries a byte-range finding.
 fn has_byterange_finding(report: &AuditReport) -> bool {
     report
         .findings
@@ -49,7 +46,6 @@ fn valid_range_spans_the_file_and_finds_nothing() {
     assert_eq!(signature.ends_at_revision_end, Some(true));
     assert!(!has_byterange_finding(&report));
 
-    // The claimed runs straddle the /Contents hole and partition the file.
     assert_eq!(signature.covered_ranges.len(), 2);
     let (first, second) = (&signature.covered_ranges[0], &signature.covered_ranges[1]);
     assert_eq!(first.offset, 0);
@@ -59,7 +55,6 @@ fn valid_range_spans_the_file_and_finds_nothing() {
     );
     assert_eq!(second.offset + second.length, bytes.len() as u64);
 
-    // The JSON spelling of the new facts is the consumer contract.
     let json: serde_json::Value = serde_json::to_value(&report).unwrap();
     let json_sig = &json["document"]["signatures"]["value"]["signatures"][0];
     assert_eq!(json_sig["byte_range_validity"], "valid");
@@ -95,8 +90,6 @@ fn overlapping_range_emits_a_finding() {
 
 #[test]
 fn gap_within_the_own_revision_emits_a_finding() {
-    // Well-formed, but trailing bytes its own single revision cannot
-    // explain: the range does not end at its revision's %%EOF.
     let bytes = builder::signed_with_gap();
     let report = audit(&bytes);
 
@@ -129,8 +122,6 @@ fn malformed_shapes_emit_findings() {
 
 #[test]
 fn appended_update_after_signing_is_not_a_finding() {
-    // Gap-containing against the whole file, but the range ends exactly
-    // at its own revision's %%EOF: the legitimate post-signing update.
     let bytes = builder::signed_then_updated();
     let report = audit(&bytes);
 

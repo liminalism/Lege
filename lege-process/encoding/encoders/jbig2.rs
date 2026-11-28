@@ -6,12 +6,6 @@ use jbig2enc_rust::{
     jbig2structs::GenericRegionParams, jbig2sym::binary_pixels_to_bitimage,
 };
 
-/// Normalize to one byte per pixel for `jbig2enc_rust::binary_pixels_to_bitimage`:
-/// **0 = white (background), non-zero = black (foreground)**.
-///
-/// Accepts:
-/// - channels=0: logical buffer where 0 is background and non-zero is ink
-/// - channels=1: grayscale/bilevel luma where dark values are ink
 fn normalize_binary_data(input: &[u8], width: u32, height: u32, channels: u8) -> Result<Vec<u8>> {
     if width == 0 || height == 0 {
         return Err(EncodingError::InvalidDimensions {
@@ -31,12 +25,8 @@ fn normalize_binary_data(input: &[u8], width: u32, height: u32, channels: u8) ->
     let slice = &input[..expected_len];
 
     match channels {
-        // Logical data is already in jbig2enc-rust's convention.
         0 => Ok(slice.iter().map(|&value| u8::from(value != 0)).collect()),
-        // Pipeline bilevel pages use the image convention (0=black, 255=white).
-        // Never infer the convention from the values: an all-black page is a
-        // valid all-zero grayscale buffer and must not turn into an all-white
-        // JBIG2 page.
+        // Never infer the convention from values: an all-black page is a valid all-zero grayscale buffer.
         1 => Ok(slice.iter().map(|&value| u8::from(value <= 128)).collect()),
         _ => Err(EncodingError::UnsupportedChannels {
             format: "JBIG2",
@@ -63,7 +53,6 @@ fn jbig2_debug_log_path() -> std::path::PathBuf {
             return std::path::PathBuf::from(p);
         }
     }
-    // Default: next to the running binary (reliable for GUI / `cd` anywhere; cwd is not).
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             return dir.join("jbig2-debug.log");
@@ -89,7 +78,6 @@ pub fn encode(
     channels: u8,
     settings: &Jbig2Settings,
 ) -> Result<Jbig2EncodeResult> {
-    // Normalize input data to 0/1 format required by jbig2enc_rust
     let normalized = normalize_binary_data(input, width, height, channels)?;
 
     let sample = normalized.len().min(4096);
@@ -115,7 +103,6 @@ pub fn encode(
         in_max
     ));
 
-    // Debug: Log input characteristics
     log::debug!(
         "JBIG2 encode: {}x{}, {} bytes, mode={:?}, halftone_segments={}",
         width,
@@ -125,7 +112,6 @@ pub fn encode(
         settings.use_jbig2_halftone_segments,
     );
 
-    // Halftone page encoding (jbig2halftone.rs): independent pipeline from symbol/generic encoders.
     if settings.use_jbig2_halftone_segments {
         if !settings.pdf_fragment_mode {
             return Err(EncodingError::EncoderError(

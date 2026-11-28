@@ -1,16 +1,7 @@
-// Icon handling for runtime window icons and OS integration
-
-// Embed the icon at compile time for packaging and Linux install
 pub const ICON_PNG: &[u8] = include_bytes!("../../lege-misc/assets/icon.png");
 
-/// Install icons on Linux using XDG paths and create a .desktop entry.
-/// On Windows, icon is embedded in the .exe (no-op here).
-/// On Android this is a no-op — see the arm below.
 #[cfg_attr(feature = "android", allow(unreachable_code))]
 pub fn install_icon() -> std::io::Result<()> {
-    // Android matches `cfg(unix)` but has no XDG desktop database, no
-    // `update-desktop-database`, and no writable `$HOME` (the lookup below
-    // falls back to `/tmp`, which is not app-writable). Nothing to install.
     #[cfg(feature = "android")]
     return Ok(());
 
@@ -26,7 +17,6 @@ pub fn install_icon() -> std::io::Result<()> {
         fs::create_dir_all(&app_dir)?;
         fs::create_dir_all(&icon_dir)?;
 
-        // Write .desktop file
         let desktop_path = format!("{}/lege.desktop", app_dir);
         let mut desktop_file = fs::File::create(&desktop_path)?;
         writeln!(desktop_file, "[Desktop Entry]")?;
@@ -38,31 +28,24 @@ pub fn install_icon() -> std::io::Result<()> {
         writeln!(desktop_file, "Terminal=false")?;
         writeln!(desktop_file, "Categories=Office;Graphics;")?;
 
-        // Make .desktop file executable
         let mut perms = desktop_file.metadata()?.permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&desktop_path, perms)?;
 
-        // Write icon file from embedded bytes
         let icon_dst = format!("{}/lege.png", icon_dir);
         fs::write(&icon_dst, ICON_PNG)?;
 
-        // Try to update desktop database (best-effort)
         let _ = std::process::Command::new("update-desktop-database")
             .arg(&app_dir)
             .output();
     }
 
     #[cfg(windows)]
-    {
-        // On Windows, the icon is embedded via build.rs; nothing to install
-    }
+    {}
 
     Ok(())
 }
 
-/// Writes the icon to a common pixmaps directory on Linux and returns the path.
-/// On non-Linux platforms returns an empty string.
 pub fn write_icon_to_system() -> Result<String, Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     {
@@ -78,7 +61,6 @@ pub fn write_icon_to_system() -> Result<String, Box<dyn std::error::Error>> {
 
     #[cfg(not(target_os = "linux"))]
     {
-        // For Windows/macOS, return empty path as icons are handled differently
         Ok(String::new())
     }
 }
@@ -110,11 +92,10 @@ StartupNotify=true"#,
         let desktop_file = format!("{}/lege.desktop", desktop_dir);
         std::fs::write(desktop_file, desktop_content)?;
 
-        // Try to update desktop database
         std::process::Command::new("update-desktop-database")
             .arg(&desktop_dir)
             .output()
-            .ok(); // Ignore errors
+            .ok();
     }
 
     Ok(())

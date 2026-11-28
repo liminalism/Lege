@@ -1,11 +1,4 @@
-//! The annotator window: a [`PixelApp`] that ties the canvas, the editor
-//! state machine, the project database, the writer and the image loader
-//! together.
-//!
-//! Frame structure: drain the ordered pointer queue (routing through
-//! capture), refit the view if needed, re-render the page raster only if the
-//! page/zoom/pan/canvas changed, copy it into the window buffer, then draw
-//! annotation outlines and the HUD on top.
+//! The annotator window: a `PixelApp` tying canvas, editor, database, writer and image loader together.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -48,8 +41,6 @@ const SURFACE_CANVAS: u64 = 1;
 const SURFACE_TOOLBAR: u64 = 2;
 const SURFACE_POPUP: u64 = 3;
 
-/// How many recently visited pages keep their in-memory document (and undo
-/// history) after their last save was acknowledged.
 const RECENT_DOCS: usize = 64;
 
 const HUD_BG: u32 = 0x0017_191c;
@@ -66,7 +57,6 @@ pub struct AppConfig {
     pub project: PathBuf,
     pub filter: PageFilter,
     pub start_at: Option<String>,
-    /// Prediction score shown in prediction overlays.
     pub prediction_threshold: f64,
 }
 
@@ -92,8 +82,6 @@ pub enum Compare {
     Diff,
 }
 
-/// Something only the window shell can do (it owns the folder dialog and
-/// the import thread); the editor leaves it here and the shell picks it up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellRequest {
     OpenFolder,
@@ -110,7 +98,6 @@ enum ToolbarItem {
     Similar,
 }
 
-/// Rolling timings for the F12 overlay and `LIMINAL_PERF=1` logging.
 #[derive(Default)]
 pub struct Perf {
     pub frame_ms: VecDeque<f64>,
@@ -119,9 +106,7 @@ pub struct Perf {
     pub decode_ms: VecDeque<f64>,
     pub frames: u64,
     pub raster_renders: u64,
-    /// Of `raster_renders`, those served by shifting the cached raster.
     pub raster_scrolls: u64,
-    /// Host repaints that drew nothing because nothing visible changed.
     pub skipped: u64,
 }
 
@@ -143,8 +128,6 @@ pub fn percentile(q: &VecDeque<f64>, p: f64) -> f64 {
 
 type WakeSlot = Arc<Mutex<Option<Waker>>>;
 
-/// Where a box came from, for the status line: ` · source score` and the
-/// label's own source for a prefilled box, ` · drawn` for one drawn here.
 fn provenance_note(provenance_json: Option<&str>) -> String {
     let Some(v) = provenance_json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
     else {
@@ -173,7 +156,6 @@ fn provenance_note(provenance_json: Option<&str>) -> String {
     format!(" · {src}{score}{label}")
 }
 
-/// The white grab mark on the hovered corner `h` of box `r`.
 fn draw_corner_grab(p: &mut Painter<'_>, r: Rect, h: &Handle, color: u32, s: f64) {
     let k = (9.0 * s).round() as i32;
     let (x, y) = match h {
@@ -187,7 +169,6 @@ fn draw_corner_grab(p: &mut Painter<'_>, r: Rect, h: &Handle, color: u32, s: f64
     outline(p, m, color, 1);
 }
 
-/// Wake the window through `slot`, once a waker is attached.
 fn wake_window(slot: &WakeSlot) {
     let Ok(w) = slot.lock() else {
         return;
@@ -197,15 +178,11 @@ fn wake_window(slot: &WakeSlot) {
     }
 }
 
-/// Prefilled boxes scored below this are drawn dashed until edited.
 pub const LOW_CONFIDENCE: f64 = 0.5;
 
-/// Pages accepted per hour of work, this session.
 #[derive(Clone, Debug, Default)]
 pub struct Pace {
     last: Option<Instant>,
-    /// Accepts that followed another within five minutes, and the time
-    /// between them.
     steps: u32,
     active: Duration,
 }
@@ -217,8 +194,6 @@ impl Pace {
         self.accepted_n(now, 1);
     }
 
-    /// `n` pages accepted at once (the six-page view): the time since the
-    /// last accept was spent on all of them.
     pub fn accepted_n(&mut self, now: Instant, n: u32) {
         if n == 0 {
             return;
@@ -233,14 +208,12 @@ impl Pace {
         self.last = Some(now);
     }
 
-    /// Pages per hour, once there are a few to go on.
     pub fn per_hour(&self) -> Option<f64> {
         (self.steps >= 3 && !self.active.is_zero())
             .then(|| self.steps as f64 * 3600.0 / self.active.as_secs_f64())
     }
 }
 
-/// The status bar's word on a page after X or N.
 fn flag_message(after: ReviewStatus) -> &'static str {
     match after {
         ReviewStatus::Excluded => "Page excluded (X restores)",
@@ -250,8 +223,6 @@ fn flag_message(after: ReviewStatus) -> &'static str {
     }
 }
 
-/// The comparison model's score of an imported box, from its provenance:
-/// PP's score for a box that took PP's label, else the prefill score.
 fn prefill_score(prov: Option<&str>) -> Option<f64> {
     let v: serde_json::Value = serde_json::from_str(prov?).ok()?;
     v.get("label_score")
@@ -269,20 +240,15 @@ pub struct AnnotatorApp {
     pub settings: Resolved,
     settings_warnings: Vec<String>,
 
-    // queue
     pub filter: PageFilter,
-    /// Statuses the command line asked for; `Q` cycles over this.
     base_statuses: Vec<ReviewStatus>,
     pub keys: Vec<String>,
     pub pos: usize,
     reviewed_in_queue: usize,
 
-    // current page
     pub meta: Option<PageMeta>,
     pub doc: Option<PageDoc>,
     imported: Vec<Annotation>,
-    /// The boxes as they were when the page was opened on this visit: the
-    /// first target of a page revert.
     opened_snapshot: Vec<Annotation>,
     predictions: Vec<Prediction>,
     page_diff: Option<PageDiff>,
@@ -290,14 +256,12 @@ pub struct AnnotatorApp {
     generation: u64,
     nav_started: Option<Instant>,
 
-    // persistence bookkeeping
     docs: HashMap<String, PageDoc>,
     recent: VecDeque<String>,
     sent: HashMap<String, u64>,
     acked: HashMap<String, u64>,
     save_error: Option<String>,
 
-    // view and input
     pub view: ViewTransform,
     pub canvas: CanvasRect,
     pub editor: Editor,
@@ -310,7 +274,6 @@ pub struct AnnotatorApp {
     scale: Scale,
     raster: PageRaster,
 
-    // ui state
     text: TextCache,
     pub hud: bool,
     help: bool,
@@ -327,48 +290,25 @@ pub struct AnnotatorApp {
     pub perf: Perf,
     perf_log: bool,
     render_threads: usize,
-    /// Something visible changed since the last frame. The host repaints on
-    /// every cursor move; frames that would draw the same pixels are skipped
-    /// (the window buffer keeps the previous frame).
+    // Frames that would draw the same pixels are skipped (the window buffer keeps the previous frame).
     dirty: bool,
     last_size: (u32, u32),
-    /// The label chips need their own toolbar row.
     toolbar_two_rows: bool,
-    /// Paper-tone measurement for the book manager, while it runs.
     tone_job: Option<crate::dataset::tone::ToneJob>,
-    /// The book manager, when it is showing (it covers the editor).
     books: Option<BooksView>,
-    /// The bulk-convert dialog, when open.
     convert: Option<ConvertDialog>,
-    /// The "same on every page" dialog, when open.
     similar: Option<SimilarDialog>,
-    /// Flags of the book of the page shown.
     book_flags: database::BookFlags,
-    /// The queue picker (Q), when open.
     queues: Option<QueuePicker>,
-    /// The page whose Right was refused because `abandon` boxes are left: a
-    /// second Right on it moves on without marking it reviewed.
     abandon_warned: Option<String>,
-    /// A click on a comparison box that, if it ends without a drag, copies
-    /// the box into the editable layer: (press position, the box).
     adopt: Option<(Point, Annotation)>,
-    /// Imported boxes the prefill model was unsure of (score below
-    /// [`LOW_CONFIDENCE`]), by id: drawn dashed while unchanged.
     low_conf: HashMap<String, (u8, Box2)>,
-    /// Review pace: pages accepted with Right and the active time between
-    /// them (gaps over five minutes are breaks, not work).
     pace: Pace,
     pub request: Option<ShellRequest>,
-    /// The six-page view, while it shows (it covers the editor).
     grid: Option<GridView>,
-    /// The editor was entered from the six-page view: G or Escape go back.
     grid_excursion: bool,
-    /// Pages shown in the editor since it was entered from the view.
     grid_visited: Vec<String>,
-    /// Pages opened from the view and left without accepting (this
-    /// session): Right in the view leaves them to do.
     grid_held: HashSet<String>,
-    /// Pages whose image failed to decode, with the error.
     failed_images: HashMap<String, String>,
 }
 
@@ -496,14 +436,10 @@ impl AnnotatorApp {
         Ok(app)
     }
 
-    // --- books and bulk conversion -------------------------------------------
-
-    /// Show the book manager over the editor.
     pub fn show_books(&mut self) {
         if self.editor.is_busy() {
             self.editor.cancel();
         }
-        // Statuses in the database lag the open page by one commit.
         self.commit("navigate");
         self.writer.flush();
         self.poll_background();
@@ -546,7 +482,6 @@ impl AnnotatorApp {
         self.books.is_some()
     }
 
-    /// The project file, and the folder it was made from when that differs.
     pub fn project_label(&self) -> String {
         match crate::dataset::import_folder::project_root(&self.conn) {
             Some(root) => format!("{}  ·  {}", root.display(), self.project_path.display()),
@@ -554,12 +489,10 @@ impl AnnotatorApp {
         }
     }
 
-    /// The dataset folder this project was made from, if any.
     pub fn project_root(&self) -> Option<PathBuf> {
         crate::dataset::import_folder::project_root(&self.conn)
     }
 
-    /// The book last opened in this project, if any.
     pub fn last_book(&self) -> Option<String> {
         database::meta_get(&self.conn, "last_book")
             .ok()
@@ -567,7 +500,6 @@ impl AnnotatorApp {
             .filter(|b| !b.is_empty())
     }
 
-    /// Make `book` (or every book) the queue and open its first page to do.
     pub fn open_book(&mut self, book: Option<String>) {
         if self.editor.is_busy() {
             self.editor.cancel();
@@ -582,7 +514,6 @@ impl AnnotatorApp {
         }
         self.keys = database::page_keys(&self.conn, &self.filter).unwrap_or_default();
         if self.keys.is_empty() && self.filter.queue.is_some() {
-            // The queue picked has nothing in this book: show all of it.
             self.filter.queue = None;
             self.filter.statuses = self.base_statuses.clone();
             self.keys = database::page_keys(&self.conn, &self.filter).unwrap_or_default();
@@ -668,8 +599,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Give every book without a split one, by the default plan, and say how
-    /// many went where.
     fn assign_book_splits(&mut self) {
         let plan = database::SplitPlan::default();
         match database::assign_splits(&mut self.conn, &plan, false) {
@@ -703,7 +632,6 @@ impl AnnotatorApp {
         self.dirty = true;
     }
 
-    /// `A`: select the next `abandon` box on the page.
     fn select_next_abandon(&mut self) {
         let Some(doc) = &self.doc else { return };
         let ids: Vec<String> = doc
@@ -734,7 +662,6 @@ impl AnnotatorApp {
         self.flash(&msg, false);
     }
 
-    /// The queue's scope without its status and class parts, as a label.
     fn scope_label(&self) -> String {
         if let Some(b) = &self.filter.book_id {
             return format!("Book {b}");
@@ -746,8 +673,6 @@ impl AnnotatorApp {
         format!("Queue: {}", f.describe())
     }
 
-    /// `Shift+A`: the bulk-convert dialog, with counts for this page and the
-    /// queue's scope.
     pub fn open_convert(&mut self) {
         if self.editor.is_busy() {
             self.editor.cancel();
@@ -786,7 +711,6 @@ impl AnnotatorApp {
         self.dirty = true;
     }
 
-    /// Convert the dialog's selection of `abandon` boxes to class `to`.
     fn convert_to(&mut self, to: u8) {
         let Some(dlg) = &self.convert else { return };
         let (region, scope) = (dlg.region(), dlg.scope);
@@ -857,10 +781,7 @@ impl AnnotatorApp {
         }
     }
 
-    /// After a bulk change in the database every save has been acknowledged
-    /// (the writer was flushed first), so the in-memory documents are
-    /// dropped and the pages reload from the database. Per-page undo
-    /// history before the bulk change is gone; the bulk change has its own.
+    // Valid only after the writer was flushed; drops in-memory docs and their undo history.
     fn reload_after_bulk(&mut self) {
         let current = self.current_key().map(str::to_owned);
         self.doc = None;
@@ -892,7 +813,6 @@ impl AnnotatorApp {
         self.dirty = true;
     }
 
-    /// `M`: every box of the book in the selected box's place.
     pub fn open_similar(&mut self) {
         if self.editor.is_busy() {
             self.editor.cancel();
@@ -987,7 +907,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Make every match of the dialog class `to`, as one logged change.
     fn similar_apply(&mut self, to: u8) {
         let Some(d) = self.similar.take() else { return };
         let changes: Vec<database::ClassChange> = d
@@ -1031,12 +950,9 @@ impl AnnotatorApp {
         }
     }
 
-    /// Show a message in the status bar (the shell reports imports here).
     pub fn notify(&mut self, msg: &str, error: bool) {
         self.flash(msg, error);
     }
-
-    // --- queue -------------------------------------------------------------
 
     fn refresh_counts(&mut self) {
         let counts = database::status_counts(&self.conn, &self.filter).unwrap_or_default();
@@ -1047,8 +963,7 @@ impl AnnotatorApp {
             .sum();
     }
 
-    /// First page in queue order still to do. One indexed query, not one
-    /// query per page (a 100k-page queue would otherwise cost seconds).
+    // One indexed query, not one per page (100k-page queues).
     fn first_unreviewed(&self) -> Option<usize> {
         let mut todo = self.filter.clone();
         todo.statuses = vec![ReviewStatus::Unseen, ReviewStatus::Opened];
@@ -1062,8 +977,6 @@ impl AnnotatorApp {
         self.message = Some((msg.to_owned(), Instant::now(), error));
         self.dirty = true;
     }
-
-    // --- page lifecycle ----------------------------------------------------
 
     fn update_title(&mut self) {
         if let Some(g) = &self.grid {
@@ -1090,8 +1003,7 @@ impl AnnotatorApp {
         self.title = Some(t);
     }
 
-    /// Send the current document to the writer if it changed since the last
-    /// send. Never blocks.
+    // Sends to the writer if changed since the last send; never blocks the UI thread.
     fn commit(&mut self, kind: &'static str) {
         let Some(doc) = &self.doc else { return };
         let sent = self.sent.get(&doc.page_key).copied();
@@ -1131,8 +1043,7 @@ impl AnnotatorApp {
         }
     }
 
-    /// Forget in-memory documents beyond the recent window, but never one
-    /// whose last save is not yet acknowledged.
+    // Never drop a doc whose last save is not yet acknowledged.
     fn trim_docs(&mut self) {
         while self.recent.len() > RECENT_DOCS {
             let Some(pos) = self.recent.iter().position(|k| !self.is_pending(k)) else {
@@ -1214,10 +1125,7 @@ impl AnnotatorApp {
         self.update_title();
     }
 
-    /// A page's document read from the database. Its revision continues from
-    /// any earlier document of the page this session: `commit` skips a
-    /// revision already sent, so a page reloaded after its document was
-    /// dropped from memory must not start again at 0.
+    // The revision continues from any earlier doc of this page: commit() skips already-sent revisions, so restarting at 0 would drop saves.
     fn fresh_doc(&self, key: &str, meta: &PageMeta) -> PageDoc {
         let anns = database::annotations(&self.conn, key).unwrap_or_default();
         let mut doc = PageDoc::new(
@@ -1251,9 +1159,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Queue positions to keep decoded, most wanted first: the page and its
-    /// neighbours, or in the six-page view the six shown, the next six and
-    /// the six before.
     fn wanted_positions(&self) -> Vec<usize> {
         let n = self.keys.len();
         if let Some(g) = &self.grid {
@@ -1325,8 +1230,6 @@ impl AnnotatorApp {
             .collect()
     }
 
-    /// Move to `pos`. With `accept`, the current page is first marked
-    /// reviewed — but only if its image actually loaded.
     pub fn navigate(&mut self, pos: usize, accept: bool) {
         if self.editor.is_busy() {
             return;
@@ -1349,10 +1252,7 @@ impl AnnotatorApp {
         }
     }
 
-    /// Accepting the open page marks it reviewed. The first accept of a page
-    /// that still has abandon boxes is refused (true), with a warning: export
-    /// skips such a page, so marking it reviewed would lose it quietly. A
-    /// second accept moves on and leaves the page to do.
+    // Export skips pages with abandon boxes, so accepting would lose the page quietly; a second accept moves on and the page stays to do.
     fn refuse_accept(&mut self) -> bool {
         let loaded = matches!(self.image, ImageState::Ready(_));
         let mut refused = false;
@@ -1367,8 +1267,6 @@ impl AnnotatorApp {
                 let msg = format!("{}: image did not load — not marked reviewed", doc.page_key);
                 self.flash(&msg, true);
             } else if todo && abandon > 0 {
-                // Export skips a page with abandon boxes, so marking it
-                // reviewed would lose it quietly.
                 if self.abandon_warned.as_deref() == Some(doc.page_key.as_str()) {
                     let msg = format!(
                         "{}: left to do ({abandon} abandon boxes) — not marked reviewed",
@@ -1405,8 +1303,6 @@ impl AnnotatorApp {
         true
     }
 
-    // --- background results -------------------------------------------------
-
     pub fn poll_background(&mut self) {
         if let Some(job) = &self.tone_job {
             let mut got = Vec::new();
@@ -1441,7 +1337,7 @@ impl AnnotatorApp {
                     page_key, error, ..
                 } => {
                     self.save_error = Some(format!("{page_key}: {error}"));
-                    // Allow a retry on the next commit.
+                    // Allows a retry on the next commit.
                     self.sent.remove(&page_key);
                 }
             }
@@ -1449,8 +1345,6 @@ impl AnnotatorApp {
         self.trim_docs();
     }
 
-    /// A decoded (or failed) page from the loader: into the cache, and onto
-    /// the screen when it is the page shown.
     fn take_loaded(&mut self, loaded: Loaded) {
         self.dirty = true;
         push_ring(
@@ -1483,8 +1377,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Block until the current page's image is resolved, or in the six-page
-    /// view every image shown (tests, bench, screenshots).
     pub fn wait_for_image(&mut self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
@@ -1501,28 +1393,21 @@ impl AnnotatorApp {
                 return false;
             }
             if let Some(l) = self.loader.wait(Duration::from_millis(20)) {
-                // Put it back through the normal path.
                 self.take_loaded(l);
             }
         }
     }
 
-    /// Commit and wait for the writer (shutdown, tests).
     pub fn flush(&mut self) {
         self.commit("flush");
         self.writer.flush();
         self.poll_background();
     }
 
-    // --- editing helpers ----------------------------------------------------
-
     fn after_edit(&mut self, out: Outcome) {
         if out.edited {
             self.commit("edit");
         }
-        // A view change needs no explicit raster invalidation: `RasterKey`
-        // holds the image, origin, scale and canvas rect, so the next frame
-        // sees the change and can shift the cached raster for a pure pan.
     }
 
     fn image_ok(&self) -> bool {
@@ -1550,8 +1435,6 @@ impl AnnotatorApp {
         self.view
             .constrain(self.canvas, doc.width, doc.height, 64.0);
         self.editor.zoom_mode = ZoomMode::Free;
-        // An in-progress drag continues: its start point is in image
-        // coordinates, so the next move maps through the new transform.
         let p = self.editor.pointer;
         if self.editor.is_busy() {
             let ev = PointerEvent {
@@ -1596,8 +1479,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// The comparison layer's boxes, as boxes one could adopt: the
-    /// imported layer's, or the model's above the overlay threshold.
     fn reference_boxes(&self) -> Vec<(Annotation, String)> {
         match self.compare {
             Compare::Imported => self
@@ -1636,15 +1517,10 @@ impl AnnotatorApp {
         }
     }
 
-    /// In the "only the model sees" queue the model's overlay shows its
-    /// figures alone: they are what the page is in the queue for.
     fn figures_only(&self) -> bool {
         self.filter.queue == Some(database::Queue::ModelOnlyPictures)
     }
 
-    /// A left click (no Shift, no Space) inside a comparison box, where no
-    /// smaller box of yours is: that box, to adopt if the click ends
-    /// without a drag.
     fn adopt_candidate(&self, ev: &PointerEvent) -> Option<(Point, Annotation)> {
         if !matches!(self.compare, Compare::Imported | Compare::Prediction(_))
             || ev.button.unwrap_or(MouseButton::Left) != MouseButton::Left
@@ -1662,9 +1538,6 @@ impl AnnotatorApp {
             .into_iter()
             .filter(|(a, _)| a.bbox.contains(at))
             .min_by(|a, b| a.0.bbox.area().total_cmp(&b.0.bbox.area()))?;
-        // A box of yours under the click that is no bigger is what the click
-        // is for (select, move); a bigger one (a text block round a figure)
-        // is not.
         let hit = crate::canvas::hit_test::pick(
             &doc.annotations,
             self.editor.selected.as_deref(),
@@ -1678,8 +1551,6 @@ impl AnnotatorApp {
         Some((screen, cand))
     }
 
-    /// Copy a comparison box into the editable layer (one undoable edit)
-    /// and select it.
     fn adopt_box(&mut self, mut ann: Annotation) {
         let label = self.compare_label();
         let source = match (self.compare, prefill_score(ann.provenance_json.as_deref())) {
@@ -1717,7 +1588,6 @@ impl AnnotatorApp {
 
     fn act(&mut self, action: Action) {
         self.dirty = true;
-        // Overlays first.
         if self.help && !matches!(action, Action::SpaceDown | Action::SpaceUp) {
             self.help = false;
             if matches!(action, Action::Help | Action::Cancel) {
@@ -1747,7 +1617,6 @@ impl AnnotatorApp {
             ),
             Action::FirstUnreviewed => {
                 self.commit("navigate");
-                // Statuses in the DB lag the in-memory current page by at most one commit.
                 self.writer.flush();
                 match self.first_unreviewed() {
                     Some(p) => self.navigate(p, false),
@@ -1809,8 +1678,6 @@ impl AnnotatorApp {
                     if self.editor.selected.is_some() {
                         self.editor.selected = None;
                     } else if self.grid_excursion {
-                        // Nothing to cancel or clear: back to the six pages
-                        // this page was opened from.
                         self.show_grid();
                     }
                 }
@@ -1855,8 +1722,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// `Actual`: 100% about the pointer, or about the canvas centre when the
-    /// pointer is off the canvas.
     fn zoom_actual(&mut self) {
         let p = self.editor.pointer;
         let anchor = if self.canvas.contains(p) {
@@ -1877,7 +1742,6 @@ impl AnnotatorApp {
         self.editor.zoom_mode = ZoomMode::Actual;
     }
 
-    /// `Undo` (`undo`) or `Redo` on the open page, ending any gesture first.
     fn undo_redo(&mut self, undo: bool) {
         if self.editor.is_busy() {
             self.editor.cancel();
@@ -1902,8 +1766,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// `ToggleExclude` / `ToggleAttention`: set the open page's status to
-    /// `target`, or take it back off.
     fn toggle_page_flag(&mut self, target: ReviewStatus) {
         let Some((key, before)) = self.doc.as_ref().map(|d| (d.page_key.clone(), d.status)) else {
             return;
@@ -1941,9 +1803,6 @@ impl AnnotatorApp {
         self.flash(&format!("Comparison: {name}"), false);
     }
 
-    /// What a revert would restore now: the page as opened on this visit,
-    /// or — when it already looks like that — the imported layer. `None`
-    /// when both equal the current boxes.
     fn revert_target(&self) -> Option<(Vec<Annotation>, RevertTo)> {
         let doc = self.doc.as_ref()?;
         if doc.annotations != self.opened_snapshot {
@@ -1955,8 +1814,6 @@ impl AnnotatorApp {
         None
     }
 
-    /// Ctrl+C / the Revert button: one undoable edit back to the page as it
-    /// was opened; pressed again, back to the imported (prefilled) boxes.
     fn revert_page(&mut self) {
         if self.editor.is_busy() {
             self.editor.cancel();
@@ -1986,7 +1843,6 @@ impl AnnotatorApp {
         self.flash(&msg, false);
     }
 
-    /// `Q`: the queue picker, with page counts for the book (or all books).
     pub fn open_queues(&mut self) {
         if self.editor.is_busy() {
             return;
@@ -2027,7 +1883,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Show queue `q`, keeping the current page when it is in it.
     pub fn choose_queue(&mut self, q: database::Queue) {
         if self.editor.is_busy() {
             return;
@@ -2055,11 +1910,9 @@ impl AnnotatorApp {
         self.keys = keys;
         self.refresh_counts();
         if q == database::Queue::ModelOnlyPictures && !self.models.is_empty() {
-            // The pictures are the model's: show its boxes to click.
             self.compare = Compare::Prediction(0);
         }
         if self.grid.is_some() {
-            // The six with the first page still to do.
             let p = self.first_unreviewed().unwrap_or(0);
             self.grid_goto(p);
         } else {
@@ -2073,8 +1926,6 @@ impl AnnotatorApp {
         self.flash(&msg, false);
     }
 
-    /// After a queue change: stay on page `current` when the queue has it,
-    /// else open the queue's first page.
     fn show_queue_page(&mut self, current: Option<String>) {
         match current.and_then(|k| self.keys.iter().position(|x| *x == k)) {
             Some(p) => {
@@ -2094,8 +1945,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Cycle the queue's status filter, keeping the current page when it is
-    /// still in the new queue. (Kept for the command line's `--keys`.)
     #[allow(dead_code)]
     fn cycle_queue(&mut self) {
         use ReviewStatus::*;
@@ -2126,7 +1975,7 @@ impl AnnotatorApp {
             self.filter.has_class = abandon.then_some(ABANDON);
             let keys = database::page_keys(&self.conn, &self.filter).unwrap_or_default();
             if keys.is_empty() && mode != 0 {
-                continue; // nothing to show in this mode; try the next
+                continue;
             }
             self.keys = keys;
             self.refresh_counts();
@@ -2147,11 +1996,6 @@ impl AnnotatorApp {
         }
     }
 
-    // --- six-page view -------------------------------------------------------
-
-    /// X or N on page `key`, whose status is `current`: the flag, or, when
-    /// the page already has it, the status from before it was set (a
-    /// reviewed page stays reviewed instead of rejoining the to-do queue).
     fn status_after_flag_key(
         &mut self,
         key: &str,
@@ -2177,8 +2021,7 @@ impl AnnotatorApp {
             .unwrap_or(ReviewStatus::Opened)
     }
 
-    /// The document of page `key` when it is not the editor's page: the one
-    /// in memory (it may hold edits not yet written), else the database's.
+    // Prefer the in-memory doc (it may hold unwritten edits), else the database.
     fn take_doc(&mut self, key: &str) -> Option<PageDoc> {
         if let Some(d) = self.docs.remove(key) {
             return Some(d);
@@ -2187,8 +2030,6 @@ impl AnnotatorApp {
         Some(self.fresh_doc(key, &meta))
     }
 
-    /// Send `doc` to the writer if it changed since its last send, and keep
-    /// it in memory as a recently visited page.
     fn save_doc(&mut self, doc: PageDoc, kind: &'static str) {
         if self.sent.get(&doc.page_key) != Some(&doc.revision) {
             self.writer.save(PageSave {
@@ -2207,7 +2048,6 @@ impl AnnotatorApp {
         self.trim_docs();
     }
 
-    /// The status of page `key` as this session knows it.
     fn page_status(&self, key: &str) -> Option<ReviewStatus> {
         if let Some(d) = self.doc.as_ref().filter(|d| d.page_key == key) {
             return Some(d.status);
@@ -2221,18 +2061,14 @@ impl AnnotatorApp {
             .map(|m| m.status)
     }
 
-    /// Whether the six-page view is showing.
     pub fn grid_showing(&self) -> bool {
         self.grid.is_some()
     }
 
-    /// Queue position of the first page of the six shown.
     pub fn grid_start(&self) -> Option<usize> {
         self.grid.as_ref().map(|g| g.start)
     }
 
-    /// The six shown: page key, status, and whether Right leaves it alone
-    /// because it was opened from the view and not accepted.
     pub fn grid_pages(&self) -> Vec<(String, ReviewStatus, bool)> {
         self.grid
             .as_ref()
@@ -2245,12 +2081,10 @@ impl AnnotatorApp {
             .unwrap_or_default()
     }
 
-    /// The window layout of the view, once a frame has been drawn.
     pub fn grid_layout(&self) -> Option<grid::Layout> {
         self.grid.as_ref().and_then(|g| g.layout.clone())
     }
 
-    /// `G`: six pages of the queue at once, the six holding the current page.
     pub fn show_grid(&mut self) {
         if self.keys.is_empty() {
             self.flash("No pages in this queue", true);
@@ -2260,8 +2094,6 @@ impl AnnotatorApp {
             self.editor.cancel();
         }
         self.commit("navigate");
-        // Pages looked at in the editor since it was opened from the view,
-        // and left there without accepting, stay out of the view's Right.
         if self.grid_excursion {
             for key in std::mem::take(&mut self.grid_visited) {
                 let todo = self
@@ -2291,7 +2123,6 @@ impl AnnotatorApp {
         );
     }
 
-    /// Show the six holding queue position `pos`.
     fn grid_goto(&mut self, pos: usize) {
         let n = self.keys.len();
         let Some(g) = self.grid.as_mut() else { return };
@@ -2312,8 +2143,6 @@ impl AnnotatorApp {
         self.dirty = true;
     }
 
-    /// Read the six shown: boxes and status from the page's document when
-    /// one is in memory, else from the database.
     fn load_grid_cells(&mut self) {
         let Some(start) = self.grid.as_ref().map(|g| g.start) else {
             return;
@@ -2364,7 +2193,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Each shown page's image: decoded, still loading, or failed.
     fn grid_images(&mut self) -> Vec<CellImage> {
         let cells: Vec<(String, u32, u32)> = self
             .grid
@@ -2395,7 +2223,6 @@ impl AnnotatorApp {
             .collect()
     }
 
-    /// Open page `i` of the six in the editor. G or Escape there come back.
     fn grid_open(&mut self, i: usize) {
         let Some(g) = &self.grid else { return };
         let pos = g.start + i;
@@ -2413,11 +2240,6 @@ impl AnnotatorApp {
         );
     }
 
-    /// Right in the view: every page shown that is still to do becomes
-    /// reviewed, then the next six. Left to do: pages opened from the view
-    /// and not accepted, pages whose image failed, and (after one warning)
-    /// pages with `abandon` boxes. Nothing is accepted while a page to do is
-    /// still loading: it has not been seen.
     fn grid_accept(&mut self) {
         let images = self.grid_images();
         let Some(g) = &self.grid else { return };
@@ -2496,7 +2318,6 @@ impl AnnotatorApp {
         self.flash(&msg, failed > 0);
     }
 
-    /// X or N in the view: the page under the pointer.
     fn grid_flag(&mut self, target: ReviewStatus) {
         let hovered = self.grid.as_ref().and_then(|g| {
             g.hover
@@ -2581,7 +2402,6 @@ impl AnnotatorApp {
             Action::ToggleExclude => self.grid_flag(ReviewStatus::Excluded),
             Action::ToggleAttention => self.grid_flag(ReviewStatus::NeedsAttention),
             Action::Grid => {
-                // The page pointed at, else the first still to do.
                 let i = self.grid.as_ref().and_then(|g| {
                     g.hover
                         .or_else(|| g.cells.iter().position(|c| c.todo()))
@@ -2709,8 +2529,6 @@ impl AnnotatorApp {
         }
     }
 
-    // --- pointer routing ----------------------------------------------------
-
     fn route_pointer(&mut self) {
         let events: Vec<PointerEvent> = self.pointer.drain().collect();
         for ev in events {
@@ -2718,8 +2536,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// One pointer event, to whatever has it: the book manager, an open
-    /// dialog, the grid, or the page view and its bars.
     fn route_event(&mut self, ev: &PointerEvent) {
         let p = Point::new(ev.position.0, ev.position.1);
         if ev.phase != PointerPhase::Move {
@@ -2755,7 +2571,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// A pointer event while the book manager is shown.
     fn books_pointer(&mut self, phase: PointerPhase, p: Point) {
         let (x, y) = (p.x as i32, p.y as i32);
         match phase {
@@ -2780,9 +2595,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// A press while no surface holds the pointer: the open queue, similar
-    /// or convert dialog takes it (true), or a press outside the dialog
-    /// closes it, except a press on a toolbar.
     fn dialog_press(&mut self, p: Point) -> bool {
         if let Some(d) = &mut self.queues {
             let a = if d.contains(p.x as i32, p.y as i32) {
@@ -2818,7 +2630,6 @@ impl AnnotatorApp {
                 self.dirty = true;
                 return true;
             }
-            // A click on the page, not a class chip, closes the dialog.
             let in_toolbar =
                 self.hud && (p.y < self.canvas.y || p.y >= self.canvas.y + self.canvas.h);
             if !in_toolbar {
@@ -2829,8 +2640,6 @@ impl AnnotatorApp {
         false
     }
 
-    /// A press on the page view: closes help, picks from the class popup,
-    /// or starts a toolbar press or a canvas gesture.
     fn page_pointer_down(&mut self, ev: &PointerEvent, p: Point) {
         if self.help {
             self.help = false;
@@ -2853,13 +2662,10 @@ impl AnnotatorApp {
         }
     }
 
-    /// A release (or cancel) on the page view, to the surface that holds the
-    /// pointer.
     fn page_pointer_up(&mut self, ev: &PointerEvent, p: Point) {
         match self.capture.owner() {
             Some(SURFACE_CANVAS) => {
                 self.dispatch_canvas(ev);
-                // Release capture only when the gesture's button is up.
                 if !self.editor.is_busy() {
                     self.capture.release(SURFACE_CANVAS);
                 }
@@ -2928,13 +2734,10 @@ impl AnnotatorApp {
         }
     }
 
-    // --- drawing ------------------------------------------------------------
-
     fn style(&self, logical: f32) -> TextStyle {
         TextStyle::new(fonts::FACE, logical * self.scale.0)
     }
 
-    /// The label chips of the top bar: (key, class).
     fn chip_entries(&self) -> Vec<(String, u8)> {
         self.settings
             .digit
@@ -2951,9 +2754,7 @@ impl AnnotatorApp {
             .collect()
     }
 
-    /// Whether every label chip fits beside the queue and page info on one
-    /// row. The queue text is measured at its widest (`9999 / 9999 · 100%`)
-    /// so paging never flips the layout.
+    // Queue text is measured at its widest so paging never flips the layout.
     fn toolbar_fits_one_row(&mut self, w: u32) -> bool {
         let s = self.scale;
         let body = self.style(13.0);
@@ -3082,7 +2883,6 @@ impl AnnotatorApp {
             return;
         }
 
-        // Page raster (cached).
         let cx = self.canvas.x as i32;
         let cy = self.canvas.y as i32;
         let cw = self.canvas.w as u32;
@@ -3102,8 +2902,6 @@ impl AnnotatorApp {
                 if self.raster.key != Some(key) {
                     let r0 = Instant::now();
                     let img = img.clone();
-                    // A pure pan by whole pixels shifts the cached raster and
-                    // resamples only the exposed strips.
                     let scrolled = match self.raster.key {
                         Some(old)
                             if RasterKey {
@@ -3230,7 +3028,6 @@ impl AnnotatorApp {
         self.text
             .draw(p, label, r.x + pad, r.y + self.scale.px(3), st, 0x00101010);
         if doc.status == ReviewStatus::Excluded {
-            // Dim the page: it will not be exported.
             let c = Rect::new(
                 self.canvas.x as i32,
                 self.canvas.y as i32,
@@ -3274,8 +3071,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// A class tag for the box at `r`: above it when that spot covers no
-    /// other box (`others`), else inside its top-left corner, translucent.
     fn draw_tag(&mut self, p: &mut Painter<'_>, r: Rect, label: &str, color: u32, others: &[Rect]) {
         let st = self.style(11.0);
         let tw = self.text.measure(label, st);
@@ -3317,7 +3112,6 @@ impl AnnotatorApp {
             self.canvas.h as i32,
         );
 
-        // Comparison layers underneath.
         match self.compare {
             Compare::Imported => self.draw_imported_layer(p, canvas_rect),
             Compare::Prediction(_) => self.draw_prediction_layer(p, canvas_rect),
@@ -3332,7 +3126,6 @@ impl AnnotatorApp {
             return;
         }
 
-        // Draw order: large first so nested small boxes sit on top; selection last.
         let mut order: Vec<usize> = (0..annotations.len()).collect();
         order.sort_by(|&a, &b| {
             annotations[b]
@@ -3392,13 +3185,11 @@ impl AnnotatorApp {
             if a.is_ignore {
                 dashed_outline(p, r, color, 5, 3);
             } else if unsure(a) && !selected {
-                // The prefill model was unsure: long dashes until edited.
                 dashed_outline(p, r, color, 9, 4);
             } else {
                 outline(p, r, color, 1);
             }
             if selected {
-                // Corner marks show the four grab targets.
                 let k = (5.0 * s).round().max(3.0) as i32;
                 for (x, y) in [
                     (r.x, r.y),
@@ -3434,9 +3225,6 @@ impl AnnotatorApp {
                     continue;
                 }
             }
-            // Colour already says the class; a tag is drawn where it does not
-            // bury the text it labels (box at least about as tall as the tag),
-            // and always on the box being worked on.
             if show_tags && (selected || hovered || r.h * 5 >= tag_h * 4) {
                 let label = if a.is_ignore {
                     format!("{} · ignore", class(a.class_id).short)
@@ -3460,7 +3248,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Compare layer: the imported boxes, dashed.
     fn draw_imported_layer(&mut self, p: &mut Painter<'_>, canvas_rect: Rect) {
         let view = self.view;
         let colors = self.settings.colors;
@@ -3479,8 +3266,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Compare layer: the model's boxes over the threshold, dashed, with
-    /// class and score tags when tags are on.
     fn draw_prediction_layer(&mut self, p: &mut Painter<'_>, canvas_rect: Rect) {
         let view = self.view;
         let colors = self.settings.colors;
@@ -3510,8 +3295,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Compare layer: the boxes deleted since import, tagged, and where
-    /// moved boxes were.
     fn draw_diff_layer(&mut self, p: &mut Painter<'_>, annotations: &[Annotation]) {
         let view = self.view;
         let Some(d) = self.page_diff.clone() else {
@@ -3545,8 +3328,6 @@ impl AnnotatorApp {
         let full = self.canvas.y as i32;
         p.fill_rect(Rect::new(0, 0, w, full), HUD_BG);
         p.fill_rect(Rect::new(0, full - 1, w, 1), HUD_EDGE);
-        // With two rows, the first holds the queue and page info, the second
-        // every label chip.
         let h = if self.toolbar_two_rows {
             s.px(40)
         } else {
@@ -3597,7 +3378,6 @@ impl AnnotatorApp {
         }
         x += s.px(6);
 
-        // Right side first, so chips know how much room they have.
         let right = match &self.meta {
             Some(m) => {
                 let file = Path::new(&m.file_name)
@@ -3628,7 +3408,6 @@ impl AnnotatorApp {
         self.text
             .draw(p, &zoom, w - s.px(12) - zw, h / 2, small, HUD_TEXT);
 
-        // Class chips: "1 Text", ...
         let chip_h = s.px(24);
         let (mut x, cy, right_x) = if self.toolbar_two_rows {
             p.fill_rect(Rect::new(0, h, w, 1), HUD_EDGE);
@@ -3639,7 +3418,6 @@ impl AnnotatorApp {
         let mut shown = 0;
         let entries = self.chip_entries();
         let total = entries.len();
-        // Room for a "+N more" chip is kept only if not every chip fits.
         let all_w: i32 = entries
             .iter()
             .map(|(k, c)| {
@@ -3736,7 +3514,6 @@ impl AnnotatorApp {
         let ty = top + (bh - lh) / 2;
         let mut x = s.px(12);
 
-        // Status badge.
         if let Some(doc) = &self.doc {
             let (label, color) = match doc.status {
                 ReviewStatus::Unseen => ("Unseen", HUD_DIM),
@@ -3751,7 +3528,6 @@ impl AnnotatorApp {
             self.text.draw(p, label, r.x + s.px(6), ty, st, color);
             x += bw + s.px(10);
         }
-        // Save state.
         let pending = self.unsaved();
         let (save, sc) = match (&self.save_error, pending) {
             (Some(e), _) => (format!("save failed: {e}"), DIFF_DELETED),
@@ -3760,7 +3536,6 @@ impl AnnotatorApp {
         };
         x += self.text.draw(p, &save, x, ty, st, sc) + s.px(14);
 
-        // Selection / page info, or the transient message.
         let info = if let Some((m, at, err)) = &self.message {
             if at.elapsed() < Duration::from_secs(if *err { 8 } else { 3 }) {
                 Some((m.clone(), if *err { DIFF_DELETED } else { HUD_TEXT }))
@@ -3779,7 +3554,6 @@ impl AnnotatorApp {
         });
         let right = format!("Compare: {} (C) · F1 help", self.compare_label());
         let rw = self.text.measure(&right, st);
-        // Revert button, left of the compare label. Dim when there is nothing to revert to.
         let (revert_label, revert_live) = match self.revert_target() {
             Some((_, RevertTo::Opened)) => ("Revert page (Ctrl+C)", true),
             Some((_, RevertTo::Imported)) => ("Revert to imported (Ctrl+C)", true),
@@ -3826,7 +3600,6 @@ impl AnnotatorApp {
         ));
     }
 
-    /// Status line with a box selected: its class, geometry and origin.
     fn selection_info(&self, doc: &PageDoc, sel: &str) -> Option<(String, u32)> {
         let a = doc.get(sel)?;
         let b = self.editor.preview_for(sel).unwrap_or(a.bbox);
@@ -3846,8 +3619,6 @@ impl AnnotatorApp {
         ))
     }
 
-    /// Status line with nothing selected: the page's boxes, its queue reason
-    /// and its edits since import.
     fn page_info(&self, doc: &PageDoc) -> (String, u32) {
         let reason = self
             .meta
@@ -4135,7 +3906,6 @@ impl AnnotatorApp {
         }
     }
 
-    /// Commit and stop background threads; called on exit.
     pub fn shutdown(&mut self) {
         self.commit("exit");
         self.writer.shutdown();
@@ -4154,24 +3924,19 @@ impl AnnotatorApp {
         }
     }
 
-    /// Send the current page to the writer now (tests).
     pub fn commit_now(&mut self) {
         self.commit("edit");
     }
 
-    /// Fit the page now (bench, tests).
     pub fn act_fit_for_bench(&mut self) {
         self.set_fit();
     }
 
-    /// Drop the cached page raster and schedule a redraw, so the next frame
-    /// is a full render (tests).
     pub fn invalidate_raster_for_test(&mut self) {
         self.raster.key = None;
         self.dirty = true;
     }
 
-    /// Run a keyboard action as if its key were pressed (tests).
     pub fn run_action(&mut self, action: Action) {
         self.act(action);
     }
@@ -4184,7 +3949,6 @@ impl AnnotatorApp {
         self.keys.get(self.pos).map(String::as_str)
     }
 
-    /// Feed a pointer event as the host would (tests).
     pub fn inject_cursor(&mut self, x: f64, y: f64) {
         self.on_cursor(x as f32, y as f32);
     }
@@ -4201,7 +3965,7 @@ impl PixelApp for AnnotatorApp {
                 y: 0.0,
                 w: 0.0,
                 h: 0.0,
-            }; // force relayout
+            };
         }
         self.poll_background();
         self.render_frame(buffer);
@@ -4220,7 +3984,6 @@ impl PixelApp for AnnotatorApp {
     }
 
     fn animation_interval(&self) -> Option<Duration> {
-        // Only while a transient message is fading out or a page is loading.
         let msg = self
             .message
             .as_ref()
@@ -4281,7 +4044,6 @@ impl PixelApp for AnnotatorApp {
                     return;
                 }
             }
-            // Class keys convert; Escape closes; everything else waits.
             match map_key(event, &self.settings) {
                 Some(Action::Class(c)) => self.convert_to(c),
                 Some(Action::Cancel) => {
@@ -4340,8 +4102,6 @@ impl PixelApp for AnnotatorApp {
     }
 
     fn on_cursor_left(&mut self) {
-        // Off the window: the book table's scroll bar narrows again (unless
-        // its thumb is being dragged).
         if let Some(b) = &mut self.books {
             if !b.dragging_scrollbar() && b.pointer_move(-1, -1) {
                 self.dirty = true;
@@ -4397,7 +4157,6 @@ impl PixelApp for AnnotatorApp {
     }
 }
 
-/// Run the annotator window.
 pub fn run(config: AppConfig) -> Result<(), String> {
     let app = AnnotatorApp::new(config)?;
     let wc = liminalkit_windowing::WindowConfig::new("Liminal Annotator", 1360.0, 900.0)

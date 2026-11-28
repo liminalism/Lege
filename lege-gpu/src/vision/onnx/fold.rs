@@ -1,24 +1,7 @@
-//! Shape-plumbing constant folding.
-//!
-//! Dynamic-resolution models (paddle-deskew, sauvola) compute output tensor
-//! sizes — and, for sauvola, the window pixel-count maps — from the input shape
-//! with a subgraph of shape ops. ORT's basic optimizer folds that subgraph away
-//! only when H/W are static, which is why the static prepared artifacts exist.
-//! Instead of baking a fixed size, we fold the subgraph here during preparation
-//! once the concrete input dims are injected: `Shape(x)` is just `known_shapes[x]`,
-//! and the int64 arithmetic on those vectors collapses to constants. Those
-//! constants then feed the `Resize`/`Reshape`/`ConstantOfShape` consumers,
-//! letting the existing shape inference + lowering proceed at the real size.
-//!
-//! A node folds only when every data input is already constant (`Shape` always
-//! folds, using its input's known shape). Ops that also appear on real feature
-//! maps — `Concat`/`Slice`/`Cast`/`Split`/`Unsqueeze` — therefore stay as compute
-//! ops on the data path and only fold on the shape path.
-//!
-//! Folded values are bools-as-int64 (0/1) for `Equal`/`Not`. A folded float
-//! constant that a *kept* op consumes as data (e.g. the `ConstantOfShape` ones
-//! tensor feeding `CumSum` for sauvola's integral-image counts) is promoted to a
-//! GPU initializer by the caller.
+//! Shape-plumbing constant folding: once concrete input dims are injected, size subgraphs of
+//! dynamic-resolution models (paddle-deskew, sauvola) fold to constants. A node folds only when
+//! every data input is constant (`Shape` always folds); `Concat`/`Slice`/`Cast`/`Split`/`Unsqueeze`
+//! on real feature maps stay compute ops. The caller promotes folded float constants a kept op reads.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -31,15 +14,12 @@ use super::attrs::{
 };
 use super::types::TensorConst;
 
-/// A value produced by folding a shape-plumbing node.
 pub(crate) struct Folded {
     pub(crate) name: String,
     pub(crate) value: TensorConst,
     pub(crate) shape: Vec<i64>,
 }
 
-/// Ops eligible for shape-plumbing folding. `Shape` is always foldable; the rest
-/// fold only when all their data inputs are already constant.
 fn is_foldable_op(op: &str) -> bool {
     matches!(
         op,
@@ -63,12 +43,6 @@ fn is_foldable_op(op: &str) -> bool {
     )
 }
 
-/// Attempts to fold `node` into constant outputs.
-///
-/// - `Ok(None)`  — not a fold candidate (or a foldable op whose data inputs are
-///   not all constant); the caller keeps it as a compute op.
-/// - `Ok(Some(_))` — folded; the caller records the constants and drops the node.
-/// - `Err(_)` — the node should have folded but the values were unsupported.
 pub(crate) fn try_fold(
     node: &NodeProto,
     known_shapes: &BTreeMap<String, Vec<i64>>,
@@ -89,7 +63,6 @@ pub(crate) fn try_fold(
         .filter(|name| !name.is_empty())
         .map(String::as_str)
         .collect::<Vec<_>>();
-    // Only fold when this is genuinely shape plumbing: every input constant.
     if !inputs.iter().all(|name| tensor_consts.contains_key(*name)) {
         return Ok(None);
     }
@@ -225,7 +198,6 @@ fn fold_cast(
     })
 }
 
-/// Folds `Slice` on a rank-1 constant (the shape-plumbing case).
 fn fold_slice(
     inputs: &[&str],
     tensor_consts: &HashMap<String, TensorConst>,
@@ -268,8 +240,6 @@ fn fold_slice(
     })
 }
 
-/// Folds `Concat` of rank-1 (or scalar) constants. Integer inputs stay integer;
-/// any float input promotes the result to float.
 fn fold_concat(
     inputs: &[&str],
     tensor_consts: &HashMap<String, TensorConst>,
@@ -299,7 +269,6 @@ fn fold_concat(
     })
 }
 
-/// Folds `Split` of a rank-1 constant into its pieces.
 fn fold_split(
     node: &NodeProto,
     inputs: &[&str],
@@ -350,7 +319,6 @@ fn fold_split(
     Ok(folded)
 }
 
-/// Folds `Gather` of a rank-1 constant along axis 0.
 fn fold_gather(
     node: &NodeProto,
     inputs: &[&str],
@@ -382,7 +350,6 @@ fn fold_gather(
             Ok(data[resolved as usize])
         })
         .collect::<Result<Vec<_>>>()?;
-    // A scalar index (rank-0 indices) yields a scalar result.
     let indices_rank = known_shapes.get(inputs[1]).map(Vec::len).unwrap_or(0);
     let shape = if indices_rank == 0 {
         Vec::new()
@@ -504,7 +471,6 @@ fn fold_not(
     tensor_consts: &HashMap<String, TensorConst>,
     outputs: &[String],
 ) -> Result<Folded> {
-    // Bools are carried as int64 0/1.
     let value = TensorConst::Int64(
         as_i64(&tensor_consts[inputs[0]])
             .iter()
@@ -549,9 +515,6 @@ fn fold_equal(
     })
 }
 
-/// Folds `ConstantOfShape` to a filled constant. Sauvola uses this to build the
-/// all-ones tensors whose integral images become per-window pixel counts; the
-/// caller promotes the (float) result to a GPU initializer for the `CumSum`.
 fn fold_constant_of_shape(
     node: &NodeProto,
     inputs: &[&str],
@@ -584,7 +547,6 @@ fn fold_constant_of_shape(
         values.resize(count, fill);
         Ok(values)
     };
-    // `value` is a 1-element tensor attribute; default is float 0.
     let value = match attr_tensor(node, "value").and_then(tensor_const) {
         Some(TensorConst::Float32(values)) => {
             TensorConst::Float32(fill_f32(values.first().copied().unwrap_or(0.0))?)
@@ -601,8 +563,6 @@ fn fold_constant_of_shape(
     })
 }
 
-/// Folds `Reshape` of a constant: the data is unchanged, only the logical shape
-/// is reinterpreted (with ONNX 0 = keep-dim and -1 = inferred semantics).
 fn fold_reshape(
     inputs: &[&str],
     known_shapes: &BTreeMap<String, Vec<i64>>,
@@ -622,9 +582,6 @@ fn fold_reshape(
     })
 }
 
-/// Folds elementwise `Add`/`Sub`/`Mul`/`Div` on integer or float constants with
-/// scalar / equal-length broadcasting (the shape-arithmetic case). Integer `Div`
-/// truncates toward zero, matching ONNX integer division.
 fn fold_binary(
     op: &str,
     inputs: &[&str],
@@ -690,7 +647,6 @@ fn fold_binary(
             .collect::<Result<Vec<_>>>()?;
         TensorConst::Int64(values)
     };
-    // Result shape follows the operand whose flat length matches the result.
     let shape = [inputs[0], inputs[1]]
         .iter()
         .find_map(|name| {
@@ -713,7 +669,6 @@ fn fold_binary(
     })
 }
 
-/// Reads an axes list from input `idx` (opset 13+) or the `axes` attribute.
 fn fold_axes(
     node: &NodeProto,
     inputs: &[&str],

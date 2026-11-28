@@ -65,11 +65,8 @@ pub struct ExportRequest<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchablePdfPolicy {
-    /// Preserve the original PDF bytes. Currently supported when every page
-    /// already has trustworthy native text; scanned pages fail explicitly.
+    // Native text only; scanned pages fail explicitly.
     PreserveSource,
-    /// Render each page and create a new JPEG-backed PDF with an invisible text
-    /// layer. This is opt-in because it changes the source representation.
     Rasterize,
 }
 
@@ -405,14 +402,11 @@ fn page_text_layer(page: &lege_docir::Page, view: TextView) -> Option<PreparedTe
     }
     (!runs.is_empty()).then_some(PreparedTextLayer {
         runs: runs.into_boxed_slice(),
-        // The current product profile is English. A future writer-owned
-        // glyphless font will lift this fallback's Windows-1252 limitation.
+        // Windows-1252 only: acceptable for the English profile alone.
         font: TextFont::HelveticaFallback,
     })
 }
 
-/// Appends one run per word of `block`, or one per line for lines without
-/// word geometry.
 fn push_block_text_runs(
     runs: &mut Vec<TextRun>,
     block: &lege_docir::TextBlock,
@@ -519,8 +513,6 @@ fn render_markdown(request: &ExportRequest<'_>) -> String {
             match region.kind {
                 lege_docir::RegionKind::Title => output.push_str(&format!("# {text}\n\n")),
                 lege_docir::RegionKind::Heading => output.push_str(&format!("## {text}\n\n")),
-                // Page furniture never reaches reading exports; figures render
-                // their placeholder caption via the fallthrough below.
                 lege_docir::RegionKind::Header | lege_docir::RegionKind::Footer => {}
                 _ => output.push_str(&format!("{text}\n\n")),
             }
@@ -900,7 +892,6 @@ impl DocumentExporter for XlsxExporter {
     }
 }
 
-/// The text of every column of `row`, empty where no cell starts.
 fn xlsx_row_values(table: &lege_docir::Table, row: u32, view: TextView) -> Vec<String> {
     (0..table.columns)
         .map(|column| {

@@ -1,4 +1,3 @@
-// pdf_tokio_pipeline.rs
 use crate::encoding::glyphfont::GlyphFontSession;
 use crate::margin::DocumentMarginAnalysis;
 use crate::pagerender::NativeTextWord;
@@ -35,14 +34,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Semaphore;
 
-/// Result from inference stage
 #[derive(Clone)]
 pub struct PdfInferenceData {
     pub rendered: RenderedPageData,
     pub inference_result: InferenceResult,
 }
 
-/// Fully processed page ready for PDF writing
+// Deliberately no per-page binarized buffer: the writer never reads it and carrying it was a major OOM source on large OCR jobs.
 #[derive(Clone)]
 pub struct ProcessedPage {
     pub index: usize,
@@ -50,11 +48,7 @@ pub struct ProcessedPage {
     pub height: u32,
     pub elements: Vec<crate::accumulator::ContentElement>,
     pub hocr_text: Option<String>,
-    /// Title candidates for the automatic table of contents. Text only; empty
-    /// on any page with no title detection.
     pub toc: crate::toc::PageTocData,
-    /// Quarter turns clockwise that would make the page's text upright, 0 when
-    /// it is upright already or when nothing measured it.
     pub quarter_turns: u8,
 }
 
@@ -147,7 +141,6 @@ pub(crate) fn build_inference_future(
     }
 }
 
-/// Process a single page (runs in its own task)
 async fn process_single_page(
     config: Arc<PipelineConfig>,
     document_session: Option<Arc<exprim::RenderSession>>,
@@ -160,12 +153,9 @@ async fn process_single_page(
     checkpoint(&cancellation, "before page processing")?;
     let page_index = inference_data.inference_result.index;
     let local_index = page_index.saturating_sub(page_index_offset);
-    // A page whose ink is already one bit keeps it as JBIG2 (see
-    // `page_ink_is_bilevel`); truetyping traces only rendered scans.
     let glyph_session =
         glyph_session.filter(|_| !page_ink_is_bilevel(document_session.as_ref(), page_index));
 
-    // CPU-heavy work in spawn_blocking
     let config_clone = config.clone();
     let input = PageProcessingInput {
         rendered: inference_data.rendered,
@@ -198,9 +188,6 @@ async fn process_single_page(
     let mut elements: Vec<crate::accumulator::ContentElement> = Vec::new();
     let has_cover_layer = matches!(base, PreparedBase::Cover { .. });
 
-    // A preserved cover is the complete visible page. Do not add detected image
-    // regions on top of it: those crops may be grayscale or dithered depending on
-    // the selected body-page mode and would alter the original cover.
     for region_result in region_processing_results
         .into_iter()
         .filter(|_| !has_cover_layer)
@@ -243,16 +230,10 @@ async fn process_single_page(
         }
     }
 
-    // OCR or text extraction (can run concurrently with other pages)
     checkpoint(&cancellation, "before OCR/text extraction")?;
-    // How the page's text sits, so the recognizer reads it upright. In
-    // "jpeg" mode `binarized` holds the OCR luma, which thresholds well
-    // enough for this.
     let page_frame = page_frame_for_ocr(&config, binarized, width, height);
     let quarter_turns = page_frame.map_or(0, |frame| frame.turns);
     let hocr_text = if config.enable_ocr() && config.slow_ocr_enabled() {
-        // Recognize on the high-res raster when available, else the page image.
-        // Detections and the returned hOCR are in output (page) space.
         let (ocr_src, ocr_binary): (&RgbImage, &[u8]) = match ocr_image.as_ref() {
             Some(hi) => (hi, &[]),
             None => (&adjusted_image, binarized),
@@ -293,8 +274,6 @@ async fn process_single_page(
     };
     checkpoint(&cancellation, "after OCR/text extraction")?;
 
-    // Detections and hOCR share the output page's pixel space here, which is the
-    // only place the automatic table of contents needs them together.
     let toc = if config.enable_auto_toc() {
         crate::toc::capture_page(
             &adjusted_detections,
@@ -307,22 +286,9 @@ async fn process_single_page(
         crate::toc::PageTocData::default()
     };
 
-    // Encode base layer.
-    // - "jpeg" mode: encode the full RGB image (binarized held only the OCR luma above).
-    // - Deferred path: binarize+encode are fused inside one spawn_blocking so GPU mapped
-    //   bytes flow directly to the encoder via callback (no intermediate Vec<u8>).
-    // - Default path: binarized is moved into the encoder.
-    //
-    // The binarized/luma buffer is fully consumed by OCR (above) and the base-layer
-    // encoder; the PDF writer never reads a per-page binarized buffer (that field exists
-    // only for the separate DjVu writer). Keeping it out of `ProcessedPage` avoids towing
-    // a full-page grayscale buffer per page through the process→writer channel and the
-    // writer's out-of-order reorder buffer — a major OOM source on large OCR jobs.
     let adjusted_image = Arc::new(adjusted_image);
     checkpoint(&cancellation, "before page encoding")?;
 
-    // The prepared variant owns exactly the buffers needed by its encoder.
-    // No configuration flag is needed to reinterpret an optional payload.
     let (base_layer, ink_layer) = match base {
         PreparedBase::Cover {
             encoded: (data, format, pixel_width, pixel_height),
@@ -422,7 +388,6 @@ async fn process_single_page(
     })
 }
 
-/// CPU-intensive work for a single page (to be executed in spawn_blocking)
 struct PageProcessingInput {
     rendered: RenderedPageData,
     inference_result: InferenceResult,
@@ -433,29 +398,20 @@ struct PageProcessingInput {
 }
 
 struct RegionProcessingResult {
-    /// Integer top-left used for extraction, masking, and PDF placement (must stay in sync).
     region_x: u32,
     region_y: u32,
     region_w: u32,
     region_h: u32,
-    /// Pixel size of the encoded stream. Equal to `region_w`/`region_h` for
-    /// every codec except a JP2 display encode, which emits the box the region
-    /// is drawn in. Placement on the page still uses `region_w`/`region_h`.
     encoded_w: u32,
     encoded_h: u32,
     should_dither: bool,
     encoded_data: Option<(Vec<u8>, String)>,
-    /// JBIG2 globals (pattern dictionary for halftone, symbol dict for Symbol mode).
-    /// When present, the overlay must use `Jbig2ImageWithGlobals` in the PDF.
     encoded_global_data: Option<Vec<u8>>,
 }
 
 struct PageProcessingOutput {
     adjusted_image: RgbImage,
     adjusted_detections: Vec<crate::engine::Detection>,
-    /// High-resolution adjusted raster retained for slow OCR ("render high,
-    /// resize low"). `Some` only when the page was rendered above `target_height`
-    /// for OCR; the encode path always uses the resized-down `adjusted_image`.
     ocr_image: Option<RgbImage>,
     base: PreparedBase,
     width: usize,
@@ -464,8 +420,6 @@ struct PageProcessingOutput {
     native_text_transform: NativeTextTransform,
 }
 
-/// The CPU-to-encoder protocol. Deferred work has no binary buffer; MRC
-/// variants always carry their background and ink mask together.
 enum PreparedBase {
     Cover {
         encoded: (Vec<u8>, String, u32, u32),
@@ -489,9 +443,6 @@ enum PreparedBase {
 }
 
 impl PreparedBase {
-    /// The one base payload a page carries, in precedence order: a cover, a
-    /// grayscale MRC page, a preserved colour page, a deferred binarization,
-    /// a jpeg base, else the bilevel mask.
     fn select(
         binarized: Vec<u8>,
         cover: Option<(Vec<u8>, String, u32, u32)>,
@@ -578,12 +529,6 @@ fn identity_margin_correction() -> MarginCorrection {
     MarginCorrection::new(0.0, 0.0, 1.0, 1.0)
 }
 
-/// Paint every picture-region box white in a packed RGB buffer, grown by
-/// `pad` pixels on each side (negative insets it), skipping a near-full-page
-/// "image" detection when `skip_full_page_pictures` is set. The premask grows
-/// the box so no picture edge reaches the ink mask; the preservation-mode
-/// background insets it, because there the paper is not white and a white
-/// rim the region overlay does not cover would show.
 fn paint_image_regions_white(
     rgb: &mut [u8],
     w: u32,
@@ -648,18 +593,12 @@ fn normalize_crop_binarization_input(image: &RgbImage) -> RgbImage {
         luma.push(y);
     }
 
-    // O(n) percentiles via the 256-bin histogram instead of sorting the whole plane.
-    // Matches the previous `sorted[round((n-1)*p)]` rank semantics exactly.
     let low = percentile_from_hist256(&hist, pixel_count, 0.02);
     let high = percentile_from_hist256(&hist, pixel_count, 0.98);
     if high <= low.saturating_add(8) {
         return image.clone();
     }
-    // The stretch assumes the 2nd percentile sits on INK. On sparse pages
-    // (front matter, chapter openers) less than 2% of pixels are ink, so
-    // `low` lands on a paper shade and the stretch maps the whole page to
-    // near-black — pages randomly turned solid black in crop mode. Only
-    // normalize when the dark anchor is genuinely dark.
+    // The stretch assumes the 2nd percentile is ink; on sparse pages it is paper and the page maps to near-black.
     if low > 128 {
         return image.clone();
     }
@@ -680,8 +619,7 @@ fn normalize_crop_binarization_input(image: &RgbImage) -> RgbImage {
     RgbImage::from_raw(image.width(), image.height(), normalized).unwrap_or_else(|| image.clone())
 }
 
-/// Value at rank `round((n-1)*p)` in ascending order, read from a 256-bin
-/// histogram. Equivalent to `sorted[round((n-1)*p)]` but O(n) (no full sort).
+// Must equal sorted[round((n-1)*p)] exactly; the histogram is only for O(n).
 fn percentile_from_hist256(hist: &[u32; 256], n: usize, percentile: f32) -> u8 {
     if n == 0 {
         return 0;
@@ -698,9 +636,6 @@ fn percentile_from_hist256(hist: &[u32; 256], n: usize, percentile: f32) -> u8 {
     255
 }
 
-/// Resize the page to its output height, scaling the detections and the
-/// native-text transform with it. Returns the pre-resize raster when slow OCR
-/// should recognize it instead (moved out, not cloned), `None` otherwise.
 fn resize_page_to_output(
     adjusted_image: &mut RgbImage,
     adjusted_detections: &mut [crate::engine::Detection],
@@ -720,7 +655,6 @@ fn resize_page_to_output(
         return None;
     }
 
-    // Scale detection bboxes into target (output) space.
     let sx = target_w as f32 / current_w as f32;
     let sy = target_h as f32 / current_h as f32;
     for det in adjusted_detections.iter_mut() {
@@ -728,7 +662,6 @@ fn resize_page_to_output(
     }
     native_text_transform.compose_scale(sx, sy);
 
-    // Resize image
     let params = crate::resize::ResizeParams {
         target_width: target_w,
         target_height: target_h,
@@ -750,8 +683,6 @@ fn resize_page_to_output(
             image::imageops::FilterType::Lanczos3,
         ),
     };
-    // Move the pre-resize high-res raster out for OCR (no clone) when it
-    // is genuinely higher resolution than the output.
     if config.slow_ocr_enabled() && current_h > target_h {
         return Some(std::mem::replace(adjusted_image, resized));
     }
@@ -759,9 +690,6 @@ fn resize_page_to_output(
     None
 }
 
-/// The image the base layer is binarized from: the crop-normalized page when
-/// there is one, else the page itself, with its image regions premasked white
-/// when it has any.
 fn binarization_input<'a>(
     adjusted_image: &'a RgbImage,
     normalized_page: Option<RgbImage>,
@@ -791,8 +719,6 @@ fn binarization_input<'a>(
     std::borrow::Cow::Owned(RgbImage::from_raw(w, h, masked_rgb).unwrap())
 }
 
-/// Preservation-mode base: the ink mask, and the colour page with its image
-/// regions whitened when it has any.
 fn preserve_mode_base(
     binarization_image: &RgbImage,
     adjusted_image: &RgbImage,
@@ -820,16 +746,12 @@ fn preserve_mode_base(
             adjusted_detections,
             &crate::types::LABEL_CLASSIFIER,
             skip_full_page_pictures,
-            // Inset past the background's box-downsample footprint, so
-            // no whitened pixel averages into the visible rim.
             -8,
         );
     }
     (mask, rgb)
 }
 
-/// Grayscale-clean / MRC base: the ink mask and the cleaned grayscale page.
-/// When cleaning fails the page is binarized instead and has no cleaned gray.
 fn clean_page_for_gray_mrc(
     binarization_image: &RgbImage,
     width: usize,
@@ -840,11 +762,6 @@ fn clean_page_for_gray_mrc(
 ) -> (Vec<u8>, Option<Vec<u8>>) {
     let opts =
         crate::clean_gray::CleanOptions::production_for_height(height, config.invert_input());
-    // Adaptive-mask mode: the ink mask comes from the Sauvola binarizer
-    // on the raw render (keeps faint thin strokes — staff lines —
-    // contiguous where any fixed cut on the cleaned image breaks them);
-    // the cleaned gray keeps a mask-keyed antialiasing collar for the
-    // JP2 background (see clean_page_for_mrc_with_mask).
     let clean_result = if config.mrc_adaptive_mask() {
         let mask = binarize_image(binarization_image, config, false);
         crate::clean_gray::clean_page_for_mrc_with_mask(
@@ -876,7 +793,6 @@ fn clean_page_for_gray_mrc(
     }
 }
 
-/// Encode a preserved cover page as one image covering the whole page.
 fn encode_cover_page(
     ocr_image: Option<&RgbImage>,
     adjusted_image: &RgbImage,
@@ -884,12 +800,6 @@ fn encode_cover_page(
 ) -> Result<(Vec<u8>, String, u32, u32)> {
     let width = adjusted_image.width();
     let height = adjusted_image.height();
-    // Use synchronous version for cover page encoding within the blocking task
-    // The page raster is already at the device's pixel height, so the
-    // cover's display box is its own size: the floor is verified where the
-    // reader sees it and nothing is resampled away.
-    // A JP2 cover with the high-res raster retained is encoded from it, so
-    // the downscale into the device box happens inside the rate loop.
     let hi_cover = ocr_image.filter(|hi| {
         crate::pipeline::helper_functions::region_emits_jp2(
             *config.cover_format(),
@@ -915,17 +825,13 @@ fn encode_cover_page(
         config.high_quality_output(),
         config.jpeg_compat(),
         Some((width, height)),
-        // A cover is the whole page.
         crate::pipeline::quality_policy::RegionSize::Large,
     )
     .map_err(|e| anyhow!("Failed to encode cover image: {}", e))
 }
 
-/// An encoded overlay stream and its format tag.
 type EncodedOverlay = (Vec<u8>, String);
 
-/// Grayscale JP2 overlay of a dithered-mode region, from the high-res crop
-/// when there is one. `None` when the encoder fails.
 fn encode_gray_jp2_overlay(
     grayscale_data: &[u8],
     hi_region: Option<&(Vec<u8>, u32, u32)>,
@@ -949,8 +855,6 @@ fn encode_gray_jp2_overlay(
         channels: 1,
     };
     let q = crate::pipeline::quality_policy::region_gray_jp2(high_quality);
-    // Grayscale overlay on a grayscale panel: verify the floor as
-    // e-ink luminance, in the box the region is drawn in.
     let settings = EncodingSettings::Jp2Display(crate::encoding::Jp2DisplaySettings {
         max_width: region_w,
         max_height: region_h,
@@ -963,9 +867,6 @@ fn encode_gray_jp2_overlay(
     }
 }
 
-/// Halftone overlay: grayscale → jbig2halftone.rs (halftone region segments),
-/// falling back to a JBIG2 Generic bitmap. Returns the halftone globals and
-/// the page data; both `None` when every encoder failed.
 fn encode_halftone_overlay(
     grayscale_data: &[u8],
     region_w: u32,
@@ -975,12 +876,7 @@ fn encode_halftone_overlay(
         EncodingManager, EncodingResult, EncodingSettings, ImageBuffer as LegeImageBuffer,
         Jbig2Settings,
     };
-    // Invert grayscale so that bright→low pattern index (few dots) and
-    // dark→high pattern index (many dots).  Combined with Decode [1, 0]
-    // in the PDF this yields black dots on a white default — traditional
-    // halftone polarity whose white background blends with the base layer.
-    // Near-white rolls off smoothly to paper white rather than being
-    // clamped, so photographic highlights keep their gradient.
+    // Inverted so bright -> low pattern index; with Decode [1 0] this gives black dots on white.
     let inverted_gray: Vec<u8> = grayscale_data
         .iter()
         .map(|&g| crate::color::color_processing::halftone_ink_from_gray(g))
@@ -992,7 +888,6 @@ fn encode_halftone_overlay(
         return (Some(global_data), Some((page_data, "jbig2".to_string())));
     }
 
-    // Fall back to JBIG2 Generic
     let buffer = LegeImageBuffer {
         data: grayscale_data,
         width: region_w,
@@ -1004,7 +899,6 @@ fn encode_halftone_overlay(
         mode: Jbig2Mode::Generic,
         use_jbig2_halftone_segments: false,
     });
-    // If halftone + generic JBIG2 both fail, the caller merges the region into the base.
     let page_data = match EncodingManager::encode(&buffer, &settings) {
         Ok(EncodingResult::Standard(data)) => Some(data),
         Ok(EncodingResult::Jbig2WithGlobals { page_data, .. }) => Some(page_data),
@@ -1013,8 +907,6 @@ fn encode_halftone_overlay(
     (None, page_data.map(|data| (data, "jbig2".to_string())))
 }
 
-/// Stucki / clustered-dot overlay: bilevel data, encoded matching the page
-/// format. `None` when the encoder fails.
 fn encode_bilevel_overlay(
     grayscale_data: &[u8],
     region_w: u32,
@@ -1040,8 +932,7 @@ fn encode_bilevel_overlay(
             use_jbig2_halftone_segments: false,
         }),
     };
-    // The overlay is a bilevel raster even when the base layer is
-    // not (`truetyping`), so name the codec, not the text format.
+    // The overlay is bilevel even when the base is not (truetyping): name the codec, not the text format.
     let overlay_fmt = match text_format {
         "ccitt4" => "ccitt4",
         _ => "jbig2",
@@ -1057,7 +948,6 @@ fn encode_bilevel_overlay(
     }
 }
 
-/// Luma of an RGB page, never 0, for the jpeg base mode's OCR view.
 fn jpeg_base_luma(image: &RgbImage) -> Vec<u8> {
     image
         .as_raw()
@@ -1071,8 +961,6 @@ fn jpeg_base_luma(image: &RgbImage) -> Vec<u8> {
         .collect()
 }
 
-/// Drop image detections that lie on substantive text, so they never become
-/// raster overlays.
 fn drop_image_boxes_over_text(
     detections: &mut Vec<crate::engine::Detection>,
     classifier: &crate::types::LabelClassifier,
@@ -1098,7 +986,6 @@ fn drop_image_boxes_over_text(
     });
 }
 
-/// `LEGE_BBOX_TRACE` lines for every image detection on the page.
 fn trace_image_detections(
     page_index: usize,
     detections: &[crate::engine::Detection],
@@ -1115,10 +1002,6 @@ fn trace_image_detections(
     }
 }
 
-/// Crop, mask and encode one image region of a page: the region is painted
-/// white in the bilevel base (grown by a small pad) and encoded as an overlay;
-/// a dithered region whose encoders all failed is merged back into the base.
-/// `bbox` is the region's integer box on the page, non-empty.
 fn process_page_image_region(
     (bbox_x1, bbox_y1, bbox_x2, bbox_y2): (u32, u32, u32, u32),
     adjusted_image: &RgbImage,
@@ -1130,7 +1013,6 @@ fn process_page_image_region(
 ) -> Result<RegionProcessingResult> {
     let width = adjusted_image.width() as usize;
     let height = adjusted_image.height() as usize;
-    // Single integer-aligned bbox for crop, mask, merge, and PDF placement (avoids 1px drift).
     let exact_bbox = [
         bbox_x1 as f32,
         bbox_y1 as f32,
@@ -1138,8 +1020,6 @@ fn process_page_image_region(
         bbox_y2 as f32,
     ];
 
-    // Image-region dithering (format-specific; see `process_image_region`) requires layout; if layout is off,
-    // `image_region_mode` is None and we only mask/crop — full-page binarization is unchanged.
     let suppress_dither = config.keep_original_images()
         || is_cover_page
         || matches!(config.text_format(), "djvu" | "jpeg")
@@ -1152,7 +1032,6 @@ fn process_page_image_region(
 
     let should_dither = image_region_mode != ImageRegionDitherMode::None;
 
-    // CPU-heavy: Extract and process region (same bounds as masking / placement)
     let (region_data, region_w, region_h) = crate::color::color_processing::process_image_region(
         adjusted_image.as_raw(),
         width as u32,
@@ -1167,13 +1046,6 @@ fn process_page_image_region(
     let mut encoded_global_data: Option<Vec<u8>> = None;
     let (mut encoded_w, mut encoded_h) = (region_w, region_h);
 
-    // Slow OCR kept the page above device resolution. A JP2 region is then
-    // cropped from that raster and jp2lam downscales it into the region's
-    // device box in linear light inside the rate loop, instead of encoding
-    // the Lanczos-resized device crop. Only when the crop is large enough
-    // for jp2lam to resample at all (its 1.25x threshold), and only for the
-    // two modes whose region ends up JP2; every other codec keeps the
-    // device crop. Same luma/RGB layout as `region_data`.
     let hi_region: Option<(Vec<u8>, u32, u32)> = ocr_image
         .filter(|_| {
             image_region_mode == ImageRegionDitherMode::GrayJp2
@@ -1207,9 +1079,6 @@ fn process_page_image_region(
                 .then_some((data, w, h))
         });
 
-    // Mask the region in the base layer with padding so any overlay fully
-    // covers remnant binarized pixels at the edges. Cover pages skip the
-    // dither/overlay path entirely but still mask via the else branch below.
     let pad: u32 = 3;
     let mx1 = bbox_x1.saturating_sub(pad);
     let my1 = bbox_y1.saturating_sub(pad);
@@ -1225,7 +1094,6 @@ fn process_page_image_region(
         let grayscale_data: Vec<u8> = region_data.chunks(3).map(|rgb| rgb[0]).collect();
 
         if image_region_mode == ImageRegionDitherMode::GrayJp2 {
-            // Grayscale JP2 overlay: skip bilevel dithering, encode directly as jp2-gray.
             if let Some(data) = encode_gray_jp2_overlay(
                 &grayscale_data,
                 hi_region.as_ref(),
@@ -1247,8 +1115,6 @@ fn process_page_image_region(
                 encode_bilevel_overlay(&grayscale_data, region_w, region_h, config.text_format());
         }
 
-        // Masked for overlay but no bitmap produced (encoder failure / halftone fallback miss):
-        // merge dithered grayscale into base so the page is not an empty white hole.
         if encoded_data.is_none() {
             crate::color::color_processing::merge_dithered_region(
                 binarized,
@@ -1258,10 +1124,6 @@ fn process_page_image_region(
             );
         }
     } else if !should_dither {
-        // For non-dithered regions that need overlay encoding.
-        // The box the region is drawn in is its device-resolution
-        // crop size; the source is that crop, or the high-res crop
-        // when jp2lam gets to do the downscale.
         let (src, src_w, src_h): (&[u8], u32, u32) = match &hi_region {
             Some((d, w, h)) => (d, *w, *h),
             None => (&region_data, region_w, region_h),
@@ -1275,7 +1137,6 @@ fn process_page_image_region(
             config.high_quality_output(),
             config.jpeg_compat(),
             Some((region_w, region_h)),
-            // Measured on the page the reader sees, not the source crop.
             crate::pipeline::quality_policy::RegionSize::of(
                 region_w,
                 region_h,
@@ -1317,7 +1178,6 @@ fn process_page_image_region(
     })
 }
 
-/// Consolidated CPU-intensive work for a single page
 fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOutput> {
     let PageProcessingInput {
         rendered,
@@ -1334,8 +1194,6 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
     let is_cover_page = should_preserve_cover_page(page_index, &config);
     let (mut adjusted_image, mut adjusted_detections, mut native_text_transform) = if is_cover_page
     {
-        // A preserved cover is the full source frame. Body-page margin and
-        // region policies must not crop, center, clean, or overlay it.
         (
             (*rendered.high_res_image).clone(),
             Vec::new(),
@@ -1346,7 +1204,6 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
             },
         )
     } else if let Some(analysis) = &margin_analysis {
-        // Use document-wide margin analysis (2-pass mode)
         apply_margin_analysis_to_page(
             &rendered,
             inference_result.detections,
@@ -1356,26 +1213,15 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
             page_index,
         )?
     } else {
-        // Use per-page policy (1-pass mode)
         apply_region_policy(&rendered, &inference_result, &config)?
     };
     native_text_transform.source_width = source_width;
     native_text_transform.source_height = source_height;
     checkpoint(&cancellation, "after page geometry adjustment")?;
 
-    // "Render high, resize low": when the page was rendered above target_height
-    // (for slow OCR), retain the high-res raster for recognition, then resize the
-    // image used by the encode path down to target_height. The slow-OCR gate is
-    // OR'd in so the downscale still runs in no-layout mode.
-    // Free-aspect crop pages have PER-PAGE heights by design (uniform width and
-    // scale, height hugging each page's content). Normalizing them to
-    // target_height here would stretch short pages back up — the "every page
-    // is the same size" complaint — so in that mode unify only the SCALE
-    // (render resolution → target resolution).
+    // Free-aspect crop pages have per-page heights by design; only the scale is unified.
     let effective_target_h =
         if !is_cover_page && margin_analysis.is_some() && config.crop_free_aspect() {
-            // The margin stage already resized the window to its per-page target
-            // height (document scale × window height); nothing to normalize.
             adjusted_image.height()
         } else {
             config.target_height()
@@ -1400,8 +1246,6 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
     let height = adjusted_image.height() as usize;
     checkpoint(&cancellation, "after output resize")?;
 
-    // The model's boxes are used as they are; overlapping image boxes are
-    // merged so no region is encoded twice.
     if config.enable_layout_detection() {
         let classifier = &crate::types::LABEL_CLASSIFIER;
         merge_overlapping_image_detections(
@@ -1431,11 +1275,6 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
 
     let classifier = &crate::types::LABEL_CLASSIFIER;
 
-    // False image detections over substantive text must not become raster
-    // overlays. Besides covering a cleaned MRC background, they create the
-    // conspicuous "half a text column in color" seam in ordinary bilevel mode.
-    // Every other image box is kept: what the model calls a picture is
-    // overlaid as one, drawings and maps included.
     if config.text_format() != "jpeg" {
         drop_image_boxes_over_text(&mut adjusted_detections, classifier, page_index);
     }
@@ -1447,11 +1286,7 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
         .iter()
         .any(|det| classifier.is_image_label(det));
     let page_is_visually_blank = is_visually_blank_page(&adjusted_image);
-    // A crop-mode page without substantive text detections may only be
-    // blank-stomped when the PIXELS agree it is blank. YOLO misses text on
-    // sparse pages (chapter openers, decorative headings) and detection is
-    // skipped entirely under --exclude-layout — erasing real content here
-    // was the "cropping deletes my page" failure mode.
+    // Blank a crop page only when the pixels agree: layout misses text on sparse pages and is skipped under --exclude-layout.
     let layout_crop_has_no_text = config.enable_layout_detection()
         && config.crop_free_aspect()
         && !has_substantive_text_detection
@@ -1482,31 +1317,18 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
             RgbImage::from_pixel(width as u32, height as u32, image::Rgb([255, 255, 255]));
     }
 
-    // 2b. Pre-mask image regions before binarization so Sauvola only sees text.
-    // Image content would skew the adaptive threshold calculations.
-    // We keep the original `adjusted_image` intact for dithering later.
-    // White out figure regions before binarization so Sauvola only sees text content.
-    // Detected image areas are later overlaid (original, dithered, or re-encoded),
-    // so the bilevel base layer must be blank in those areas.
     let premask_images = config.enable_layout_detection() && config.text_format() != "jpeg";
     let has_image_regions = premask_images
         && adjusted_detections
             .iter()
             .any(|det| classifier.is_image_label(det));
 
-    // Crop-mode percentile normalization must run BEFORE the figure premask:
-    // premasked regions are pure 255 and hijack the 98th-percentile white
-    // anchor, so real paper stretches down to mid-gray — below the default
-    // fixed-180 threshold — and the whole base layer binarizes black (the
-    // "black chapter page" bug).
+    // Must run before the figure premask: premasked 255 regions hijack the 98th-percentile white anchor and the base binarizes black.
     let normalized_page: Option<RgbImage> =
         (config.crop_free_aspect() && config.text_format() != "jpeg" && !force_blank_threshold)
             .then(|| normalize_crop_binarization_input(&adjusted_image));
 
-    // A near-full-page picture on a page that also has text is normally left
-    // to the base layer rather than cut out as a region. Preservation keeps
-    // it as a region: in the base layer it would go through the ink mask,
-    // which is exactly what that mode must not do to a picture.
+    // Preservation keeps near-full-page pictures as regions: in the base layer they would go through the ink mask.
     let skip_full_page_pictures = has_substantive_text_detection && !config.is_preserve_mode();
 
     let binarization_image = binarization_input(
@@ -1517,29 +1339,18 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
         skip_full_page_pictures,
     );
 
-    // Defer binarization when no downstream consumer will mutate the result and
-    // the encoder can binarize directly from the RGB image with zero intermediate
-    // copy. Conditions: not a cover page (no fill mutation), no image regions
-    // (no mask/merge mutation), OCR off (no consumer for binarized bytes), and
-    // not jpeg base mode (jpeg path uses different luma handling).
     let can_defer_binarize = !is_cover_page
         && !has_image_regions
         && !config.crop_free_aspect()
         && !config.enable_ocr()
         && config.text_format() != "jpeg";
 
-    // Grayscale-clean / MRC mode: clean the page to flat white, then derive an
-    // ink-core bilevel buffer (0=ink, 255=paper) that feeds OCR, region masking,
-    // and the JBIG2 mask; keep the cleaned grayscale for the MRC background.
     let mut cleaned_gray: Option<Vec<u8>> = None;
     let mut preserved_rgb: Option<Vec<u8>> = None;
     let (mut binarized, deferred_binarize) = if force_blank_threshold {
         (vec![255; width * height], None)
     } else if config.is_preserve_mode() && !is_cover_page && config.text_format() != "jpeg" {
-        // Preservation mode: the ink mask is where Sauvola and the grey-clean
-        // mask agree (see `preserve_ink_mask`), both on the premasked
-        // binarization image; the colour page is `adjusted_image` itself. Never
-        // from `normalized_page`: preservation must not alter colour or levels.
+        // Never from normalized_page: preservation must not alter colour or levels.
         let (mask, rgb) = preserve_mode_base(
             &binarization_image,
             &adjusted_image,
@@ -1570,8 +1381,6 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
             )),
         )
     } else if config.text_format() == "jpeg" {
-        // DEBUG: should not reach here for non-jpeg pages with images
-        // Luma-from-RGB pass for jpeg base mode (full-page color encoded later).
         (jpeg_base_luma(&binarization_image), None)
     } else {
         let bin = binarize_image(&binarization_image, &config, force_blank_threshold);
@@ -1590,22 +1399,15 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
         );
     }
 
-    // (Removed the `dark_fraction >= 0.85 → fill white` bandaid: it masked the GPU
-    // black-page bug whose root cause — Otsu on the raw instead of bg-normalized
-    // histogram — is now fixed. A legitimately dark page must no longer be blanked.)
-
-    // Cover page encoding must happen before region processing (it fills binarized with white).
     let cover_encoded_data = if is_cover_page {
         let cover_result = encode_cover_page(ocr_image.as_ref(), &adjusted_image, &config)?;
 
-        binarized.fill(255); // Fill binarized with white for cover pages
+        binarized.fill(255);
         Some(cover_result)
     } else {
         None
     };
 
-    // JBIG2: Stucki or halftone (`jbig2halftone.rs`) on image labels. CCITT4: clustered-dot 4×4 only.
-    // Modes are format-locked in `process_image_region`. Layout must be on — never on full-page text / HOCR.
     let mut region_processing_results = Vec::new();
 
     for det in &adjusted_detections {
@@ -1619,11 +1421,9 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
             continue;
         }
 
-        // Check if the detection bbox is valid (not completely outside image bounds)
         let (bbox_x1, bbox_y1, bbox_x2, bbox_y2) =
             rounded_clamped_bbox(det.bbox, width as u32, height as u32);
 
-        // Skip regions that are completely outside the new image bounds after margin correction
         if bbox_x2 <= bbox_x1 || bbox_y2 <= bbox_y1 {
             continue;
         }
@@ -1667,8 +1467,6 @@ fn checkpoint(cancellation: &exprim::CancellationToken, stage: &'static str) -> 
     }
 }
 
-/// Apply region policy transform (margin correction, layout)
-/// Apply document-wide margin analysis to a single page
 fn apply_margin_analysis_to_page(
     page: &RenderedPageData,
     detections: Vec<crate::engine::Detection>,
@@ -1696,9 +1494,6 @@ fn apply_margin_analysis_to_page(
     ))
 }
 
-/// Margin correction that standardizes and centers the page content onto the
-/// document's standard page; the identity when there is no content or no
-/// standard page yet. Only for the standardize and crop margin settings.
 fn standardized_margin_correction(
     rendered: &RenderedPageData,
     dets_for_bounds: &[crate::engine::Detection],
@@ -1787,7 +1582,6 @@ fn apply_region_policy(
     ))
 }
 
-/// Binarize image with special handling for blank pages in adaptive mode.
 fn binarize_image(
     image: &RgbImage,
     config: &PipelineConfig,
@@ -1802,7 +1596,6 @@ fn binarize_image(
     )
 }
 
-/// Synchronous version of encode_region_image for use in blocking tasks
 fn encode_region_image_sync(
     image_data: &[u8],
     width: u32,
@@ -1814,9 +1607,8 @@ fn encode_region_image_sync(
     display_box: Option<(u32, u32)>,
     region_size: crate::pipeline::quality_policy::RegionSize,
 ) -> Result<(Vec<u8>, String, u32, u32)> {
-    // Guardrails: sanity-check dimensions and buffer length
     const MAX_OVERLAY_SIDE: u32 = 8192;
-    const CHANNELS: usize = 3; // regions are RGB buffers
+    const CHANNELS: usize = 3;
     if width == 0 || height == 0 {
         return Err(anyhow!("Region has zero dimension"));
     }
@@ -1870,8 +1662,6 @@ fn encode_region_image_sync(
                     fmt_str
                 ));
             }
-            // Region overlays do not carry a separate global stream in this path.
-            // Return page data only to avoid producing invalid concatenated JBIG2 bytes.
             page_data
         }
     };
@@ -1881,11 +1671,6 @@ fn encode_region_image_sync(
     Ok((data, fmt_str, pixel_width, pixel_height))
 }
 
-/// Perform OCR on binarized image.
-///
-/// `page_rgb` is optional: callers that only have a cleaned grayscale page
-/// pass `None` and the paddle backend recognizes the gray buffer directly
-/// instead of requiring a full-page RGB expansion.
 async fn perform_ocr(
     binarized: &[u8],
     page_rgb: Option<&RgbImage>,
@@ -1897,10 +1682,6 @@ async fn perform_ocr(
     page_index: usize,
     frame: Option<crate::ocr::orient::PageFrame>,
 ) -> Result<Option<String>> {
-    // Note: This function is only called when config.enable_ocr() is true
-
-    // PP-OCR (paddle) backend: DBNet needs natural grayscale, not the 1bpp mask,
-    // and does its own text-line detection. Run it on the page raster directly.
     #[cfg(lege_paddle_ocr)]
     {
         let _ = (binarized, detections);
@@ -1947,17 +1728,11 @@ async fn perform_ocr(
 
     #[cfg(not(lege_paddle_ocr))]
     {
-        // The legacy mask-based path recognizes the page as scanned.
         let _ = (page_rgb, cleaned_gray, frame);
         perform_ocr_binarized(binarized, width, height, detections, config, page_index).await
     }
 }
 
-/// The render height at which a document that is already black and white
-/// comes out pixel for pixel, sampled over the range. A book keeps its
-/// covers and its plates in continuous tone, so the sample decides by
-/// majority; `None` when fewer than half of the sampled pages carry a
-/// bilevel ink layer, which leaves the render height as it was.
 fn bilevel_source_height(
     session: &Arc<exprim::RenderSession>,
     page_start: usize,
@@ -1983,19 +1758,12 @@ fn bilevel_source_height(
     (natural > 0 && bilevel * 2 >= sampled).then_some(natural)
 }
 
-/// Whether a page's ink already comes from a one-bit source (a full-page
-/// bilevel image or a bilevel soft mask, see
-/// [`exprim::CompiledDocumentPage::bilevel_raster_height`]). Such a
-/// page is original text: truetyping leaves it as JBIG2 instead of tracing
-/// it, and a source mask passes through untouched.
 fn page_ink_is_bilevel(session: Option<&Arc<exprim::RenderSession>>, page_index: usize) -> bool {
     session
         .and_then(|session| session.compile(page_index as u32).ok())
         .is_some_and(|page| page.bilevel_raster_height().is_some())
 }
 
-/// The orientation of a page's text for the recognizer, measured from its
-/// binarized raster when OCR is on. `None` leaves the page as it is.
 fn page_frame_for_ocr(
     config: &PipelineConfig,
     binarized: &[u8],
@@ -2014,7 +1782,6 @@ fn page_frame_for_ocr(
     (!frame.is_identity()).then_some(frame)
 }
 
-/// Tesseract/WinOCR fast path: region- or tile-based OCR over the 1bpp mask.
 #[cfg(not(lege_paddle_ocr))]
 async fn perform_ocr_binarized(
     binarized: &[u8],
@@ -2050,7 +1817,6 @@ async fn perform_ocr_binarized(
     }
 }
 
-/// Extract PDF text layer
 async fn extract_pdf_text(
     document_session: Option<&Arc<exprim::RenderSession>>,
     page_index: usize,
@@ -2104,17 +1870,12 @@ fn map_native_text_words(
         .collect()
 }
 
-/// Background subsample factor for an MRC page: the explicit
-/// `--mrc-subsample`, or the resolution-aware auto ladder. Auto follows
-/// RENDER RESOLUTION: the residual layer is the ~1px-per-1200px
-/// antialiasing ring around the mask, and downsampling below full
-/// resolution at 1200px averages that ring into pure white. At 2600px the
-/// ring is ~3px, so ×3 is safe.
 pub(crate) fn mrc_background_subsample(
     height: usize,
     subsample_override: Option<usize>,
     adaptive_mask: bool,
 ) -> usize {
+    // Auto follows render height: the layer is the ~1px-per-1200px antialiasing ring; subsampling past it averages it to white (x3 at 1200 px left 99.8% white).
     subsample_override.unwrap_or_else(|| {
         let auto = match height {
             0..=1799 => 1,
@@ -2122,11 +1883,7 @@ pub(crate) fn mrc_background_subsample(
             _ => 3,
         };
         if adaptive_mask {
-            // Adaptive-mask mode: the background holds only the synthetic
-            // antialiasing rings (no real structure to smear), and ×1
-            // encodes their hard steps expensively with visible wavelet
-            // ringing at high zoom. ×2 box-downsampling turns the rings
-            // into smooth gradients — cleaner AND ~2.5× smaller.
+            // Adaptive mask: the layer holds only synthetic rings; x1 encodes their hard steps expensively with ringing, x2 is ~2.5x smaller.
             auto.max(2)
         } else {
             auto
@@ -2134,9 +1891,6 @@ pub(crate) fn mrc_background_subsample(
     })
 }
 
-/// Encode the MRC ink layer from `binarized` (0 = ink, 255 = paper): a JBIG2
-/// Generic `/ImageMask` stencil, or glyph-font text runs when a truetyping
-/// session is given. Blocking; call it from inside an encode stage.
 fn encode_mrc_mask(
     binarized: &[u8],
     width: usize,
@@ -2179,8 +1933,7 @@ fn encode_mrc_mask(
                 page_data,
                 global_data,
             } => {
-                // Inlining dictionary segments before page segments is legal
-                // embedded JBIG2 and avoids reader-specific globals handling.
+                // Dictionary segments inlined before page segments is legal embedded JBIG2 and avoids reader-specific globals handling.
                 let mut inline = global_data;
                 inline.extend_from_slice(&page_data);
                 (inline, Vec::new())
@@ -2196,17 +1949,6 @@ fn encode_mrc_mask(
     })
 }
 
-/// Encode the MRC (grayscale) base layer: a JP2 grayscale background plus a
-/// JBIG2 ink-mask stencil. Returns `(background, mask)` — the caller draws the
-/// background first and the mask last so ink paints over the antialiased gray.
-///
-/// `binarized` is 0=ink / 255=paper (its ink pixels become the mask; image
-/// regions were already whited out to 255 by the region loop).
-///
-/// MASK MODE: pinned to JBIG2 **Generic**, unlike the bilevel base layer's
-/// Symbol default. Generic mode remains the compatibility baseline because
-/// symbol-mode `/ImageMask` stencils have historically rendered blank in
-/// common readers, while the same streams work as opaque images.
 async fn encode_mrc_base_layer(
     cleaned_gray: Vec<u8>,
     binarized: Vec<u8>,
@@ -2222,23 +1964,11 @@ async fn encode_mrc_base_layer(
     let bg_quality = config.mrc_bg_quality();
     let subsample_override = config.mrc_bg_subsample_override();
     let adaptive_mask = config.mrc_adaptive_mask();
-    // See the doc comment: Generic is the compatible ImageMask representation.
-    // Glyph-font output keeps the JP2 background and draws the ink layer as
-    // text instead of a JBIG2 stencil. A truetyping page without a session
-    // is one whose ink was already one bit, and it keeps the stencil.
     let glyph_session =
         glyph_session.filter(|_| config.text_format() == crate::pipeline::config::TRUETYPING);
     crate::runtime_stats::spawn_blocking_stage(crate::runtime_stats::Stage::Encode, move || {
         let mask_content = encode_mrc_mask(&binarized, width, height, glyph_session)?;
 
-        // Background: cleaned gray with ink filled white, box-downsampled, then
-        // encoded as document-profile grayscale JP2. Auto subsample follows
-        // RENDER RESOLUTION: the residual layer is the ~1px-per-1200px
-        // antialiasing ring around the mask, and downsampling below full
-        // resolution at 1200px averages that ring into pure white — deleting
-        // the antialiasing that grayscale mode exists to preserve. At 2600px
-        // the ring is ~3px, so ×3 is safe. Size stays modest at ×1 because
-        // the threshold-180 mask leaves only the ring in this layer.
         let subsample = mrc_background_subsample(height, subsample_override, adaptive_mask);
         let (bg, ow, oh) =
             crate::clean_gray::mrc_background(&cleaned_gray, &binarized, width, height, subsample);
@@ -2265,10 +1995,6 @@ async fn encode_mrc_base_layer(
     .map_err(|e| anyhow!("MRC encode task panicked: {e}"))?
 }
 
-/// Encode the preservation-mode base layer: a colour JPX background (the page
-/// with ink filled by its neighbours) plus a JBIG2 ink-mask stencil. Returns
-/// `(background, mask)` like `encode_mrc_base_layer`. `rgb` is packed RGB;
-/// `binarized` is the Sauvola mask (0 = ink, 255 = paper).
 async fn encode_preserved_rgb_base_layer(
     rgb: Vec<u8>,
     binarized: Vec<u8>,
@@ -2288,8 +2014,6 @@ async fn encode_preserved_rgb_base_layer(
     crate::runtime_stats::spawn_blocking_stage(crate::runtime_stats::Stage::Encode, move || {
         let mask_content = encode_mrc_mask(&binarized, width, height, glyph_session)?;
 
-        // Coverage: ink (0) becomes 255 so the background fill replaces it
-        // with neighbouring page colour.
         let coverage: Vec<u8> = binarized.iter().map(|&v| 255 - v).collect();
         drop(binarized);
         let subsample = mrc_background_subsample(height, subsample_override, true);
@@ -2319,12 +2043,6 @@ async fn encode_preserved_rgb_base_layer(
     .map_err(|e| anyhow!("preserved encode task panicked: {e}"))?
 }
 
-/// Encode only the cleaned continuous-tone background while passing the
-/// qualifying source JBIG2 `/SMask` bytes and globals through unchanged.
-/// `working_coverage` affects background cleanup only; it is never encoded as
-/// the foreground text plane. `base` holds `channels` samples per pixel: 1
-/// for the cleaned grey layer, 3 for preservation mode's colour layer, whose
-/// background is an RGB JPX unless a dither policy is selected.
 #[allow(clippy::too_many_arguments)]
 async fn encode_preserved_mrc_base_layer(
     base: Vec<u8>,
@@ -2356,11 +2074,6 @@ async fn encode_preserved_mrc_base_layer(
             Jbig2Settings,
         };
 
-        // Preserve all source pixels outside the native text mask at the
-        // requested resolution: downsampling below it would make the
-        // selected dither/original policy less than global. Glyph-font
-        // output renders above that height for its own sake only, and the
-        // background comes back down to it here.
         let (bg, ow, oh) = crate::clean_gray::mrc_background_with_coverage(
             &base,
             &working_coverage,
@@ -2372,8 +2085,6 @@ async fn encode_preserved_mrc_base_layer(
         drop(base);
         let ow = ow as u32;
         let oh = oh as u32;
-        // `bg` keeps the base's channels. The encoders below take packed RGB
-        // or one grey channel; derive whichever the base is not.
         let rgb: std::borrow::Cow<[u8]> = if channels == 3 {
             std::borrow::Cow::Borrowed(&bg)
         } else {
@@ -2391,8 +2102,6 @@ async fn encode_preserved_mrc_base_layer(
 
         let background = match image_mode {
             ImageRegionDitherMode::None if channels == 3 => {
-                // Preservation mode keeps the page's colour: an RGB JPX, as
-                // `encode_preserved_rgb_base_layer` writes it.
                 let jp2 = crate::encoding::jp2::encode_rgb(&bg, ow, oh, bg_quality)
                     .map_err(|error| anyhow!("preserved-mask RGB JP2 background encode: {error}"))?;
                 crate::accumulator::ContentType::EncodedImage {
@@ -2403,9 +2112,6 @@ async fn encode_preserved_mrc_base_layer(
                 }
             }
             ImageRegionDitherMode::None => {
-                // Preservation path: the background is already subsampled
-                // beneath a full-resolution source mask, so it stays on the
-                // legacy full-resolution encode (`None` display box).
                 let (data, format, ow, oh) = encode_region_image_sync(
                     &rgb,
                     ow,
@@ -2415,7 +2121,6 @@ async fn encode_preserved_mrc_base_layer(
                     high_quality,
                     jpeg_compat,
                     None,
-                    // The MRC background spans the whole page.
                     crate::pipeline::quality_policy::RegionSize::Large,
                 )
                 .map_err(|error| anyhow!("preserved-mask original background encode: {error}"))?;
@@ -2535,8 +2240,6 @@ async fn encode_preserved_mrc_base_layer(
     .map_err(|error| anyhow!("preserved MRC encode task panicked: {error}"))?
 }
 
-/// Encode base layer (binarized image) using the full encoding pipeline
-/// Supports JBIG2, CCITT4, and JPEG formats with proper settings.
 async fn encode_base_layer(
     binarized: Vec<u8>,
     width: usize,
@@ -2557,13 +2260,10 @@ async fn encode_base_layer(
         (crate::pipeline::config::TRUETYPING, Some(session)) => {
             return encode_glyph_text(binarized, width, height, page_index, Some(session)).await;
         }
-        // A truetyping page whose ink was already one bit (see
-        // `page_ink_is_bilevel`) is encoded as the JBIG2 format would.
         (crate::pipeline::config::TRUETYPING, None) => "jbig2",
         (format, _) => format,
     };
 
-    // Determine encoding settings
     let jbig2_mode = config.jbig2_mode();
     let (encoding_settings, base_format) = match text_format {
         "jbig2" => (
@@ -2594,7 +2294,6 @@ async fn encode_base_layer(
         }
     };
 
-    // Spawn blocking task for encoding with semaphore backpressure
     let text_format = text_format.to_string();
     let encode_sem = crate::pipeline::helper_functions::get_encode_semaphore();
     let permit = match encode_sem {
@@ -2609,7 +2308,7 @@ async fn encode_base_layer(
                 data: &binarized,
                 width: width as u32,
                 height: height as u32,
-                channels: 1u8, // Grayscale/binary data
+                channels: 1u8,
             };
             EncodingManager::encode(&buffer, &encoding_settings)
                 .map_err(|e| anyhow!("Encoding failed for format {}: {}", text_format, e))
@@ -2643,7 +2342,6 @@ async fn encode_base_layer(
                 base_format.to_string()
             };
 
-            // JBIG2 generic (lossless) has no global dictionary → EncodingManager uses Standard.
             Ok(ContentType::EncodedImage {
                 data: Arc::from(data),
                 pixel_width: width as u32,
@@ -2684,9 +2382,6 @@ async fn encode_base_layer(
     }
 }
 
-/// Glyph-font base layer: segment the binarized page into components, match
-/// them against the document-wide glyph dictionary, and hand back the page's
-/// glyph placements instead of an encoded raster.
 async fn encode_glyph_text(
     binarized: Vec<u8>,
     width: usize,
@@ -2723,9 +2418,6 @@ async fn encode_glyph_text(
     })
 }
 
-/// Align a page's hOCR words with its glyph placements and record the votes
-/// in the document's glyph dictionary. hOCR and the glyph raster share the
-/// page's pixel space; the element's placement covers any scale between.
 fn record_glyph_text(
     session: &GlyphFontSession,
     elements: &mut [crate::accumulator::ContentElement],
@@ -2776,17 +2468,9 @@ fn record_glyph_text(
     if words.is_empty() {
         return Ok(());
     }
-    // Recording may give occurrences their own CIDs (one outline, two
-    // characters), so the page's runs are updated in place before it is
-    // handed to the writer.
     session.record_text(Arc::make_mut(runs), &words)
 }
 
-/// Fused binarize + base-layer encode in a single spawn_blocking task.
-///
-/// Used when the binarized buffer needs no post-binarization mutation (no cover, no image
-/// regions, OCR off). The GPU binarizer's mapped readback bytes flow directly into the
-/// encoder via callback — no intermediate `Vec<u8>` allocation between binarize and encode.
 async fn encode_base_layer_fused(
     rgb_image: Arc<RgbImage>,
     bin_options: BinarizationOptions,
@@ -2955,7 +2639,6 @@ async fn encode_base_layer_fused(
     }
 }
 
-/// Width that keeps `width` x `height`'s aspect at the device's target height.
 fn dimensions_for_device_height(width: u32, height: u32, target_height: u32) -> u32 {
     if height == 0 {
         return width.max(1);
@@ -2963,7 +2646,6 @@ fn dimensions_for_device_height(width: u32, height: u32, target_height: u32) -> 
     ((f64::from(width) * f64::from(target_height.max(1)) / f64::from(height)).round() as u32).max(1)
 }
 
-/// Encode base layer as full-color image for full-page mode (JP2 by default, JPEG in compat mode)
 pub(crate) async fn encode_base_layer_for_jpeg_mode(
     image: Arc<RgbImage>,
     config: &PipelineConfig,
@@ -2982,11 +2664,6 @@ pub(crate) async fn encode_base_layer_for_jpeg_mode(
     let image_data = Arc::clone(&image);
     let jpeg_compat = config.jpeg_compat();
     let high_quality = config.high_quality_output();
-    // The device box this page is read in. Usually the raster is already at it
-    // (the page was resized before encoding), but a page rendered above
-    // `target_height` — no-layout mode, or a high render height for OCR — is
-    // encoded straight from the high-res raster, and there the box is what
-    // makes the JP2 smaller instead of coding pixels nobody sees.
     let device_box = (
         config
             .target_width()
@@ -3023,8 +2700,6 @@ pub(crate) async fn encode_base_layer_for_jpeg_mode(
                 )
             } else {
                 let q = crate::pipeline::helper_functions::jp2_quality(high_quality);
-                // The page raster is already at the device height, so the box
-                // is its own size: a verified floor, nothing resampled away.
                 (
                     EncodingSettings::Jp2Display(crate::encoding::Jp2DisplaySettings {
                         max_width: device_box.0,
@@ -3072,10 +2747,6 @@ pub(crate) async fn encode_base_layer_for_jpeg_mode(
         format,
     })
 }
-
-//==============================================================================
-// Phase 1: Document-Wide Margin Analysis (Low-Res Pass)
-//==============================================================================
 
 #[cfg(any())]
 struct AnalysisPreparedPage {
@@ -3188,8 +2859,6 @@ fn build_margin_analysis_future(
     })
 }
 
-/// Performs document-wide margin analysis using low-resolution rendering
-/// Returns the analysis and cached detections for reuse in Phase 2
 #[cfg(any())]
 async fn perform_document_analysis(
     source: Arc<dyn PageSource>,
@@ -3204,8 +2873,6 @@ async fn perform_document_analysis(
 
     let mut margin_inputs = Vec::new();
     let mut detection_cache = vec![CachedDetections::Missing; source.page_count()];
-    // Keep margin pass inference queued through the actor; PageSource handles
-    // whether loading is PDF-backed or image-backed.
     let analysis_infer_concurrency = 1usize;
     let mut pending: FuturesUnordered<BoxFuture<'static, Result<AnalysisPageResult>>> =
         FuturesUnordered::new();
@@ -3230,9 +2897,6 @@ async fn perform_document_analysis(
         }
     };
 
-    // Load pages at source resolution first, then resize in memory for analysis.
-    // PDF sources render through the document session; image-folder sources
-    // decode their existing images and enter the same analysis path.
     for (idx, page_idx) in page_range.enumerate() {
         let source_page = match source.load_page(page_idx).await {
             Ok(source_page) => source_page,
@@ -3242,7 +2906,6 @@ async fn perform_document_analysis(
                     page_idx,
                     e
                 );
-                // Create a placeholder with empty detections to avoid breaking the analysis
                 margin_inputs.push(PageMarginInput {
                     page_index: page_idx,
                     page_width: 0,
@@ -3308,7 +2971,6 @@ async fn perform_document_analysis(
 
     margin_inputs.sort_by_key(|input| input.page_index);
 
-    // Analyze margins across entire document
     info_log!(
         "[Margin-Analysis] Calculating document-wide baseline from {} pages...",
         margin_inputs.len()
@@ -3320,7 +2982,6 @@ async fn perform_document_analysis(
         config.crop_footnotes(),
     );
 
-    // Show summary
     if let Some(reason) = &analysis.setting_override_reason {
         progress_tracker.update(crate::progress::ProcessingStatus::FootnotesDetected {
             message: reason.clone(),
@@ -3336,10 +2997,6 @@ async fn perform_document_analysis(
 
     Ok((analysis, detection_cache))
 }
-
-//==============================================================================
-// Main Pipeline Entry Point
-//==============================================================================
 
 struct PageOwnedJobOutput {
     hocr_page: Option<crate::pipeline::epub_pipeline::SpooledHocrPage>,
@@ -3397,10 +3054,6 @@ async fn prepare_planned_pdf_page(
             page_index + 1
         );
         let t_mask = std::time::Instant::now();
-        // Native MRC mask preservation is a source property, not a page-mode
-        // preference. When it qualifies, use it for both dithered and original
-        // image policies so layout detection cannot accidentally threshold the
-        // continuous-tone layer.
         let preserved_mask = session
             .preserved_jbig2_smask(&page, output_width, output_height, Some(&cancellation))
             .map_err(|error| anyhow!("preserved JBIG2 SMask preparation failed: {error}"))?;
@@ -3419,8 +3072,6 @@ async fn prepare_planned_pdf_page(
             crate::pipeline::page_output_plan::PagePlanInput {
                 output_width,
                 output_height,
-                // Grey under a preserved mask, except in preservation mode,
-                // which keeps the page's colour.
                 gray_suitability: crate::pipeline::page_output_plan::planned_gray_suitability(
                     &config,
                     preserved_mask.is_some(),
@@ -3507,8 +3158,6 @@ fn scale_detections_to_output(
     let sx = output_width as f32 / source_width.max(1) as f32;
     let sy = output_height as f32 / source_height.max(1) as f32;
     let mut detections = inference_data.inference_result.detections.clone();
-    // Geometry only. Whether an image box becomes an overlay is decided
-    // later (see should_keep_image_overlay), after boxes are scaled.
     for detection in &mut detections {
         detection.scale_bbox(sx, sy);
     }
@@ -3679,8 +3328,6 @@ fn gray_to_rgb_image(gray: &[u8], width: u32, height: u32) -> Result<RgbImage> {
     RgbImage::from_raw(width, height, rgb).ok_or_else(|| anyhow!("failed to expand Gray8 to RGB"))
 }
 
-/// Paint every planned region white in the base (`channels` bytes per pixel),
-/// grown by a small pad, and zero it in the preserved mask's working coverage.
 fn mask_planned_regions(
     base: &mut [u8],
     channels: usize,
@@ -3709,13 +3356,6 @@ fn mask_planned_regions(
     }
 }
 
-/// Process one planned PDF page with staged product lifetimes: the base
-/// renders first, the OCR surface renders only when slow OCR consumes it,
-/// and each region renders immediately before its own encode. Region
-/// *descriptions* stay resident throughout (masking and placement read
-/// them); region *pixels* never outlive their encode. This keeps an
-/// illustration-heavy page from holding the base, every region raster and
-/// the OCR raster simultaneously.
 #[allow(clippy::too_many_arguments)]
 async fn process_planned_pdf_products(
     config: Arc<PipelineConfig>,
@@ -3752,9 +3392,6 @@ async fn process_planned_pdf_products(
         "[PROFILING] Page {} planned base render",
         page_index + 1
     );
-    // The base is Gray8, except preservation mode's colour layer under a
-    // preserved source mask (`planned_gray_suitability`): `channels` is 1 or
-    // 3, and only the preserved-mask branch below ever sees 3.
     let (width, height, mut base, channels) = match base_plane {
         exprim::RasterPlane::Gray8(surface) => (
             surface.width,
@@ -3789,10 +3426,6 @@ async fn process_planned_pdf_products(
     );
     checkpoint(&cancellation, "after base region masking")?;
     let binarized = if let Some(coverage) = working_coverage.as_ref() {
-        // This fixed conversion is only an OCR/collar view of the already
-        // decoded source mask. It never thresholds rendered page pixels and
-        // never feeds the authoritative output JBIG2 stream.
-        // Preservation mode's colour base is never cleaned.
         if channels == 1 {
             let mut clean_options = crate::clean_gray::CleanOptions::production_for_height(
                 height as usize,
@@ -3815,7 +3448,6 @@ async fn process_planned_pdf_products(
     } else {
         let options = crate::pipeline::policies::binarize_options_for(&config, false);
         let t_bin = std::time::Instant::now();
-        // Without a preserved mask the base is Gray8 (`channels == 1`).
         let b = crate::color::binarization::binarize_gray(
             &base,
             width as usize,
@@ -3840,9 +3472,6 @@ async fn process_planned_pdf_products(
     let quarter_turns = page_frame.map_or(0, |frame| frame.turns);
     let hocr_text = if config.enable_ocr() && config.slow_ocr_enabled() {
         if uses_preserved_mask {
-            // On preserved-mask pages OCR must consume the source-derived
-            // binary view instead of re-thresholding a separately rendered
-            // high-resolution composite.
             let ocr_image = if channels == 3 {
                 RgbImage::from_raw(width, height, base.clone())
                     .ok_or_else(|| anyhow!("planned RGB base was truncated"))?
@@ -3901,8 +3530,6 @@ async fn process_planned_pdf_products(
             .await?
         }
     } else if config.enable_ocr() {
-        // A colour base goes to OCR as the page raster; a grey one as the
-        // cleaned grey buffer.
         let page_rgb = if channels == 3 {
             Some(
                 RgbImage::from_raw(width, height, base.clone())
@@ -3942,8 +3569,6 @@ async fn process_planned_pdf_products(
         let Some(crop) = target.product.crop else {
             continue;
         };
-        // Render one region, encode it, and release its pixels before the
-        // next: only one region raster is ever resident here.
         let region_product = target.product;
         let render_session = document_session.clone();
         let render_page = page.clone();
@@ -3964,8 +3589,6 @@ async fn process_planned_pdf_products(
         let exprim::RasterPlane::Rgb8(surface) = region_plane else {
             continue;
         };
-        // The source raster can be far larger than the box it is drawn in on
-        // the output page; encode it at the box and place it unchanged.
         let (encoded, format, pixel_width, pixel_height) =
             crate::pipeline::helper_functions::encode_region_image(
                 &surface.pixels,
@@ -3976,7 +3599,6 @@ async fn process_planned_pdf_products(
                 config.high_quality_output(),
                 config.jpeg_compat(),
                 Some((crop.width.max(1), crop.height.max(1))),
-                // The placement box on the page, not the source surface.
                 crate::pipeline::quality_policy::RegionSize::of(
                     crop.width.max(1),
                     crop.height.max(1),
@@ -4018,9 +3640,6 @@ async fn process_planned_pdf_products(
             mask,
         )
         .await?;
-        // The source's own text layer passes through under every text
-        // format, truetyping included: it is the original ink, and tracing
-        // it could only move its edges.
         elements.insert(
             0,
             crate::accumulator::ContentElement {
@@ -4081,11 +3700,6 @@ async fn process_planned_pdf_products(
     })
 }
 
-/// Abort the page-job set and the writer after a failure or shutdown
-/// signal, then wait for already-started blocking workers to release their
-/// buffers. Aborting the async wrappers cannot stop those workers, so the
-/// drain — not the emptied join set — is what makes cancellation
-/// resource-safe.
 async fn abort_page_jobs(
     jobs: &mut tokio::task::JoinSet<Result<PageOwnedJobOutput>>,
     pdf_writer_task: &tokio::task::JoinHandle<Result<(), anyhow::Error>>,
@@ -4100,8 +3714,6 @@ async fn abort_page_jobs(
     crate::runtime_stats::drain_blocking_workers_on_cancel("PDF page jobs").await;
 }
 
-/// Write a page's hOCR into the EPUB sidecar's spool directory. `None` when
-/// the page has no text or there is no spool directory.
 async fn spool_hocr_page(
     processed_page: &ProcessedPage,
     hocr_spool_dir: Option<Arc<std::path::PathBuf>>,
@@ -4132,18 +3744,12 @@ async fn spool_hocr_page(
     }))
 }
 
-/// The image regions a planned page renders and encodes on their own: every
-/// image detection, except a near-full-page picture on a page with text,
-/// which stays in the base.
 fn planned_region_targets(
     detections: &[crate::engine::Detection],
     output_width: u32,
     output_height: u32,
     config: &PipelineConfig,
 ) -> Vec<exprim::RegionTarget> {
-    // JP2 regions render above device size so jp2lam does the downscale
-    // in linear light inside its rate loop; every other codec emits the
-    // crop as-is and renders at 1.
     let region_render_scale = if crate::pipeline::helper_functions::region_emits_jp2(
         *config.cover_format(),
         false,
@@ -4174,8 +3780,6 @@ fn planned_region_targets(
         .collect()
 }
 
-/// What the page jobs hand back for the document-wide outline, metadata and
-/// EPUB sidecar, in completion order.
 #[derive(Default)]
 struct CollectedPageText {
     hocr_pages: Vec<crate::pipeline::epub_pipeline::SpooledHocrPage>,
@@ -4198,9 +3802,6 @@ impl CollectedPageText {
     }
 }
 
-/// Run one page job per page, at most `page_concurrency` at once, and collect
-/// their text. A shutdown signal or a failed job aborts the remaining jobs and
-/// the writer.
 async fn drive_page_jobs<Job>(
     pages: std::ops::Range<usize>,
     page_concurrency: usize,
@@ -4247,8 +3848,6 @@ where
     Ok(collected)
 }
 
-/// The output of a joined page job. A failed or panicked job aborts the
-/// remaining jobs and the writer, and its error is returned.
 async fn finished_page_job(
     result: Option<Result<Result<PageOwnedJobOutput>, tokio::task::JoinError>>,
     jobs: &mut tokio::task::JoinSet<Result<PageOwnedJobOutput>>,
@@ -4348,10 +3947,6 @@ async fn run_page_owned_job(
         .await?
     };
     checkpoint(&cancellation, "after render")?;
-    // The pre-admission charge used configured/native sizes; top up when the
-    // actual page is bigger (unknown native size, wider aspect). The planned
-    // path works at output resolution — its analysis image is only the small
-    // inference input, so it must not size the top-up.
     let (actual_width, actual_height) = match &planned_pdf {
         Some(planned) => (planned.output_width, planned.output_height),
         None => (source_page.image.width(), source_page.image.height()),
@@ -4384,10 +3979,6 @@ async fn run_page_owned_job(
                 .unwrap_or_else(|_| (*high_res_image).clone()),
         )
     } else {
-        // Planned PDF analysis is already rendered with a bounded long edge.
-        // Pass its aspect-preserving surface directly to LayoutDetector; the
-        // detector performs the canonical 640x640 model resize itself. An
-        // extra square resize here loses low-contrast scanned illustrations.
         Arc::clone(&high_res_image)
     };
     let rendered = RenderedPageData {
@@ -4435,10 +4026,6 @@ async fn run_page_owned_job(
                 planned.output_height,
             );
             planned.plan.regions = if planned.preserved_mask.is_some() {
-                // The source mask identifies text precisely. Process the entire
-                // remaining continuous-tone plane with the selected image policy;
-                // adding layout-selected crops would duplicate content and make
-                // correctness depend on Paddle's labels.
                 Vec::new()
             } else {
                 planned_region_targets(
@@ -4448,12 +4035,8 @@ async fn run_page_owned_job(
                     &config,
                 )
             };
-            // A page whose ink is already one bit keeps it (its own mask, or
-            // JBIG2); truetyping traces only rendered scans.
             let glyph_session =
                 glyph_session.filter(|_| planned.page.bilevel_raster_height().is_none());
-            // Products render in stages inside: base, then the OCR surface
-            // only when slow OCR consumes it, then one region at a time.
             process_planned_pdf_products(
                 config,
                 session,
@@ -4481,7 +4064,6 @@ async fn run_page_owned_job(
         };
     checkpoint(&cancellation, "before writer handoff")?;
 
-    // Recognized words teach the glyph font which text its shapes stand for.
     if let (Some(session), Some(hocr)) =
         (text_session.as_ref(), processed_page.hocr_text.as_deref())
     {
@@ -4516,8 +4098,6 @@ async fn run_page_owned_job(
         quarter_turns: processed_page.quarter_turns,
     };
     let output_index = page.index;
-    // The raster reservation releases with this job; the encoded payload
-    // carries its own smaller reservation until the writer consumes it.
     let reservation = crate::pipeline::helper_functions::reserve_encoded_bytes(
         &encoded_budget,
         encoded_budget_mb,
@@ -4532,8 +4112,6 @@ async fn run_page_owned_job(
     Ok(PageOwnedJobOutput { hocr_page, toc })
 }
 
-/// The configuration with truetyping replaced by JBIG2 when the source's ink
-/// is already bilevel; unchanged otherwise.
 fn skip_truetyping_for_bilevel_source(
     config: Arc<PipelineConfig>,
     document_session: Option<&Arc<exprim::RenderSession>>,
@@ -4555,9 +4133,6 @@ fn skip_truetyping_for_bilevel_source(
     Ok(Arc::new(kept))
 }
 
-/// Extract the source's outline and metadata, send the outline to the writer
-/// remapped onto the output pages, and return the metadata and the remapped
-/// outline. A shutdown signal meanwhile cancels the job and aborts the writer.
 async fn forward_source_outline(
     session: Arc<exprim::RenderSession>,
     pages: std::ops::Range<usize>,
@@ -4605,8 +4180,6 @@ async fn forward_source_outline(
     Ok((metadata, source_outline))
 }
 
-/// Build the document's glyph fonts and send them to the writer, logging the
-/// glyph statistics. Nothing is sent when no glyph occurred.
 async fn send_glyph_fonts(
     session: &Arc<GlyphFontSession>,
     pdf_writer_handle: &crate::pipeline::helper_functions::PdfWriterHandle,
@@ -4634,8 +4207,6 @@ async fn send_glyph_fonts(
     )
     .await
     .map_err(|e| anyhow!("glyph font build task panicked: {}", e))??;
-    // Building the font folds duplicate clusters, so the distinct
-    // count is only final now.
     let (_, distinct, _, _) = session.stats();
     let bytes: usize = fonts.iter().map(|font| font.data.len()).sum();
     info_log!(
@@ -4649,8 +4220,6 @@ async fn send_glyph_fonts(
     Ok(())
 }
 
-/// Package the EPUB sidecar from the spooled hOCR pages. A shutdown signal
-/// meanwhile cancels the packaging and waits for its worker.
 async fn package_epub_sidecar(
     epub_path: std::path::PathBuf,
     hocr_pages: Vec<crate::pipeline::epub_pipeline::SpooledHocrPage>,
@@ -4698,8 +4267,6 @@ async fn package_epub_sidecar(
     Ok(())
 }
 
-/// The hidden spool directory, beside the output, that page jobs write their
-/// hOCR into for the EPUB sidecar.
 fn create_hocr_spool(output_path: &Path) -> Result<tempfile::TempDir> {
     let parent = output_path.parent().unwrap_or_else(|| Path::new("."));
     tempfile::Builder::new()
@@ -4708,8 +4275,6 @@ fn create_hocr_spool(output_path: &Path) -> Result<tempfile::TempDir> {
         .map_err(|error| anyhow!("failed to create hOCR spool directory: {error}"))
 }
 
-/// Build the synthesized table of contents and offer it to the writer when
-/// it has entries. Returns it.
 async fn offer_synthetic_outline(
     toc_candidates: Vec<crate::toc::TocCandidate>,
     toc_stats: &[crate::toc::PageTextStats],
@@ -4735,8 +4300,6 @@ async fn offer_synthetic_outline(
     Ok(synthetic_outline)
 }
 
-/// Await the document margin analysis unless a shutdown signal comes first;
-/// then cancel it and wait for its blocking workers.
 async fn margin_analysis_or_shutdown(
     analysis_future: impl std::future::Future<
         Output = Result<(DocumentMarginAnalysis, Vec<CachedDetections>)>,
@@ -4756,7 +4319,6 @@ async fn margin_analysis_or_shutdown(
     }
 }
 
-/// Fail with the signal's message when a shutdown signal is already queued.
 fn check_queued_shutdown(
     shutdown_rx: &mut tokio::sync::broadcast::Receiver<crate::ShutdownSignal>,
 ) -> Result<()> {
@@ -4804,7 +4366,6 @@ pub async fn create_and_run_pdf_source_pipeline(
         .await;
     }
 
-    // Reset standard dimensions at the start of each new document
     crate::pipeline::reset_standard_dimensions();
 
     let (config, inference_handle) =
@@ -4817,12 +4378,9 @@ pub async fn create_and_run_pdf_source_pipeline(
     let pipeline_config = PipelineRuntimeLimits::from_config(&config);
     init_encode_semaphore(pipeline_config.page_workers);
 
-    // Calculate pages to process
     let document_pages = source.page_count();
     let page_start = page_range.as_ref().map(|r| r.start).unwrap_or(0);
     let page_end = page_range.as_ref().map(|r| r.end).unwrap_or(document_pages);
-    // Saturate: an inverted range must not underflow into a huge page count
-    // (vec![None; total_pages] in the PDF writer would abort the process).
     let total_pages = page_end.saturating_sub(page_start);
     if total_pages == 0 {
         return Err(anyhow::anyhow!(
@@ -4832,13 +4390,6 @@ pub async fn create_and_run_pdf_source_pipeline(
     }
     let document_session = source.document_session();
 
-    // Truetyping redraws rendered ink as outlines. A book whose ink is
-    // already one bit (a JBIG2 or CCITT text layer, an MRC mask) is the
-    // original text at its own resolution: tracing it could only move its
-    // edges, and rendering it larger only invents them. Such a book keeps its
-    // text layer as the JBIG2 format would, at the height that was asked for.
-    // Pages are checked one by one as well (`page_ink_is_bilevel`), for a
-    // book that mixes scans with bilevel pages.
     let config = skip_truetyping_for_bilevel_source(
         config,
         document_session.as_ref(),
@@ -4846,8 +4397,6 @@ pub async fn create_and_run_pdf_source_pipeline(
         page_end,
     )?;
 
-    // Gate the GPU resize backend by document size: cold-start cost only pays
-    // back once we have enough pages to amortize device init.
     const MIN_PAGES_FOR_GPU_RESIZE: usize = 10;
     crate::resize::set_gpu_resize_enabled(total_pages >= MIN_PAGES_FOR_GPU_RESIZE);
 
@@ -4868,10 +4417,8 @@ pub async fn create_and_run_pdf_source_pipeline(
         info_log!("  - GPU inference sessions: {}", handle.session_count());
     }
 
-    // Check for cancellation before starting processing
     check_queued_shutdown(&mut shutdown_rx)?;
 
-    // Phase 1: Document-wide margin analysis (if margin mode is enabled)
     let needs_two_pass = matches!(
         config.margin_settings(),
         crate::margin::MarginSettings::StandardizeAndCenter
@@ -4880,16 +4427,12 @@ pub async fn create_and_run_pdf_source_pipeline(
     let cancellation = exprim::CancellationToken::new();
     let _lifetime = crate::pipeline::helper_functions::PipelineLifetime(cancellation.clone());
 
-    // The page-memory semaphore is created before the margin pass so the
-    // low-resolution analysis obeys the same byte governor as the page jobs.
     let memory_budget_mb = crate::pipeline::source::page_memory_budget_mb();
     let memory_budget = Arc::new(Semaphore::new(memory_budget_mb));
     info_log!(
         "[PDF-Parallel] Memory admission budget: {} MiB",
         memory_budget_mb
     );
-    // Encoded payloads queued on the writer carry their own smaller
-    // reservation; it releases when the writer consumes the page.
     let encoded_budget_mb = crate::pipeline::helper_functions::encoded_budget_mb();
     let encoded_budget = Arc::new(Semaphore::new(encoded_budget_mb));
 
@@ -4914,16 +4457,13 @@ pub async fn create_and_run_pdf_source_pipeline(
         (None, Vec::new())
     };
 
-    // Check for cancellation after margin analysis
     check_queued_shutdown(&mut shutdown_rx)?;
 
-    // Create progress counters
     let layout_enabled = config.enable_layout_detection();
     let render_count = Arc::new(AtomicUsize::new(0));
     let detect_count = Arc::new(AtomicUsize::new(0));
     let encode_count = Arc::new(AtomicUsize::new(0));
 
-    // The writer channel is the only stage channel left on the PDF path.
     let use_margin_label = !matches!(
         config.margin_settings(),
         crate::margin::MarginSettings::None
@@ -4949,8 +4489,6 @@ pub async fn create_and_run_pdf_source_pipeline(
     let detection_cache_arc = Arc::new(detection_cache);
     let analysis_width = if needs_two_pass { 640 } else { 0 };
     let margin_analysis_arc = margin_analysis.map(Arc::new);
-    // One glyph dictionary for the whole document: pages match against it as
-    // they finish (any order) and the font is emitted once at finalize.
     let glyph_session = (config.text_format() == crate::pipeline::config::TRUETYPING)
         .then(|| Arc::new(GlyphFontSession::new()));
     let collected = drive_page_jobs(
@@ -4999,7 +4537,6 @@ pub async fn create_and_run_pdf_source_pipeline(
     } = collected;
     info_log!("[PDF-Parallel] Page-owned jobs complete");
 
-    // Await extraction so writer finalization cannot race bookmark delivery.
     let (source_metadata, source_outline) = match document_session {
         Some(session) => {
             forward_source_outline(
@@ -5015,8 +4552,6 @@ pub async fn create_and_run_pdf_source_pipeline(
         None => (exprim::DocumentMetadata::default(), Vec::new()),
     };
 
-    // The synthesized outline is offered, never imposed: the writer uses it only
-    // when the source document had no outline that survived remapping.
     let total_pages = page_end.saturating_sub(page_start);
     let synthetic_outline = offer_synthetic_outline(
         toc_candidates,
@@ -5092,7 +4627,6 @@ pub async fn create_and_run_pdf_parallel_pipeline(
     .await
 }
 
-// Re-export the original function name for compatibility
 pub use create_and_run_pdf_parallel_pipeline as create_and_run_pdf_tokio_pipeline;
 
 #[cfg(test)]
@@ -5239,10 +4773,6 @@ mod phase4_ocr_baseline_tests {
         assert_eq!(output.base.ocr_pixels().len(), 400 * 600);
     }
 
-    /// With the high-res raster retained, a JP2 image region is encoded from
-    /// that raster, but the stream must still be emitted at the device-space
-    /// region size: that is what the PDF XObject declares and what the reader
-    /// draws, so the high-res source must never leak into it.
     #[cfg(feature = "jp2-lam")]
     #[test]
     fn slow_ocr_jp2_region_is_encoded_from_high_res_at_device_size() {
@@ -5250,8 +4780,6 @@ mod phase4_ocr_baseline_tests {
         config.set_enable_layout_detection(true);
         config.set_enable_ocr(false);
         let config = Arc::new(config);
-        // A textured colour photo in the page's upper half (noise over a
-        // gradient), over a text page.
         let source = Arc::new(RgbImage::from_fn(800, 1200, |x, y| {
             if y < 560 {
                 let h = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 8;
@@ -5268,7 +4796,6 @@ mod phase4_ocr_baseline_tests {
             class_id: 0,
             class_name: None,
             confidence: 0.9,
-            // Device (400x600) space: the top 280 rows.
             bbox: [0.0, 0.0, 400.0, 280.0],
             category: crate::types::ContentCategory::Image,
             context: None,
@@ -5310,8 +4837,6 @@ mod phase4_ocr_baseline_tests {
             .expect("the image region was encoded");
         let (data, fmt) = result.encoded_data.as_ref().unwrap();
         assert_eq!(fmt, "jp2");
-        // Device-space region (page policy may grow the box), never the
-        // 800x1200 high-res crop.
         let region = (result.region_w, result.region_h);
         assert!(
             region.0 <= 400 && region.1 <= 600,
@@ -5445,10 +4970,6 @@ mod planned_products_tests {
     }
     use crate::pipeline::page_output_plan::{PagePlanInput, plan_page_output, region_target};
 
-    /// The staged planned path renders and consumes one product at a time:
-    /// base first, then one region render+encode with nothing else resident.
-    /// A blank fixture page with OCR, layout detection and auto-TOC off keeps
-    /// this free of GPU and OCR engines.
     #[tokio::test(flavor = "current_thread")]
     async fn staged_base_and_region_processing_on_blank_page() {
         let pdf_bytes = exprim::test_support::builder::multipage_classic(1);
@@ -5488,12 +5009,9 @@ mod planned_products_tests {
         .await
         .expect("process");
         assert_eq!((processed.width, processed.height), (150, 200));
-        // Base layer plus the one encoded region.
         assert_eq!(processed.elements.len(), 2);
     }
 
-    /// A one-page PDF filled with one strong colour, standing in for the
-    /// colour continuous-tone layer of a source MRC page.
     fn preserve_source_mrc_colour_pdf() -> Vec<u8> {
         let mut builder = exprim::test_support::builder::PdfBuilder::new();
         builder.add_object(1, "<</Type/Catalog/Pages 2 0 R>>");
@@ -5519,15 +5037,10 @@ mod planned_products_tests {
         config.set_target_height(200).expect("height");
         config.set_high_res_render_height(200).expect("render");
         config.set_page_mode(mode);
-        // As `--preserve` sets it (core/main.rs).
         config.set_keep_original_images(true);
         config
     }
 
-    /// Run the planned path on the colour fixture in `mode` with a synthetic
-    /// preserved source mask (one fully covered block in the middle), check
-    /// that the mask's bytes and globals reach the output unchanged, and
-    /// return the planned base format and the background element.
     async fn preserve_source_mrc_run(
         mode: crate::pipeline::config::PageMode,
     ) -> (exprim::RasterFormat, crate::accumulator::ContentType) {
@@ -5537,7 +5050,6 @@ mod planned_products_tests {
         );
         let page = session.compile(0).expect("compile");
         let config = Arc::new(preserve_source_mrc_config(mode));
-        // The decision `prepare_planned_pdf_page` makes.
         let plan = plan_page_output(
             &config,
             PagePlanInput {
@@ -5561,7 +5073,6 @@ mod planned_products_tests {
 
         let page_data: Arc<[u8]> = Arc::from(&b"source-jbig2-page-bytes"[..]);
         let global_data: Arc<[u8]> = Arc::from(&b"source-jbig2-globals"[..]);
-        // One block of full source-mask coverage in the middle of the page.
         let mut coverage = vec![0u8; 150 * 200];
         for y in 80..120 {
             coverage[y * 150 + 50..y * 150 + 100].fill(255);
@@ -5613,10 +5124,6 @@ mod planned_products_tests {
         (base_format, processed.elements[0].content.clone())
     }
 
-    /// Preserve mode on a page whose source JBIG2 `/SMask` passes through:
-    /// the planned base renders in colour, the background is an RGB JPX
-    /// whitened under the mask's coverage, and the source mask bytes and
-    /// globals reach the output unchanged.
     #[tokio::test(flavor = "current_thread")]
     async fn preserve_source_mrc_keeps_colour_background_and_source_mask_bytes() {
         let (base_format, background) =
@@ -5638,13 +5145,11 @@ mod planned_products_tests {
             let i = (y * width as usize + x) * 3;
             [rgb[i], rgb[i + 1], rgb[i + 2]]
         };
-        // Outside the mask the page keeps its colour...
         let [r, g, b] = pixel(10, 10);
         assert!(
             r > 180 && g < 90 && b < 90,
             "background lost its colour: {r},{g},{b}"
         );
-        // ...and under full coverage it is whitened.
         let [r, g, b] = pixel(75, 100);
         assert!(
             r > 200 && g > 200 && b > 200,
@@ -5652,9 +5157,6 @@ mod planned_products_tests {
         );
     }
 
-    /// Outside preservation mode the same page keeps its grey base and the
-    /// source mask still passes through: the colour base is preservation
-    /// mode's alone.
     #[tokio::test(flavor = "current_thread")]
     async fn preserve_source_mrc_grey_modes_keep_a_grey_base() {
         use crate::pipeline::config::PageMode;

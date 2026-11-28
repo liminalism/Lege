@@ -1,11 +1,5 @@
-//! Shared-resource registry: SharedResourceId -> ObjectId (JBIG2 globals,
-//! embedded OCR font graph, ToUnicode CMap, palettes). Content-hash upstream,
-//! never hash multi-MB buffers here.
-//!
-//! The identity of a shared resource is a `u64` computed *once upstream* (a
-//! content hash or a monotonic counter). The writer never re-hashes payloads;
-//! it maps the id to bytes registered with it, and writes each payload at most
-//! once — the first time an artifact references it.
+//! Resource ids are computed once upstream (content hash or counter); never hash multi-MB payloads
+//! here. Each payload is written at most once, when first referenced.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -15,8 +9,6 @@ use crate::serialize::write_u64;
 use crate::sink::{PdfSink, StreamBody};
 use crate::types::{ObjectId, Result, WriteError};
 
-/// A stable identity for a shared, immutable resource. Computed upstream (the
-/// encoder or scheduler), never derived here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SharedResourceId(pub u64);
 
@@ -26,7 +18,6 @@ struct Entry {
     written: Option<ObjectId>,
 }
 
-/// Maps shared-resource ids to their bytes and (lazily) their written object.
 #[derive(Debug, Default)]
 pub struct ResourceRegistry {
     entries: HashMap<u64, Entry>,
@@ -39,8 +30,7 @@ impl ResourceRegistry {
         }
     }
 
-    /// Register a resource's bytes under its id. Re-registering the same id is
-    /// a no-op (first registration wins); the id is assumed content-stable.
+    // First registration wins; the id is assumed content-stable.
     pub fn register(&mut self, id: SharedResourceId, bytes: Arc<[u8]>) {
         self.entries.entry(id.0).or_insert(Entry {
             bytes,
@@ -48,9 +38,6 @@ impl ResourceRegistry {
         });
     }
 
-    /// Ensure the resource is written to the sink, returning its object id.
-    /// Writes a bare `<< /Length n >>` stream (no filter) — the shape JBIG2
-    /// globals use — exactly once, and returns the same id on later calls.
     pub fn ensure_written<W: Write>(
         &mut self,
         sink: &mut PdfSink<W>,
@@ -71,7 +58,6 @@ impl ResourceRegistry {
         dict.extend_from_slice(b">>");
         sink.write_stream(obj, &dict, &StreamBody::Shared(bytes))?;
 
-        // Record so a second reference reuses the object.
         if let Some(e) = self.entries.get_mut(&id.0) {
             e.written = Some(obj);
         }
@@ -96,7 +82,6 @@ mod tests {
 
         let bytes = sink.finish().unwrap();
         let text = String::from_utf8_lossy(&bytes);
-        // Exactly one globals stream object emitted.
         assert_eq!(text.matches("stream\nGLOBALS\nendstream").count(), 1);
         assert!(text.contains("<</Length 7>>"));
     }

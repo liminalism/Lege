@@ -30,11 +30,6 @@ impl PreparedGraph {
         Self::from_model_with_input_dims(model, None)
     }
 
-    /// Prepares a graph, optionally stamping the primary input's shape with
-    /// concrete dims. Dynamic-resolution models (paddle-deskew, sauvola) declare
-    /// symbolic H/W; injecting the page's real dims here lets the shape-plumbing
-    /// subgraph fold to constants so the graph compiles natively at that size —
-    /// no resize, no per-size prepared artifact.
     pub(crate) fn from_model_with_input_dims(
         model: &ModelProto,
         input_dims: Option<&[i64]>,
@@ -58,8 +53,6 @@ impl PreparedGraph {
             }
         }
 
-        // Stamp the concrete input shape over any symbolic dims. The primary
-        // input is the first graph input that is not an initializer.
         if let Some(dims) = input_dims {
             let initializer_names = graph
                 .get_initializer()
@@ -101,8 +94,6 @@ impl PreparedGraph {
             }
         }
 
-        // Run shape inference + shape-plumbing folding first so the folded nodes
-        // can be dropped from the executable graph and lowering below.
         let inference = infer_all_shapes(
             graph.get_node(),
             &annotated_shapes,
@@ -117,10 +108,6 @@ impl PreparedGraph {
             .map(|(_, node)| node)
             .collect::<Vec<_>>();
 
-        // Promote folded float constants that a kept (compute) op consumes as
-        // data into GPU initializers — e.g. sauvola's ConstantOfShape ones
-        // tensor feeding CumSum. Int64 folds are shape params, stripped at
-        // lowering, so they need no buffer.
         let kept_inputs = kept_nodes
             .iter()
             .flat_map(|node| node.get_input().iter())
@@ -189,11 +176,6 @@ impl PreparedGraph {
         })
     }
 
-    /// Runs the whole graph on the CPU reference executor with a real input,
-    /// returning the model output tensors. Intermediates are freed at their last
-    /// use to bound peak RAM. This is the production CPU path for models that run
-    /// better on CPU than GPU (heavy sauvola): whole-image, no resize, no VRAM
-    /// ceiling, and global statistics (instance norm) stay correct.
     pub(crate) fn run_cpu(
         &self,
         input: &crate::vision::reference::Tensor,
@@ -202,8 +184,6 @@ impl PreparedGraph {
 
         let input_name = self.inputs.first().context("graph has no input")?.clone();
 
-        // Last planned-op index that reads each value, so intermediates can be
-        // dropped once consumed. Graph outputs live to the end.
         let mut last_use = HashMap::<&str, usize>::new();
         for (index, op) in self.planned_ops.iter().enumerate() {
             for name in &op.inputs {
@@ -211,14 +191,10 @@ impl PreparedGraph {
             }
         }
 
-        // Computed values only; constants are borrowed from `self.constants`
-        // at lookup so the (potentially large) weight set is never cloned.
         let mut computed = HashMap::<String, Tensor>::new();
         computed.insert(input_name, input.clone());
 
         for (index, op) in self.planned_ops.iter().enumerate() {
-            // Borrow inputs by reference (no clone) and drop the borrow before
-            // mutating the tensor map.
             let outputs = {
                 let inputs = op
                     .inputs
@@ -236,8 +212,6 @@ impl PreparedGraph {
             for (name, tensor) in op.outputs.iter().zip(outputs) {
                 computed.insert(name.clone(), tensor);
             }
-            // Free computed inputs whose last use was this op and that are not
-            // graph outputs.
             for name in &op.inputs {
                 if last_use.get(name.as_str()) == Some(&index)
                     && !self.outputs.iter().any(|o| o == name)

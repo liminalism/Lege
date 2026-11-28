@@ -17,21 +17,18 @@ use pdf_forensics::{
     audit_bytes, post_signature_changes,
 };
 
-/// Audit `bytes` and require the report to satisfy the schema's own rules.
 fn audit(bytes: &[u8]) -> AuditReport {
     let report = audit_bytes(bytes, None);
     report.validate().unwrap();
     report
 }
 
-/// The single signature of a signed fixture.
 fn signature(report: &AuditReport) -> &SignatureFacts {
     let signatures = report.document.signatures.value().unwrap();
     assert_eq!(signatures.signatures.len(), 1);
     &signatures.signatures[0]
 }
 
-/// How many findings carry `code`.
 fn count_code(report: &AuditReport, code: &FindingCode) -> usize {
     report
         .findings
@@ -40,7 +37,6 @@ fn count_code(report: &AuditReport, code: &FindingCode) -> usize {
         .count()
 }
 
-/// The explanation of the first finding carrying `code`.
 fn explanation(report: &AuditReport, code: &FindingCode) -> String {
     report
         .findings
@@ -51,7 +47,6 @@ fn explanation(report: &AuditReport, code: &FindingCode) -> String {
         .clone()
 }
 
-/// No DocMDP/FieldMDP finding of either code.
 fn assert_docmdp_silent(report: &AuditReport) {
     assert_eq!(count_code(report, &POST_SIGNATURE_REVISION), 0);
     assert_eq!(count_code(report, &DOCMDP_POLICY_VIOLATION), 0);
@@ -70,7 +65,6 @@ fn docmdp_policy_parses_into_facts() {
     assert_eq!(policy.permission, Some(DocMdpPermission::FormFillAndSign));
     assert!(signature.fieldmdp.is_none());
 
-    // The JSON spelling of the policy facts is the consumer contract.
     let json: serde_json::Value = serde_json::to_value(&report).unwrap();
     let json_sig = &json["document"]["signatures"]["value"]["signatures"][0];
     assert_eq!(json_sig["docmdp"]["p"], 2);
@@ -83,8 +77,6 @@ fn permitted_form_fill_stays_silent() {
     let bytes = builder::signed_docmdp_p2_then_form_fill();
     let report = audit(&bytes);
 
-    // The silence is evaluated, not blind: the detector saw the redefined
-    // field and permitted it.
     let changes = post_signature_changes(&report.document, signature(&report));
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].revision, 1);
@@ -122,7 +114,6 @@ fn content_edit_emits_both_findings_with_exact_objects() {
     );
     assert!(violation.contains("page content"), "{violation}");
 
-    // The content edit is also a text change: the layers agree.
     assert!(
         report
             .findings
@@ -204,8 +195,6 @@ fn widget_fill_with_new_appearance_stays_silent() {
     let bytes = builder::signed_docmdp_p2_then_widget_fill();
     let report = audit(&bytes);
 
-    // Both the redefined widget and its regenerated appearance stream are
-    // form filling.
     let changes = post_signature_changes(&report.document, signature(&report));
     let objects: Vec<&str> = changes
         .iter()
@@ -315,8 +304,6 @@ fn unestablished_fieldmdp_lock_reports_without_claiming() {
 
 #[test]
 fn approval_signature_with_later_revision_stays_silent() {
-    // No DocMDP, no FieldMDP: later revisions are the ordinary approval
-    // workflow, and the policy detector has no policy to evaluate.
     let bytes = builder::signed_then_updated();
     let report = audit(&bytes);
 

@@ -1,18 +1,5 @@
-// src/margin.rs
-
-//! # Page Margin Processing Module
-//!
-//! Provides functionality to standardize and re-center the content of scanned pages
-//! based on layout detection results. This ensures a consistent and clean appearance
-//! on e-readers, eliminating the need for manual cropping and zooming.
-//!
-//! The two main features are:
-//! 1.  **Standardize and Center**: Creates a new page with standard dimensions (typically
-//!     from the cover page) and centers the original page's content within it,
-//!     creating uniform margins.
-//! 2.  **Crop and Resize**: Removes all margins by cropping the page to the content
-//!     area, then resizes it to a standard height, maximizing screen real estate on
-//!     e-readers.
+//! Margin standardization from layout detections: either centre the content on a standard page
+//! (typically the cover's size) with uniform margins, or crop to the content and resize to a standard height.
 
 use crate::engine::Detection;
 use crate::pipeline::policies::MarginCorrection;
@@ -20,7 +7,6 @@ use anyhow::{Result, anyhow};
 use image::{Rgb, RgbImage};
 use std::collections::HashMap;
 
-/// Input data for a single page when performing document-wide margin analysis.
 #[derive(Debug, Clone)]
 pub struct PageMarginInput {
     pub page_index: usize,
@@ -30,26 +16,19 @@ pub struct PageMarginInput {
     pub pixel_bounds: Option<ContentBounds>,
 }
 
-/// Defines the user's desired margin processing behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarginSettings {
-    /// Do not perform any margin adjustments.
     None,
-    /// Center content on a standard-sized canvas, creating uniform margins.
     StandardizeAndCenter,
-    /// Crop to content and resize to a standard height, removing all margins.
     CropAndResize,
 }
 
-/// Stores the standardized dimensions (width, height) for all pages in a document.
-/// This is typically derived from the first page (cover) to ensure consistency.
 #[derive(Debug, Clone, Copy)]
 pub struct StandardPageDimensions {
     pub width: u32,
     pub height: u32,
 }
 
-/// Represents the bounding box of all detected content on a single page.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ContentBounds {
     pub min_x: u32,
@@ -58,7 +37,6 @@ pub struct ContentBounds {
     pub max_y: u32,
 }
 
-/// Margin information for a single page
 #[derive(Debug, Clone)]
 pub struct PageMarginData {
     pub page_index: usize,
@@ -80,34 +58,23 @@ struct CropBoundsCandidate {
     bounds: ContentBounds,
 }
 
-/// Analysis results for the entire document's margins
 #[derive(Debug, Clone)]
 pub struct DocumentMarginAnalysis {
-    /// Per-page raw analysis data.
     pub pages: HashMap<usize, PageMarginData>,
-    /// The statistically robust baseline for content, calculated from stable pages.
     pub baseline_bounds: ContentBounds,
-    /// Uniform document crop rectangle, calculated from stable text pages.
     pub crop_bounds: ContentBounds,
-    /// The standard aspect ratio derived from the baseline bounds.
     pub standard_aspect_ratio: f32,
-    /// The final, effective margin setting to be used for processing.
     pub effective_margin_setting: MarginSettings,
-    /// An optional message explaining why the margin setting was changed (e.g., footnotes).
     pub setting_override_reason: Option<String>,
-    /// The resolution (width) at which analysis was performed
     pub analysis_width: u32,
-    /// The resolution (height) at which analysis was performed
     pub analysis_height: u32,
 }
 
 impl ContentBounds {
-    /// Returns the width of the content area.
     pub fn width(&self) -> u32 {
         self.max_x - self.min_x
     }
 
-    /// Returns the height of the content area.
     pub fn height(&self) -> u32 {
         self.max_y - self.min_y
     }
@@ -128,20 +95,6 @@ impl ContentBounds {
             && self.max_y >= other.max_y
     }
 
-    /// Scale bounds from one resolution to another
-    ///
-    /// This is critical for handling coordinate space transformations when margin analysis
-    /// is performed at a different resolution than processing (e.g., analysis at 640px,
-    /// processing at 1200px).
-    ///
-    /// # Arguments
-    /// * `from_width` - Original width resolution
-    /// * `from_height` - Original height resolution
-    /// * `to_width` - Target width resolution
-    /// * `to_height` - Target height resolution
-    ///
-    /// # Returns
-    /// A new `ContentBounds` scaled to the target resolution
     pub fn scale_to_resolution(
         &self,
         from_width: u32,
@@ -161,18 +114,6 @@ impl ContentBounds {
     }
 }
 
-/// Computes pixel-level content bounds for a page by binarizing it and analyzing the mask.
-///
-/// This is the primary method for margin detection when layout detection is disabled or
-/// produces no detections. It binarizes the input image using the provided config settings,
-/// then calculates content bounds from the resulting binary mask.
-///
-/// # Arguments
-/// * `image` - The high-resolution RGB page image
-/// * `config` - Pipeline configuration containing binarization settings
-///
-/// # Returns
-/// `Option<ContentBounds>` - The detected content bounds, or None if the page is blank
 pub fn compute_pixel_bounds_for_margin(
     image: &image::RgbImage,
     config: &crate::pipeline::config::PipelineConfig,
@@ -180,17 +121,6 @@ pub fn compute_pixel_bounds_for_margin(
     crate::pipeline::page_analysis::compute_pixel_bounds_for_margin(image, config)
 }
 
-/// Analyzes a set of detections to find the absolute outer bounds of the page content.
-///
-/// Iterates through all bounding boxes and finds the minimum and maximum x/y coordinates.
-///
-/// # Arguments
-/// * `detections`: A slice of `Detection` from the layout analysis.
-/// * `page_width`, `page_height`: The dimensions of the image the detections belong to.
-/// * `filter_for_cropping`: If true, filters out page numbers, headers, and footers
-///
-/// # Returns
-/// An `Option<ContentBounds>`. Returns `None` if no valid detections are found.
 pub fn calculate_content_bounds(
     detections: &[Detection],
     page_width: u32,
@@ -207,13 +137,11 @@ pub fn calculate_content_bounds(
     let mut max_y = 0;
 
     for det in detections {
-        // Use standardized label classification for margin calculation
         let classifier = &crate::types::LABEL_CLASSIFIER;
         if !classifier.should_include_in_margin_calc(det, filter_for_cropping) {
             continue;
         }
 
-        // Ensure bbox coordinates are within the page dimensions.
         let x1 = (det.bbox[0] as u32).min(page_width);
         let y1 = (det.bbox[1] as u32).min(page_height);
         let x2 = (det.bbox[2] as u32).min(page_width);
@@ -225,12 +153,10 @@ pub fn calculate_content_bounds(
         max_y = max_y.max(y2);
     }
 
-    // If bounds are still default, it means no valid detections were processed.
     if min_x == u32::MAX || max_x == 0 {
         return None;
     }
 
-    // Add a small padding to avoid cutting off edges of detections
     const PADDING: u32 = 5;
     min_x = min_x.saturating_sub(PADDING);
     min_y = min_y.saturating_sub(PADDING);
@@ -262,10 +188,6 @@ pub fn calculate_content_bounds(
     result
 }
 
-/// Calculates content bounds from a binary mask created from pixel analysis.
-///
-/// The mask is expected to be a flat array of length `width * height`
-/// where non-zero values mark foreground (content) pixels.
 pub fn calculate_content_bounds_from_binary_mask(
     mask: &[u8],
     width: u32,
@@ -357,8 +279,6 @@ pub fn calculate_content_bounds_from_binary_mask(
     })
 }
 
-/// Main dispatcher for margin processing.
-/// Takes an image and its content bounds, and applies the chosen margin strategy.
 pub fn process_page_margins(
     original_image: &RgbImage,
     bounds: &ContentBounds,
@@ -367,8 +287,6 @@ pub fn process_page_margins(
     target_width_for_resize: Option<u32>,
     target_height_for_resize: u32,
 ) -> Result<RgbImage> {
-    // Derive the target aspect ratio from explicit output dimensions when
-    // present, otherwise from the document-standard dimensions.
     let standard_aspect_ratio = target_aspect_ratio(
         standard_dims,
         target_width_for_resize,
@@ -395,18 +313,14 @@ pub fn process_page_margins(
             target_height_for_resize,
             standard_aspect_ratio,
         ),
-        MarginSettings::CropAndResize => {
-            // Enforce the document-wide standard aspect ratio by adjusting bounds before resize
-            crop_and_resize_with_standard_aspect_ratio(
-                original_image,
-                bounds,
-                standard_aspect_ratio,
-                target_width_for_resize,
-                target_height_for_resize,
-            )
-        }
+        MarginSettings::CropAndResize => crop_and_resize_with_standard_aspect_ratio(
+            original_image,
+            bounds,
+            standard_aspect_ratio,
+            target_width_for_resize,
+            target_height_for_resize,
+        ),
         MarginSettings::None => {
-            // Should not be called if settings are None, but we can gracefully return original.
             crate::debug_println!(
                 "MARGIN PROCESSING: No margin processing, returning original image"
             );
@@ -415,7 +329,6 @@ pub fn process_page_margins(
     }
 }
 
-/// Computes margin correction parameters for mapping coordinates from source to destination space.
 pub fn compute_margin_correction(
     original_bounds: &ContentBounds,
     settings: MarginSettings,
@@ -440,7 +353,6 @@ pub fn compute_margin_correction(
             let cw = original_bounds.width();
             let ch = original_bounds.height();
 
-            // Calculate scale and offset for standardize and center - use consistent f64 precision
             let sx = target_width as f64 / cw as f64;
             let sy = target_height_for_resize as f64 / ch as f64;
             let s = sx.min(sy);
@@ -449,14 +361,6 @@ pub fn compute_margin_correction(
             let offset_x = ((target_width as f64 - scaled_w) / 2.0).max(0.0);
             let offset_y = ((target_height_for_resize as f64 - scaled_h) / 2.0).max(0.0);
 
-            // The transformation from original bounds to final image:
-            // 1. Translate by -original_bounds.min_x, -original_bounds.min_y (to make content start at 0,0)
-            // 2. Scale by s
-            // 3. Translate by offset_x, offset_y
-            // So: final_x = (orig_x - min_x) * s + offset_x
-            //     final_y = (orig_y - min_y) * s + offset_y
-            // This is equivalent to: final_x = orig_x * s + (-min_x * s + offset_x)
-            //                        final_y = orig_y * s + (-min_y * s + offset_y)
             MarginCorrection::new(
                 (-(original_bounds.min_x as f64) * s + offset_x) as f32,
                 (-(original_bounds.min_y as f64) * s + offset_y) as f32,
@@ -465,7 +369,6 @@ pub fn compute_margin_correction(
             )
         }
         MarginSettings::CropAndResize => {
-            // Adjust bounds to enforce the standard aspect ratio
             let adjusted = adjust_bounds_to_standard_aspect_ratio(
                 original_bounds,
                 standard_aspect_ratio,
@@ -484,21 +387,13 @@ pub fn compute_margin_correction(
             let tx = -(adjusted.min_x as f64);
             let ty = -(adjusted.min_y as f64);
 
-            // The transformation is:
-            // 1. Translate by tx, ty (to move crop area to origin)
-            // 2. Scale by sx, sy
-            // So: final_x = (orig_x + tx) * sx
-            //     final_y = (orig_y + ty) * sy
-            // This is equivalent to: final_x = orig_x * sx + (tx * sx)
-            //                        final_y = orig_y * sy + (ty * sy)
             MarginCorrection::new((tx * sx) as f32, (ty * sy) as f32, sx as f32, sy as f32)
         }
         MarginSettings::None => MarginCorrection::default(),
     }
 }
 
-/// Transforms detection coordinates from the original image space to the new, adjusted image space.
-/// This is CRITICAL for ensuring subsequent processing (like image region extraction) works correctly.
+// Must mirror process_page_margins/compute_margin_correction exactly (bounds adjustment, per-step rounding).
 pub fn transform_detections(
     original_detections: &[Detection],
     original_bounds: &ContentBounds,
@@ -508,8 +403,6 @@ pub fn transform_detections(
     target_height_for_resize: u32,
     orig_image_dims: Option<(u32, u32)>,
 ) -> Vec<Detection> {
-    // Fully integer-safe mapping: compute integer scales and offsets using rounding
-    // and apply rounding at each step to keep bbox pixel-aligned with image operations.
     let mut new_detections = original_detections.to_vec();
 
     match settings {
@@ -517,7 +410,6 @@ pub fn transform_detections(
             let cw = original_bounds.width();
             let ch = original_bounds.height();
 
-            // Target canvas from standard aspect ratio and target height
             let standard_aspect_ratio = target_aspect_ratio(
                 standard_dims,
                 target_width_for_resize,
@@ -527,8 +419,6 @@ pub fn transform_detections(
             let target_w =
                 resolve_target_width(target_width_for_resize, target_h, standard_aspect_ratio);
 
-            // Use consistent floating-point precision for calculations
-            // Convert to f64 for calculations to maintain precision, then back to f32
             let sx = target_w as f64 / cw as f64;
             let sy = target_h as f64 / ch as f64;
             let s = sx.min(sy);
@@ -555,14 +445,12 @@ pub fn transform_detections(
             }
         }
         MarginSettings::CropAndResize => {
-            // Adjust bounds to enforce the standard aspect ratio, mirroring image processing path
             let standard_aspect_ratio = target_aspect_ratio(
                 standard_dims,
                 target_width_for_resize,
                 target_height_for_resize,
             );
 
-            // We cannot clamp without image size here; assume processing used the same adjusted bounds
             let adjusted = adjust_bounds_to_standard_aspect_ratio(
                 original_bounds,
                 standard_aspect_ratio,
@@ -575,7 +463,6 @@ pub fn transform_detections(
                 return new_detections;
             }
 
-            // Final size
             let target_w = resolve_target_width(
                 target_width_for_resize,
                 target_height_for_resize,
@@ -598,7 +485,6 @@ pub fn transform_detections(
                 let nx2 = (x2 * sx).round();
                 let ny2 = (y2 * sy).round();
 
-                // Ensure the transformed coordinates are within the bounds of the new image
                 let target_w_f64 = target_w as f64;
                 let target_h_f64 = target_height_for_resize as f64;
 
@@ -608,16 +494,12 @@ pub fn transform_detections(
                 det.bbox[3] = ny2.max(1.0).min(target_h_f64) as f32;
             }
         }
-        MarginSettings::None => {
-            // No transformation needed.
-        }
+        MarginSettings::None => {}
     }
 
     new_detections
 }
 
-/// Analyzes margins across all pages of a document to establish baseline margins
-/// and detect edge cases like blank pages, handwriting in margins, etc.
 pub fn analyze_document_margins(
     all_page_data: &[PageMarginInput],
     config: &crate::pipeline::config::PipelineConfig,
@@ -628,12 +510,9 @@ pub fn analyze_document_margins(
     let mut baseline_candidates = Vec::new();
     let mut fallback_baseline_candidates = Vec::new();
 
-    // First pass: analyze each page individually
     for page_input in all_page_data {
         let (page_margin_data, baseline_page_data) = analyze_single_page_margins(page_input);
 
-        // Prefer pages after the front matter, but keep an early-page fallback for
-        // short documents or selected page ranges.
         if should_use_page_for_baseline(&baseline_page_data) {
             if page_input.page_index >= 5 {
                 baseline_candidates.push(baseline_page_data.clone());
@@ -648,7 +527,6 @@ pub fn analyze_document_margins(
         baseline_candidates = fallback_baseline_candidates;
     }
 
-    // Calculate baseline margins from running average
     let mut baseline_bounds = calculate_robust_baseline_bounds(&baseline_candidates);
     if baseline_bounds.width() == 0 || baseline_bounds.height() == 0 {
         let mut widths: Vec<u32> = all_page_data
@@ -681,11 +559,9 @@ pub fn analyze_document_margins(
 
     let crop_bounds = calculate_uniform_crop_bounds(all_page_data, config, &baseline_bounds);
 
-    // Calculate standard aspect ratio for consistent cropping
     let standard_aspect_ratio =
         calculate_standard_aspect_ratio(&baseline_candidates, &baseline_bounds);
 
-    // Check for footnotes across all pages and determine effective margin setting
     let has_footnotes = detect_footnotes_in_document(all_page_data);
     let mut setting_override_reason = None;
     let effective_margin_setting = if has_footnotes
@@ -701,8 +577,6 @@ pub fn analyze_document_margins(
         original_margin_setting
     };
 
-    // Get median dimensions from all pages for resolution tracking
-    // This captures the resolution at which analysis was performed
     let (analysis_width, analysis_height) = if !all_page_data.is_empty() {
         let mut widths: Vec<u32> = all_page_data
             .iter()
@@ -721,7 +595,7 @@ pub fn analyze_document_margins(
             heights.get(heights.len() / 2).copied().unwrap_or(800),
         )
     } else {
-        (640, 800) // fallback default
+        (640, 800)
     };
 
     DocumentMarginAnalysis {
@@ -736,7 +610,6 @@ pub fn analyze_document_margins(
     }
 }
 
-/// Analyzes margins for a single page
 fn analyze_single_page_margins(page: &PageMarginInput) -> (PageMarginData, PageMarginData) {
     let detections = page.detections.clone();
 
@@ -748,10 +621,7 @@ fn analyze_single_page_margins(page: &PageMarginInput) -> (PageMarginData, PageM
     );
 
     let baseline_content_bounds = classification.content_bounds;
-    // In layout mode `pixel_bounds` contains only substantial residual ink not
-    // covered by a detection. In no-layout mode it is the complete ink bound.
-    // Keep this per-page safety union out of the document baseline so a rare
-    // illustration or dirty page cannot enlarge every page's crop.
+    // pixel_bounds joins this page only, never the document baseline, or one illustration widens every crop.
     let content_bounds = match (baseline_content_bounds, page.pixel_bounds) {
         (Some(layout), Some(pixel_guard)) if !page.detections.is_empty() => {
             Some(layout.union(&pixel_guard))
@@ -1137,10 +1007,9 @@ fn within_ratio(value: u32, reference: u32, tolerance: f32) -> bool {
     ratio >= 1.0 - tolerance && ratio <= 1.0 + tolerance
 }
 
-/// Calculates a robust baseline using median and IQR to reject outliers.
 fn calculate_robust_baseline_bounds(candidates: &[PageMarginData]) -> ContentBounds {
     if candidates.is_empty() {
-        return ContentBounds::default(); // No data, no bounds.
+        return ContentBounds::default();
     }
 
     let mut left_margins = Vec::new();
@@ -1161,19 +1030,16 @@ fn calculate_robust_baseline_bounds(candidates: &[PageMarginData]) -> ContentBou
         }
     }
 
-    // Filter outliers from each margin set using IQR.
     let stable_left = filter_outliers_iqr(left_margins);
     let stable_right = filter_outliers_iqr(right_margins);
     let stable_top = filter_outliers_iqr(top_margins);
     let stable_bottom = filter_outliers_iqr(bottom_margins);
 
-    // Calculate the average of the stable (non-outlier) margins.
     let avg_left = average_u32(&stable_left);
     let avg_right = average_u32(&stable_right);
     let avg_top = average_u32(&stable_top);
     let avg_bottom = average_u32(&stable_bottom);
 
-    // Use the median page dimension for consistency.
     let median_width = median_u32(widths);
     let median_height = median_u32(heights);
 
@@ -1185,29 +1051,26 @@ fn calculate_robust_baseline_bounds(candidates: &[PageMarginData]) -> ContentBou
     }
 }
 
-/// Detects footnotes across all pages in the document
 fn detect_footnotes_in_document(all_page_data: &[PageMarginInput]) -> bool {
     let classifier = &crate::types::LABEL_CLASSIFIER;
     for page in all_page_data {
         for detection in &page.detections {
             if classifier.is_footnote_label(detection) {
-                return true; // Found at least one footnote
+                return true;
             }
         }
     }
     false
 }
 
-/// Calculates standard aspect ratio for consistent cropping
 fn calculate_standard_aspect_ratio(
     baseline_candidates: &[PageMarginData],
     baseline_bounds: &ContentBounds,
 ) -> f32 {
     if baseline_candidates.is_empty() {
-        return 0.75; // Default aspect ratio (3:4)
+        return 0.75;
     }
 
-    // Calculate aspect ratio based on baseline content area
     let content_width = baseline_bounds.max_x - baseline_bounds.min_x;
     let content_height = baseline_bounds.max_y - baseline_bounds.min_y;
 
@@ -1218,10 +1081,6 @@ fn calculate_standard_aspect_ratio(
     content_width as f32 / content_height as f32
 }
 
-/// Applies the document-wide analysis to process a single page's image.
-///
-/// This function selects the correct content bounds for the page (either its own or the
-/// document baseline) and then calls the appropriate image transformation function.
 pub fn apply_margin_analysis_to_page(
     original_image: &RgbImage,
     page_index: usize,
@@ -1262,7 +1121,6 @@ pub fn apply_margin_analysis_to_page(
         )
     });
 
-    // Determine the effective bounds to use for processing this page.
     let (effective_bounds, effective_setting) =
         if analysis.effective_margin_setting == MarginSettings::CropAndResize {
             if page_data.is_blank || page_data.is_full_page_image {
@@ -1288,12 +1146,10 @@ pub fn apply_margin_analysis_to_page(
                 )
             }
         } else if page_data.is_blank || page_data.is_full_page_image {
-            // For blank/full-image pages, use the full page so they are not cropped.
             (full_page_bounds, analysis.effective_margin_setting)
         } else if let Some(bounds) = scaled_page_bounds {
             (bounds, analysis.effective_margin_setting)
         } else {
-            // No content detected, use baseline.
             (
                 analysis.baseline_bounds.scale_to_resolution(
                     analysis.analysis_width.max(1),
@@ -1316,7 +1172,6 @@ pub fn apply_margin_analysis_to_page(
             standard_dims
         };
 
-    // Dispatch to the core image processing functions.
     process_page_margins(
         original_image,
         &effective_bounds,
@@ -1327,7 +1182,6 @@ pub fn apply_margin_analysis_to_page(
     )
 }
 
-/// Crops and resizes while maintaining standard aspect ratio for consistency
 fn crop_and_resize_with_standard_aspect_ratio(
     original_image: &RgbImage,
     bounds: &ContentBounds,
@@ -1363,7 +1217,6 @@ fn crop_and_resize_with_standard_aspect_ratio(
         final_bounds.height()
     );
 
-    // Crop the content area from the original image using the final bounds
     let content_crop = image::imageops::crop_imm(
         original_image,
         final_bounds.min_x,
@@ -1372,7 +1225,6 @@ fn crop_and_resize_with_standard_aspect_ratio(
         final_bounds.height(),
     );
 
-    // Compute exact target dimensions from standard aspect ratio and height
     let target_width = resolve_target_width(target_width, target_height, standard_aspect_ratio);
     if target_width == 0 || target_height == 0 {
         return Err(anyhow!("Invalid target dimensions for resizing"));
@@ -1386,7 +1238,6 @@ fn crop_and_resize_with_standard_aspect_ratio(
         final_bounds.height()
     );
 
-    // Use hardware-accelerated resize (HLSL on Windows, CPU fallback)
     let (crop_width, crop_height) = (final_bounds.width(), final_bounds.height());
     let src_data = content_crop.to_image().into_raw();
 
@@ -1410,18 +1261,16 @@ fn crop_and_resize_with_standard_aspect_ratio(
         target_height
     );
 
-    // Create the final RgbImage from the resized data
     RgbImage::from_raw(target_width, target_height, dst_data)
         .ok_or_else(|| anyhow!("Failed to create final image from resized buffer"))
 }
 
-/// Adjusts content bounds to match the given standard aspect ratio, optionally clamping to image size
+// Crop mode shifts the expansion inside the image instead of clamping: a clamp leaves facing pages lopsided.
 fn adjust_bounds_to_standard_aspect_ratio(
     bounds: &ContentBounds,
     standard_aspect_ratio: f32,
     image_dims: Option<(u32, u32)>,
 ) -> ContentBounds {
-    // Calculate current crop dimensions
     let crop_width = bounds.width();
     let crop_height = bounds.height();
     if crop_width == 0 || crop_height == 0 {
@@ -1429,15 +1278,10 @@ fn adjust_bounds_to_standard_aspect_ratio(
     }
     let current_aspect_ratio = crop_width as f32 / crop_height as f32;
 
-    // Adjust bounds to match standard aspect ratio while preserving content. Crop mode
-    // may expand one axis to avoid slicing text, but it should shift that expansion
-    // inside the source image instead of relying on a final clamp that makes the crop
-    // visibly lopsided on facing-page scans.
     if let Some((img_w, img_h)) = image_dims {
         return if (current_aspect_ratio - standard_aspect_ratio).abs() < 0.01 {
             clamp_bounds_to_image(bounds, img_w, img_h)
         } else if current_aspect_ratio > standard_aspect_ratio {
-            // Too wide -> increase height.
             let needed_height = (crop_width as f32 / standard_aspect_ratio).round() as u32;
             let (min_y, max_y) =
                 expand_axis_to_length(bounds.min_y, bounds.max_y, needed_height, img_h);
@@ -1449,7 +1293,6 @@ fn adjust_bounds_to_standard_aspect_ratio(
                 max_y,
             }
         } else {
-            // Too tall -> increase width.
             let needed_width = (crop_height as f32 * standard_aspect_ratio).round() as u32;
             let (min_x, max_x) =
                 expand_axis_to_length(bounds.min_x, bounds.max_x, needed_width, img_w);
@@ -1466,7 +1309,6 @@ fn adjust_bounds_to_standard_aspect_ratio(
     if (current_aspect_ratio - standard_aspect_ratio).abs() < 0.01 {
         *bounds
     } else if current_aspect_ratio > standard_aspect_ratio {
-        // Too wide -> increase height
         let needed_height = (crop_width as f32 / standard_aspect_ratio).round() as u32;
         let height_increase = needed_height.saturating_sub(crop_height);
         let height_expand_per_side = height_increase / 2;
@@ -1477,7 +1319,6 @@ fn adjust_bounds_to_standard_aspect_ratio(
             max_y: bounds.max_y.saturating_add(height_expand_per_side),
         }
     } else {
-        // Too tall -> increase width
         let needed_width = (crop_height as f32 * standard_aspect_ratio).round() as u32;
         let width_increase = needed_width.saturating_sub(crop_width);
         let width_expand_per_side = width_increase / 2;
@@ -1531,9 +1372,6 @@ fn expand_axis_to_length(min: u32, max: u32, desired_len: u32, limit: u32) -> (u
     (new_min as u32, new_max as u32)
 }
 
-// --- Statistical Helper Functions ---
-
-/// Calculates the average of a slice of u32 values
 fn average_u32(data: &[u32]) -> u32 {
     if data.is_empty() {
         return 0;
@@ -1541,7 +1379,6 @@ fn average_u32(data: &[u32]) -> u32 {
     (data.iter().map(|&x| x as u64).sum::<u64>() / data.len() as u64) as u32
 }
 
-/// Calculates the median of a vector of u32 values
 fn median_u32(mut data: Vec<u32>) -> u32 {
     if data.is_empty() {
         return 0;
@@ -1565,11 +1402,8 @@ fn percentile_u32(data: &mut [u32], percentile: f32) -> u32 {
     data[idx.min(data.len() - 1)]
 }
 
-/// A robust statistical outlier filter using the Interquartile Range (IQR) method.
-/// This effectively ignores anomalous values, such as pages with heavy handwriting in margins.
 fn filter_outliers_iqr(mut data: Vec<u32>) -> Vec<u32> {
     if data.len() < 4 {
-        // Need enough data for quartiles.
         return data;
     }
     data.sort_unstable();
@@ -1577,7 +1411,6 @@ fn filter_outliers_iqr(mut data: Vec<u32>) -> Vec<u32> {
     let q3 = data[data.len() * 3 / 4];
     let iqr = q3.saturating_sub(q1) as f32;
 
-    // The standard definition of an outlier is anything outside 1.5 * IQR from the quartiles.
     let lower_bound = q1 as f32 - 1.5 * iqr;
     let upper_bound = q3 as f32 + 1.5 * iqr;
 
@@ -1607,9 +1440,6 @@ fn target_aspect_ratio(
     }
 }
 
-// --- Private Implementation Functions ---
-
-/// Creates a new canvas with target height and proportional width, centering the page's content.
 fn standardize_and_center_page(
     original_image: &RgbImage,
     bounds: &ContentBounds,
@@ -1617,7 +1447,6 @@ fn standardize_and_center_page(
     target_height: u32,
     standard_aspect_ratio: f32,
 ) -> Result<RgbImage> {
-    // Target canvas dimensions from cover-derived standard aspect ratio
     let target_width = resolve_target_width(target_width, target_height, standard_aspect_ratio);
     let target_height = target_height;
 
@@ -1634,10 +1463,8 @@ fn standardize_and_center_page(
         standard_aspect_ratio
     );
 
-    // Create a new blank (white) image with target dimensions
     let mut new_image = RgbImage::from_pixel(target_width, target_height, Rgb([255, 255, 255]));
 
-    // Crop the content area from the original image.
     let content_crop = image::imageops::crop_imm(
         original_image,
         bounds.min_x,
@@ -1647,7 +1474,6 @@ fn standardize_and_center_page(
     )
     .to_image();
 
-    // Compute scale to fit content within target canvas while preserving aspect ratio
     let (cw, ch) = (bounds.width(), bounds.height());
     let scale_x = target_width as f32 / cw as f32;
     let scale_y = target_height as f32 / ch as f32;
@@ -1666,7 +1492,6 @@ fn standardize_and_center_page(
         resized_h
     );
 
-    // Resize the content crop using hardware acceleration (HLSL on Windows, CPU fallback)
     let src_data = content_crop.into_raw();
 
     let params = crate::resize::ResizeParams {
@@ -1684,7 +1509,6 @@ fn standardize_and_center_page(
     let resized = RgbImage::from_raw(resized_w, resized_h, dst_data)
         .ok_or_else(|| anyhow!("Failed to create resized image for centering"))?;
 
-    // Center the resized content onto the new canvas
     let target_x = ((target_width as i64 - resized_w as i64) / 2).max(0);
     let target_y = ((target_height as i64 - resized_h as i64) / 2).max(0);
 

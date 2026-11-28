@@ -1,9 +1,5 @@
-//! Shared process-wide GPU context for Lege compute clients.
-//!
-//! Resize, binarization, vision inference, and renderer postprocessing must
-//! use this context rather than independently requesting adapters/devices.
-//! This keeps adapter selection and driver fallback behavior identical across
-//! Lege and avoids unstable concurrent Vulkan device creation.
+//! Process-wide GPU context: every compute path must use it rather than request its own device
+//! (identical adapter selection and fallback; concurrent Vulkan device creation is unstable).
 
 use std::sync::Arc;
 
@@ -11,7 +7,6 @@ use anyhow::Result;
 
 pub use wgpu;
 
-/// Stable adapter metadata used by automatic backend selection and telemetry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdapterInfo {
     pub name: Arc<str>,
@@ -21,7 +16,6 @@ pub struct AdapterInfo {
 }
 
 impl AdapterInfo {
-    /// Automatic compute paths run only on a discrete or integrated GPU.
     pub fn is_hardware_gpu(&self) -> bool {
         matches!(
             self.device_type,
@@ -30,7 +24,6 @@ impl AdapterInfo {
     }
 }
 
-/// Cloneable handle to Lege's single process-wide wgpu device and queue.
 #[derive(Clone)]
 pub struct SharedGpuContext {
     inner: crate::vision::runtime::device::GpuContext,
@@ -45,14 +38,10 @@ impl std::fmt::Debug for SharedGpuContext {
 }
 
 impl SharedGpuContext {
-    /// Initialize or clone the shared context using Lege's normal adapter
-    /// detection (`WGPU_BACKEND`, `WGPU_ADAPTER_NAME`, and
-    /// `WGPU_REQUIRE_REAL_GPU` are honored).
     pub fn get() -> Result<Self> {
         pollster::block_on(Self::get_async())
     }
 
-    /// Async form of [`SharedGpuContext::get`].
     pub async fn get_async() -> Result<Self> {
         Ok(Self {
             inner: crate::vision::runtime::device::GpuContext::shared().await?,
@@ -76,25 +65,19 @@ impl SharedGpuContext {
         }
     }
 
-    /// Whether the driver has reported this device lost.
     pub fn is_lost(&self) -> bool {
         self.inner.is_lost()
     }
 
-    /// Driver-provided loss reason, when available.
     pub fn device_loss_reason(&self) -> Option<Arc<str>> {
         self.inner.device_loss_reason()
     }
 
-    /// Wait for all work submitted before this call to complete.
     pub fn wait(&self) -> Result<()> {
         self.inner.wait()
     }
 
-    /// Wait for a specific queue submission to complete.
-    ///
-    /// Unlike [`Self::wait`], this does not turn later submissions from other
-    /// Lege GPU clients into an accidental dependency of the caller.
+    // Unlike `wait`, later submissions from other GPU clients do not become a dependency.
     pub fn wait_for_submission(&self, submission: wgpu::SubmissionIndex) -> Result<()> {
         self.inner.wait_for_submission(submission)
     }

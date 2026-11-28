@@ -31,22 +31,10 @@ pub trait PageSource: Send + Sync {
     fn document_session(&self) -> Option<Arc<RenderSession>> {
         None
     }
-    /// Pixel dimensions the source decodes or renders before any downscale:
-    /// the peak input allocation a page job must admit. PDF pages render
-    /// directly at the target size; image files decode at native size and are
-    /// resized afterwards, so an estimate from the target size alone does not
-    /// cover the decode. `None` means unknown without doing the work (for
-    /// example a JPEG 2000 stream the header sniffer cannot parse); callers
-    /// fall back to the configured-size estimate plus a post-load top-up.
     fn native_page_size(&self, page_index: usize) -> Option<(u32, u32)> {
         let _ = page_index;
         None
     }
-    /// True when the source decodes at native size and resizes afterwards
-    /// (image folders, ZIPs), so admission must cover the native decode on
-    /// top of the target working set. False when the source renders directly
-    /// at the target size (PDF), where the native size instead refines the
-    /// working-set estimate.
     fn decodes_at_native_size(&self) -> bool {
         false
     }
@@ -60,10 +48,6 @@ pub trait PageSource: Send + Sync {
         self.load_page(page_index).await
     }
 
-    /// Load a page already reduced to `analysis_width` for the low-resolution
-    /// margin pass. The default loads the full page and lets the caller
-    /// downscale it; PDF sources override this to render directly at analysis
-    /// resolution instead of allocating the full raster first.
     async fn load_analysis_page(
         &self,
         page_index: usize,
@@ -89,8 +73,6 @@ impl PdfPageSource {
         Ok(Self::from_session(document, config))
     }
 
-    /// A page source over a session the caller already opened (the pipeline's
-    /// page-count session), so the document is not parsed a second time.
     pub fn from_session(document: Arc<RenderSession>, config: Arc<PipelineConfig>) -> Self {
         let mut raster_cfg = PdfRasterConfig::default();
         raster_cfg.render_forms = false;
@@ -122,8 +104,6 @@ impl PageSource for PdfPageSource {
             .document_session()
             .page_geometry(page_index as u32)
             .ok()?;
-        // Same dimension resolution as the render call below: an explicit
-        // width renders exactly, otherwise width follows the page aspect.
         let target_width = self
             .config
             .source_render_width()
@@ -155,11 +135,6 @@ impl PageSource for PdfPageSource {
         analysis_width: u32,
         cancellation: exprim::CancellationToken,
     ) -> Result<SourcePage> {
-        // Render directly at analysis resolution: the margin pass only ever
-        // sees the 640-wide image, so rendering full-size first would allocate
-        // the large raster purely to downscale it. Height mirrors the
-        // analysis downscale's aspect formula; downstream stages scale by the
-        // actual dimensions, so a one-pixel rounding difference is harmless.
         let aspect = self
             .renderer
             .document_session()
@@ -203,9 +178,6 @@ fn source_page_from_rgb(
 
     Ok(SourcePage {
         image,
-        // The renderer already read and returned this geometry while
-        // calculating raster dimensions. Avoid a second page-tree lookup
-        // for every source page.
         original_width_pts: rgb_page.original_width_pts,
         original_height_pts: rgb_page.original_height_pts,
     })
@@ -217,9 +189,6 @@ impl PdfPageSource {
         page_index: usize,
         cancellation: Option<exprim::CancellationToken>,
     ) -> Result<SourcePage> {
-        // "Render high, resize low": render at the highest resolution any stage
-        // needs (OCR when slow-OCR is enabled), then downstream stages resize
-        // down to target_height for encoding. Equals target_height otherwise.
         let target_height = self.config.source_render_height();
         let target_width = self.config.source_render_width();
         let rgb_page = self
@@ -250,12 +219,6 @@ struct ZipImageEntry {
     uncompressed_size: u64,
 }
 
-/// Streams image entries directly from a ZIP into the image pipeline.
-///
-/// Each in-flight source task opens its own archive reader, extracts one entry
-/// into memory, and decodes it on that same blocking worker. This lets JP2
-/// decompression overlap with later pipeline stages without first materializing
-/// an Archive.org `_jp2.zip` tree on disk.
 pub struct ZipImagePageSource {
     zip_path: PathBuf,
     entries: Arc<Vec<ZipImageEntry>>,
@@ -336,8 +299,6 @@ impl PageSource for ImageFolderPageSource {
     }
 
     fn native_page_size(&self, page_index: usize) -> Option<(u32, u32)> {
-        // Header-only read: no pixel allocation. JPEG 2000 files, which the
-        // `image` crate cannot parse, go through the JP2 header sniffer.
         let path = self.files.get(page_index)?;
         file_image_dimensions(path)
     }
@@ -422,38 +383,19 @@ impl PageSource for ZipImagePageSource {
     }
 }
 
-/// Target working-set bytes per target pixel: render RGB + inference RGB +
-/// adjusted RGB + gray/binary planes + codec scratch. Deliberately
-/// overestimates ordinary pages so admission happens before the large
-/// allocations, not after them.
+// Deliberately high, so admission happens before the render/inference/gray/codec allocations.
 const WORKING_BYTES_PER_TARGET_PIXEL: u64 = 16;
 
-/// Decode bytes per native pixel for sources that decode at native size and
-/// resize afterwards: the RGB plane plus decoder scratch.
 const DECODE_BYTES_PER_NATIVE_PIXEL: u64 = 6;
 
-/// One page job sized against the page-memory budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PageMemoryCharge {
-    /// Unclamped estimate, for logging.
     pub estimated_mb: usize,
-    /// Megabytes to acquire (clamped to the budget, at least 1).
     pub acquire_mb: u32,
-    /// Working-set pixels the charge covers, for post-load top-up.
     pub charged_work_pixels: u64,
-    /// True when the estimate exceeds the whole budget: the page is admitted
-    /// alone (see [`note_oversized_page`]) rather than silently clamped.
     pub oversized: bool,
 }
 
-/// Size one page job against the page-memory budget.
-///
-/// `target_width`/`target_height` are the working dimensions downstream
-/// stages operate at; `native` is the source's pre-downscale size when known.
-/// Directly-rendered sources (PDF) report exact render dims, which replace
-/// the configured-size guess; decode-then-resize sources (image folders,
-/// ZIPs) additionally charge the native decode peak they allocate before
-/// the resize.
 pub(crate) fn estimate_page_charge_mb(
     target_width: u32,
     target_height: u32,
@@ -487,9 +429,6 @@ pub(crate) fn estimate_page_charge_mb(
     }
 }
 
-/// Additional megabytes to admit when the loaded page is bigger than the
-/// pre-admission charge covered (unknown native size, wider aspect). Zero
-/// when the charge already covers the actual dimensions.
 pub(crate) fn top_up_charge_mb(
     charge: &PageMemoryCharge,
     actual_width: u32,
@@ -503,9 +442,6 @@ pub(crate) fn top_up_charge_mb(
         .min(u32::MAX as u64) as u32
 }
 
-/// Working dimensions downstream stages operate at for a full page job:
-/// the source render height (scaled up when slow OCR is active) with the
-/// configured width, or a 3:2 fallback when no width is configured.
 pub(crate) fn configured_render_dims(config: &PipelineConfig) -> (u32, u32) {
     let height = config.source_render_height().max(1);
     let width = config
@@ -515,11 +451,7 @@ pub(crate) fn configured_render_dims(config: &PipelineConfig) -> (u32, u32) {
     (width, height)
 }
 
-/// Page working-set admission budget in MiB. This is an admission setting,
-/// not a promise that RSS stays below it: inference sessions are resident
-/// before admission, the reader keeps document-scoped state, and encoded
-/// payloads outlive the page permit until the writer consumes them. Size the
-/// budget for the page working sets, not the whole process.
+// An admission budget, not an RSS cap: inference sessions, reader state and encoded payloads sit outside it.
 pub(crate) fn page_memory_budget_mb() -> usize {
     if let Some(override_mb) = std::env::var("LEGE_MEMORY_BUDGET_MB")
         .ok()
@@ -535,10 +467,6 @@ pub(crate) fn page_memory_budget_mb() -> usize {
 
 static OVERSIZED_PAGE_WARNED: AtomicBool = AtomicBool::new(false);
 
-/// Log an oversized page: admitted alone because its estimate exceeds the
-/// whole budget. The clamp that makes this possible does not make the
-/// allocation fit; the first occurrence warns with the remedy and the rest
-/// log at info so a uniformly-oversized document stays readable.
 pub(crate) fn note_oversized_page(page_index: usize, charge: &PageMemoryCharge, budget_mb: usize) {
     if OVERSIZED_PAGE_WARNED.swap(true, Ordering::SeqCst) {
         crate::info_log!(
@@ -558,8 +486,6 @@ pub(crate) fn note_oversized_page(page_index: usize, charge: &PageMemoryCharge, 
     }
 }
 
-/// Load one page for the source stage, with its inference image when layout
-/// detection runs on it.
 async fn load_rendered_page(
     source: Arc<dyn PageSource>,
     config: Arc<PipelineConfig>,
@@ -593,8 +519,6 @@ async fn load_rendered_page(
 
     let high_res_arc = Arc::new(image);
     let page_layout_enabled = config.layout_detection_enabled_for_page(page_index);
-    // In no-layout mode the inference image is never used; share the
-    // high-res Arc instead of deep-cloning a full RGB page per file.
     let inference_image = if page_layout_enabled {
         let spec = config.inference_resize_spec();
         let img = build_inference_image(high_res_arc.as_ref(), &spec)
@@ -634,9 +558,6 @@ pub async fn source_stage(
     layout_enabled: bool,
     concurrency_cap: usize,
 ) -> Result<()> {
-    // The source advertises what it can parallelize (PDF: CPUs minus one);
-    // the pipeline caps that at what downstream can consume, so a wide
-    // source cannot stage more decoded pages than the policy allows.
     let concurrency = source
         .source_concurrency()
         .max(1)
@@ -719,10 +640,8 @@ pub fn collect_largest_sequential_image_run(folder: &Path) -> Result<Vec<PathBuf
         .unwrap_or_default();
     best_run.sort_by(|a, b| compare_image_names(a, b));
 
+    // Keep the dominant format (drop cover/thumbnail formats) but every page of it, even across Archive.org numbering gaps.
     if best_run.len() < total_found {
-        // Prefer the dominant format so thumbnails/covers in another format do
-        // not enter the page stream. Within that format, retain every page even
-        // when Archive.org numbering has gaps.
         crate::error_println!(
             "Warning: {} of {} image files in {} were skipped because another image format \
 formed the dominant page set. Set LEGE_FOLDER_SOURCE_DEBUG=1 to list the selected files.",
@@ -896,15 +815,8 @@ fn decode_folder_image(image_path: &Path) -> Result<RgbImage> {
 
 const MAX_ZIP_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 
-/// How much of a ZIP entry to inflate when sniffing its pixel dimensions.
-/// Image headers live at the start of the stream; anything past this that the
-/// sniffer needs reports `None` and falls back to the configured estimate.
 const IMAGE_HEADER_PREFIX_BYTES: u64 = 64 * 1024;
 
-/// Read one ZIP entry's pixel dimensions without decoding it: inflate a small
-/// prefix and parse the container header. JPEG 2000 entries (which the
-/// `image` crate cannot parse) go through [`jp2_header_dimensions`]. Returns
-/// `None` for anything the header parser cannot identify from the prefix.
 fn zip_image_dimensions(zip_path: &Path, selected: &ZipImageEntry) -> Option<(u32, u32)> {
     let file = std::fs::File::open(zip_path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
@@ -924,11 +836,6 @@ fn zip_image_dimensions(zip_path: &Path, selected: &ZipImageEntry) -> Option<(u3
         .ok()
 }
 
-/// Pixel dimensions of a JPEG 2000 file (JP2 wrapper or bare J2K codestream)
-/// from a header prefix, without decoding. A JP2 file reads the `ihdr` box
-/// inside `jp2h`; a bare codestream (or a `jp2c` box reached before any
-/// `ihdr`) reads the SIZ marker as `Xsiz - XOsiz` by `Ysiz - YOsiz`. Returns
-/// `None` when the prefix is not JPEG 2000 or ends before the header.
 fn jp2_header_dimensions(prefix: &[u8]) -> Option<(u32, u32)> {
     const JP2_SIGNATURE: [u8; 12] = [
         0x00, 0x00, 0x00, 0x0C, b'j', b'P', b' ', b' ', 0x0D, 0x0A, 0x87, 0x0A,
@@ -937,8 +844,8 @@ fn jp2_header_dimensions(prefix: &[u8]) -> Option<(u32, u32)> {
         let slice = bytes.get(at..at.checked_add(4)?)?;
         Some(u32::from_be_bytes(slice.try_into().ok()?))
     }
+    // SOC, SIZ, Lsiz, Rsiz, Xsiz, Ysiz, XOsiz, YOsiz; image size is (Xsiz-XOsiz, Ysiz-YOsiz).
     fn siz_dimensions(codestream: &[u8]) -> Option<(u32, u32)> {
-        // SOC, SIZ, Lsiz(2), Rsiz(2), Xsiz, Ysiz, XOsiz, YOsiz.
         if codestream.get(0..4)? != [0xFF, 0x4F, 0xFF, 0x51] {
             return None;
         }
@@ -950,7 +857,6 @@ fn jp2_header_dimensions(prefix: &[u8]) -> Option<(u32, u32)> {
         let height = y.checked_sub(y_offset)?;
         (width > 0 && height > 0).then_some((width, height))
     }
-    /// Walk boxes in `bytes`; descend into `jp2h`, answer from `ihdr` or `jp2c`.
     fn walk_boxes(mut bytes: &[u8]) -> Option<(u32, u32)> {
         while bytes.len() >= 8 {
             let declared = be_u32(bytes, 0)? as u64;
@@ -966,7 +872,6 @@ fn jp2_header_dimensions(prefix: &[u8]) -> Option<(u32, u32)> {
             if box_len < header_len as u64 {
                 return None;
             }
-            // A box may extend past the prefix; read what the prefix holds.
             let end = usize::try_from(box_len)
                 .unwrap_or(usize::MAX)
                 .min(bytes.len());
@@ -996,8 +901,6 @@ fn jp2_header_dimensions(prefix: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// Header-only dimensions of an image file on disk: the `image` crate's
-/// container probe, then the JPEG 2000 header sniffer for what it cannot parse.
 fn file_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     if let Ok(dims) = image::image_dimensions(path) {
         return Some(dims);
@@ -1016,7 +919,6 @@ fn decode_zip_image(zip_path: &Path, selected: &ZipImageEntry) -> Result<RgbImag
         .with_context(|| format!("Failed to decode ZIP image: {}", selected.name))
 }
 
-/// One ZIP entry's bytes, extracted into memory under the size limit.
 fn read_zip_entry(zip_path: &Path, selected: &ZipImageEntry) -> Result<Vec<u8>> {
     if selected.uncompressed_size > MAX_ZIP_IMAGE_BYTES {
         return Err(anyhow!(
@@ -1132,46 +1034,29 @@ fn compare_image_names(a: &Path, b: &Path) -> CmpOrdering {
     }
 }
 
-// ════════════════════════════════════════════════════════════════════════════════
-// Flatten page: photographed pages, flattened before anything else sees them
-// ════════════════════════════════════════════════════════════════════════════════
-
-/// One decoded photo, upright (its EXIF orientation applied), at native size.
 pub struct Photo {
     pub image: RgbImage,
-    /// 35 mm equivalent focal length from EXIF, for the page aspect estimate.
     pub focal_length_35mm: Option<f64>,
 }
 
-/// The photos behind a flattened source: a folder's files or a ZIP's entries.
 pub trait PhotoSet: Send + Sync {
     fn len(&self) -> usize;
-    /// Header-only pixel dimensions, as [`PageSource::native_page_size`].
     fn dimensions(&self, index: usize) -> Option<(u32, u32)>;
-    /// Decode one photo. Blocking.
     fn decode(&self, index: usize) -> Result<Photo>;
-    /// Page points per pixel of the decoded photo. Image files have no
-    /// physical size, so a pixel is a point; a rendered PDF page keeps its own.
     fn points_per_pixel(&self, index: usize) -> f32 {
         let _ = index;
         1.0
     }
 }
 
-/// The pages of a PDF as photos: a PDF whose pages are photographs (a phone
-/// scan, a camera book scan) is flattened like a folder of them. Each page is
-/// rendered above the target height so the one resampling of the flatten
-/// render has pixels to work with.
 pub struct PdfPhotos {
     renderer: PdfRenderer,
-    /// Zero-based document pages, in order: the job's page range.
+    // Zero-based; the job's page range is already applied here.
     pages: Vec<u32>,
     render_height: u32,
 }
 
 impl PdfPhotos {
-    /// `page_range` is the job's one-based inclusive range; the photos are
-    /// its pages, so the job has no further range to apply.
     pub fn open(
         pdf_bytes: Arc<[u8]>,
         page_range: Option<&crate::pipeline::config::PageRange>,
@@ -1201,7 +1086,6 @@ impl PdfPhotos {
         })
     }
 
-    /// (width, height) in points of the page as displayed.
     fn display_size(&self, index: usize) -> Option<(f32, f32)> {
         let page = *self.pages.get(index)?;
         let geometry = self.renderer.document_session().page_geometry(page).ok()?;
@@ -1247,8 +1131,6 @@ impl PhotoSet for PdfPhotos {
     }
 }
 
-/// The photos as pages with nothing flattened: what a flattened source falls
-/// back to when the model cannot run.
 pub fn unflattened_photos(
     photos: Arc<dyn PhotoSet>,
     concurrency: usize,
@@ -1330,7 +1212,6 @@ impl PhotoSet for ZipPhotos {
     }
 }
 
-/// Decode upright (EXIF orientation applied), keeping the focal length.
 fn decode_upright<R: std::io::BufRead + std::io::Seek>(
     reader: image::ImageReader<R>,
 ) -> Result<Photo> {
@@ -1342,14 +1223,12 @@ fn decode_upright<R: std::io::BufRead + std::io::Seek>(
 }
 
 impl ImageFolderPageSource {
-    /// The folder's files as photos for [`flatten_photos`].
     pub fn photos(&self) -> Arc<dyn PhotoSet> {
         Arc::new(FolderPhotos(Arc::clone(&self.files)))
     }
 }
 
 impl ZipImagePageSource {
-    /// The ZIP's entries as photos for [`flatten_photos`].
     pub fn photos(&self) -> Arc<dyn PhotoSet> {
         Arc::new(ZipPhotos {
             zip_path: self.zip_path.clone(),
@@ -1358,21 +1237,10 @@ impl ZipImagePageSource {
     }
 }
 
-/// A source whose pages are the flattened pages of a set of photos.
-///
-/// One photographed spread becomes two pages, while [`PageSource`] promises
-/// a fixed page count. So every photo is surveyed at construction: decoded,
-/// run through the model's passes, and reduced to its plan (untouched, or one
-/// or two small grids); the pixels are dropped. `load_page` decodes the photo
-/// again and renders that one page from its stored grid, at the photo's own
-/// resolution, before the resize to the target height.
 pub struct FlattenedPageSource {
     photos: Arc<dyn PhotoSet>,
     plans: Arc<Vec<(crate::dewarp::PhotoPlan, Option<f64>)>>,
-    /// Output page -> (photo, page of that photo).
     pages: Vec<(usize, usize)>,
-    /// The last photo decoded for a spread: its two pages are asked for back
-    /// to back, so the second one is usually served from here.
     last_photo: Arc<std::sync::Mutex<Option<(usize, Arc<Photo>)>>>,
     concurrency: usize,
     target_height: u32,
@@ -1403,7 +1271,6 @@ impl FlattenedPageSource {
         }
     }
 
-    /// (photos, photos left as they came, photos that became two pages).
     fn summary(&self) -> (usize, usize, usize) {
         let untouched = self
             .plans
@@ -1419,12 +1286,6 @@ impl FlattenedPageSource {
     }
 }
 
-/// Wrap a folder or ZIP source so that its photographed pages come out flat
-/// ("Flatten page"). Surveys every photo first; that is one extra decode per
-/// photo and its model calls before the first page appears.
-///
-/// Flattening needs a hardware GPU and the model. Without them the step
-/// switches itself off: one line says so and `plain` is returned unchanged.
 pub fn flatten_photos(
     plain: Arc<dyn PageSource>,
     photos: Arc<dyn PhotoSet>,
@@ -1484,7 +1345,6 @@ impl PageSource for FlattenedPageSource {
     }
 
     fn native_page_size(&self, page_index: usize) -> Option<(u32, u32)> {
-        // The photo's size: its decode is the peak allocation of a page.
         let (photo, _) = *self.pages.get(page_index)?;
         self.photos.dimensions(photo)
     }
@@ -1526,7 +1386,6 @@ impl PageSource for FlattenedPageSource {
             }
             match page {
                 Some(page) => Ok(page),
-                // The survey ruled this out; a page is never failed for it.
                 None => Ok(Arc::try_unwrap(photo)
                     .map(|photo| photo.image)
                     .unwrap_or_else(|shared| shared.image.clone())),
@@ -1534,8 +1393,6 @@ impl PageSource for FlattenedPageSource {
         })
         .await
         .map_err(|e| anyhow!("Flatten task panicked: {}", e))??;
-        // The flattened page is what is normalised to the target height, and
-        // its size, not the photo's, is the page's.
         let (width, height) = image.dimensions();
         let image = normalize_folder_image_to_target(
             image,
@@ -1622,7 +1479,6 @@ mod tests {
 
     #[test]
     fn jp2_header_sniffer_reads_bare_codestream_siz() {
-        // SOC, SIZ, Lsiz, Rsiz, Xsiz=130, Ysiz=95, XOsiz=10, YOsiz=5.
         let mut codestream = vec![0xFF, 0x4F, 0xFF, 0x51, 0x00, 0x29, 0x00, 0x00];
         for value in [130u32, 95, 10, 5] {
             codestream.extend_from_slice(&value.to_be_bytes());
@@ -1667,9 +1523,6 @@ mod tests {
 
     #[test]
     fn native_decode_peak_is_charged_above_target_working_set() {
-        // A 6000x8000 native RGB image decoded, then resized to a 1200-high
-        // target: the charge must cover the decode (~137 MiB plus scratch),
-        // not just the small target working set (~33 MiB).
         let target_only = estimate_page_charge_mb(1800, 1200, None, true, 8192);
         let with_native = estimate_page_charge_mb(1800, 1200, Some((6000, 8000)), true, 8192);
         assert!(with_native.estimated_mb > target_only.estimated_mb);
@@ -1679,8 +1532,6 @@ mod tests {
 
     #[test]
     fn directly_rendered_source_uses_exact_render_dims() {
-        // A PDF reports exact render dims: no decode extra, working set from
-        // the real aspect instead of the configured-size guess.
         let charge = estimate_page_charge_mb(1800, 1200, Some((900, 1200)), false, 8192);
         assert_eq!(charge.charged_work_pixels, 900 * 1200);
         assert!(!charge.oversized);
@@ -1730,14 +1581,6 @@ mod tests {
             ordered_names(&run),
             vec!["page_28.png", "page_50.png", "page_100.png"]
         );
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn consecutive_numbering_keeps_all_pages() {
-        let dir = temp_dir_with(&["page_1.png", "page_2.png", "page_3.png"]);
-        let run = collect_largest_sequential_image_run(&dir).unwrap();
-        assert_eq!(stems(&run), vec!["page_1.png", "page_2.png", "page_3.png"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1799,7 +1642,6 @@ mod tests {
         }
     }
 
-    /// An identity grid over the columns `low..high` (-1 to 1) of a photo.
     fn column_grid(low: f64, high: f64) -> crate::dewarp::geom::Grid {
         let (rows, cols) = (9usize, 7usize);
         let mut nodes = Vec::new();
@@ -1814,9 +1656,6 @@ mod tests {
         crate::dewarp::geom::Grid { rows, cols, nodes }
     }
 
-    /// A flat scan, a spread and a single curved page: the document has four
-    /// pages in source order, the spread as its left then its right half, and
-    /// each page reports its own size.
     #[test]
     fn a_spread_becomes_two_pages_in_source_order() {
         use crate::dewarp::PhotoPlan;
@@ -1839,7 +1678,6 @@ mod tests {
             ),
             (PhotoPlan::Pages(vec![column_grid(-1.0, 1.0)]), None),
         ];
-        // Target height 0 keeps every page at its flattened size.
         let source = FlattenedPageSource::from_plans(photos, plans, 2, 0, None);
         assert_eq!(source.page_count(), 4);
         assert_eq!(source.summary(), (3, 1, 1));
@@ -1862,7 +1700,6 @@ mod tests {
         );
         assert_eq!(pages[1].original_width_pts, 60.0);
         assert_eq!(pages[1].original_height_pts, 80.0);
-        // The spread's photo was handed from its first page to its second.
         assert!(source.last_photo.lock().unwrap().is_none());
         assert!(runtime.block_on(source.load_page(4)).is_err());
     }

@@ -29,35 +29,19 @@ pub struct PipelineConfig {
     pub language: String,
     pub render_dpi: u32,
     pub max_page_pixels: u64,
-    /// Ignore trustworthy embedded text and run OCR. Intended for evaluation
-    /// against a PDF's existing text layer; normal production runs leave this
-    /// disabled so native text is preserved.
     pub force_ocr: bool,
     pub scheduler: lege_ocr::backend::OcrSchedulerConfig,
     pub paddle_model_pack: Option<std::path::PathBuf>,
-    /// Native TensorRT PP-OCRv6 worker. `None` permits auto-discovery when the
-    /// backend is `auto` or `tensorrt-paddle`.
     pub tensorrt_paddle: Option<TensorRtPaddleConfig>,
-    /// Persistent page worker that forwards raster OCR to the Evidence broker.
     #[serde(default)]
     pub brokered_tensorrt: Option<BrokeredTensorRtConfig>,
     pub correction_mode: correction::CorrectionMode,
     pub correction_dictionary: Option<std::path::PathBuf>,
-    /// PP-DocLayout-M page layout. Enabled by default using the embedded
-    /// weights; `--no-layout` disables it, `--layout-model` overrides the
-    /// weights with an external prepared ONNX file.
     #[serde(default = "default_layout_enabled")]
     pub layout_enabled: bool,
-    /// External prepared PP-DocLayout ONNX weights. `None` uses the embedded
-    /// model. Part of the resumable configuration hash via file contents.
     #[serde(default)]
     pub layout_model: Option<std::path::PathBuf>,
-    /// Keep OCR text that falls inside illustration layout boxes (`image`,
-    /// `seal`, `chart`) as plain text instead of dropping it behind a figure
-    /// placeholder. Off for documents, where text in a photo is noise; on for
-    /// covers, where the detector often boxes the whole artwork, title
-    /// included, as one image. Omitted from the serialized configuration
-    /// while off, so existing resumable-job hashes are unchanged.
+    // Skipped in the serialized config while off, so existing resumable-job hashes are unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_figure_text: bool,
 }
@@ -134,23 +118,7 @@ pub enum BackendChoice {
     WinOcrLegacy,
 }
 
-/// Processes PDFs into `lege_docir` documents.
-///
-/// The OCR backend is started lazily, the first time a page actually needs
-/// OCR (or an OCR checkpoint has to be validated against it), so a document
-/// whose pages all carry trustworthy native text runs on a host with no OCR
-/// backend at all. The identity seam this creates is settled as follows:
-///
-/// - [`DocumentProcessor::configuration_hash`] identifies the *requested*
-///   configuration (the backend asked for, not the one `auto` resolves to),
-///   because it must be known before any job starts and must not depend on
-///   whether OCR ever ran.
-/// - The *resolved* backend is a per-page fact: OCR regions record it as
-///   their provenance provider. On resume, an OCR-derived checkpoint is reused
-///   only when that provider matches the live backend; otherwise the page is
-///   recomputed, so a resumed job never silently mixes OCR backends.
-/// - A document's manifest lists the OCR model identity and backend-selection
-///   warning only when the document contains OCR-derived pages.
+// configuration_hash names the requested backend; an OCR checkpoint is reused only if its provider matches the live one.
 pub struct DocumentProcessor {
     config: PipelineConfig,
     backend: std::sync::OnceLock<Result<LiveBackend, BackendInitFailure>>,
@@ -160,7 +128,6 @@ pub struct DocumentProcessor {
     layout_warning: Option<String>,
 }
 
-/// A started OCR backend and the facts that depend on how it was resolved.
 struct LiveBackend {
     backend: Box<dyn PageOcrBackend>,
     resolved: BackendChoice,
@@ -168,8 +135,6 @@ struct LiveBackend {
     selection_warning: Option<String>,
 }
 
-/// A cached initialization failure. Every page that needs OCR reports the
-/// same error rather than retrying a backend that already failed preflight.
 #[derive(Debug, Clone)]
 enum BackendInitFailure {
     Unavailable(&'static str),
@@ -206,8 +171,6 @@ impl std::fmt::Debug for DocumentProcessor {
 
 impl DocumentProcessor {
     pub fn new(config: PipelineConfig) -> Result<Self, PipelineError> {
-        // A static choice this build can never honour is rejected up front;
-        // host availability is only discovered when OCR is first needed.
         if config.backend == BackendChoice::WindowsAi {
             return Err(PipelineError::UnavailableBackend("windows-ai"));
         }
@@ -232,8 +195,6 @@ impl DocumentProcessor {
         })
     }
 
-    /// Start the OCR backend now if it has not started yet. Page processing
-    /// does this on demand; a preflight such as `doctor` calls it directly.
     pub fn initialize_backend(&self) -> Result<&'static str, PipelineError> {
         Ok(self.live_backend()?.backend.name())
     }
@@ -253,22 +214,18 @@ impl DocumentProcessor {
         Ok(self.live_backend()?.backend.as_ref())
     }
 
-    /// The backend the configuration asked for (`auto` stays `auto`).
     pub fn requested_backend(&self) -> BackendChoice {
         self.config.backend
     }
 
-    /// The backend `requested_backend` resolved to, once it has started.
     pub fn resolved_backend(&self) -> Option<BackendChoice> {
         self.started_backend().map(|live| live.resolved)
     }
 
-    /// The started backend's name; `None` while no page has needed OCR.
     pub fn resolved_backend_name(&self) -> Option<&'static str> {
         self.started_backend().map(|live| live.backend.name())
     }
 
-    /// Why `auto` chose a fallback, once the backend has started.
     pub fn backend_selection_warning(&self) -> Option<&str> {
         self.started_backend()
             .and_then(|live| live.selection_warning.as_deref())
@@ -286,9 +243,6 @@ impl DocumentProcessor {
         self.process_path_with_checkpoints(path, BTreeMap::new(), |_| Ok(()))
     }
 
-    /// Process a document while reusing validated zero-based page shards.
-    /// Newly computed pages are reported before document-level correction so
-    /// checkpoints remain independent of presentation text-view selection.
     pub fn process_path_with_checkpoints(
         &self,
         path: &Path,
@@ -317,12 +271,6 @@ impl DocumentProcessor {
         })
     }
 
-    /// Process one zero-based page of a PDF and nothing else.
-    ///
-    /// This is the per-page work `process_bytes` does: render, OCR or native
-    /// text, layout grouping, low-confidence retry. It skips the other pages
-    /// and the document-level correction pass. Tools that only need page
-    /// evidence (a cover page, say) use it.
     pub fn process_single_page(
         &self,
         bytes: Arc<[u8]>,
@@ -420,8 +368,6 @@ impl DocumentProcessor {
         Ok(document)
     }
 
-    /// Validate a checkpointed page and keep it, unless it is OCR evidence from
-    /// a backend other than the live one, which is recomputed.
     fn reuse_checkpoint_page(
         &self,
         session: &RenderSession,
@@ -453,10 +399,6 @@ impl DocumentProcessor {
         Ok(page)
     }
 
-    /// Group native words into layout boxes when layout is active. Returns
-    /// `None` when layout is disabled or has nothing to split, so the caller
-    /// keeps the single-region fast path. A detection failure also falls back
-    /// with a recorded warning instead of failing the page.
     fn layout_native_regions(
         &self,
         session: &RenderSession,
@@ -472,9 +414,7 @@ impl DocumentProcessor {
         if evidence.words.is_empty() {
             return Ok(None);
         }
-        // Layout needs a raster even though native text needs none; render at
-        // the same bounded resolution the OCR path uses so word bboxes (which
-        // `page_text_evidence` produced in this space) align with detections.
+        // Same bounded resolution as the OCR path, so word bboxes align with detections.
         let gray = if let Some(scan) = evidence.direct_scan.as_ref() {
             let decoded = image::load_from_memory(&scan.jpeg)
                 .map_err(|error| PipelineError::DirectScan(error.to_string()))?
@@ -551,8 +491,6 @@ impl DocumentProcessor {
         })
     }
 
-    /// Regions of a page whose native text is trusted, grouped by layout when
-    /// layout is active.
     fn native_page_content(
         &self,
         session: &RenderSession,
@@ -594,8 +532,6 @@ impl DocumentProcessor {
         })
     }
 
-    /// Regions of a page recognized by OCR. A direct scan is recognized at its
-    /// own (bounded) size, which replaces `width` and `height`.
     fn ocr_page_content(
         &self,
         session: &RenderSession,
@@ -693,8 +629,6 @@ impl DocumentProcessor {
                 warnings.push(format!(
                     "Applied {specialist_count} table/formula specialist region(s)"
                 ));
-                // The merge re-sorts regions; recompute the layout order
-                // over the final set when layout is active.
                 if self.layout.is_some() {
                     reading_order = Some(layout::reading_order(&regions, width));
                 }
@@ -713,8 +647,6 @@ impl DocumentProcessor {
     }
 }
 
-/// What a page's evidence became: where its text came from, its regions,
-/// their reading order when layout produced one, and page warnings.
 struct PageContent {
     source_kind: PageSourceKind,
     regions: Vec<Region>,
@@ -735,9 +667,7 @@ fn apply_lightweight_layout(document: &mut Document) {
     let mut edge_text = HashMap::<(bool, String), usize>::new();
     for page in &document.pages {
         for region in &page.regions {
-            // Layout detection already classified these; the heuristic must
-            // not relabel titles it found or mistake repeated "[image]"
-            // placeholders for running heads.
+            // Do not relabel layout titles or take repeated "[image]" placeholders for running heads.
             if layout::is_layout_classified(region)
                 || matches!(
                     region.kind,
@@ -1126,7 +1056,6 @@ fn merge_specialist_regions(
     *regions = kept;
 }
 
-/// Clones of the evidence blocks whose center lies inside `cell_bounds`.
 fn blocks_centered_in(evidence: &[(TextBlock, [f32; 4])], cell_bounds: [f32; 4]) -> Vec<TextBlock> {
     evidence
         .iter()
@@ -1323,9 +1252,6 @@ fn initialize_layout(
                 });
             (Some(engine), identity, None)
         }
-        // Layout is advisory: a page still yields OCR evidence without it, so
-        // a missing GPU or corrupt override degrades to the heuristic path
-        // with a recorded warning instead of failing the batch.
         Err(error) => (
             None,
             None,
@@ -1348,9 +1274,6 @@ fn auto_tensorrt_failure_action(nvidia_hardware_present: bool) -> AutoTensorRtFa
     }
 }
 
-/// Resolve and start the OCR backend, then derive the model identity from the
-/// resolved configuration (the TensorRT runtime `auto` discovered, the Paddle
-/// model pack it verified). Failures are flattened so they can be cached.
 fn start_backend(config: &PipelineConfig) -> Result<LiveBackend, BackendInitFailure> {
     let flatten = |error: PipelineError| match error {
         PipelineError::UnavailableBackend(name) => BackendInitFailure::Unavailable(name),
@@ -1403,7 +1326,6 @@ fn resolved_model_identity(
     Ok(from_pack.or_else(|| builtin_model_identity(config)))
 }
 
-/// Pages whose evidence came from the OCR backend rather than a text layer.
 fn is_ocr_derived(page: &Page) -> bool {
     matches!(
         page.source_kind,
@@ -1411,10 +1333,6 @@ fn is_ocr_derived(page: &Page) -> bool {
     )
 }
 
-/// An OCR checkpoint is reusable only if its text regions were recognized by
-/// the backend now running. Specialist regions (tables, formulas) carry their
-/// specialist's provider and are not compared; a page with no text regions
-/// has no backend-specific evidence to conflict with.
 fn checkpoint_matches_backend(page: &Page, backend_name: &str) -> bool {
     page.regions
         .iter()
@@ -1484,8 +1402,6 @@ fn initialize_backend(config: &PipelineConfig) -> Result<InitializedBackend, Pip
     }
 }
 
-/// `auto`: TensorRT OCR when its runtime is found and starts, otherwise the
-/// platform fallback (unless an NVIDIA driver makes TensorRT mandatory).
 fn initialize_auto_backend(config: &PipelineConfig) -> Result<InitializedBackend, PipelineError> {
     let nvidia_hardware_present = lege_ocr::engine_tensorrt::nvidia_hardware_present();
     let candidate = match config.tensorrt_paddle.clone() {
@@ -1738,15 +1654,11 @@ trailer\n<< /Size 4 /Root 1 0 R >>\n%%EOF\n";
     }
 
     #[test]
-    fn auto_fails_closed_when_an_nvidia_driver_is_present() {
+    fn auto_fails_closed_only_when_an_nvidia_driver_is_present() {
         assert_eq!(
             auto_tensorrt_failure_action(true),
             AutoTensorRtFailureAction::FailClosed
         );
-    }
-
-    #[test]
-    fn auto_allows_platform_fallback_without_an_nvidia_driver() {
         assert_eq!(
             auto_tensorrt_failure_action(false),
             AutoTensorRtFailureAction::UsePlatformFallback

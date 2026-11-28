@@ -1,10 +1,4 @@
-//! Recently opened projects, so a plain start (no arguments, or a
-//! double-click in Explorer) reopens the last one and the start screen can
-//! list the others.
-//!
-//! Stored per user: `%APPDATA%\liminal-annotator\recent.json` on Windows,
-//! `$XDG_CONFIG_HOME/liminal-annotator/recent.json` (or `~/.config/…`)
-//! elsewhere. `LIMINAL_ANNOTATOR_CONFIG_DIR` overrides the folder (tests).
+//! Recently opened projects, in the per-user config dir; `LIMINAL_ANNOTATOR_CONFIG_DIR` overrides it (tests).
 
 use std::path::{Path, PathBuf};
 
@@ -28,7 +22,6 @@ fn file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("recent.json"))
 }
 
-/// Recent project files, most recent first, that still exist.
 pub fn load() -> Vec<PathBuf> {
     let Some(f) = file() else {
         return Vec::new();
@@ -44,7 +37,6 @@ pub fn load() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Put `project` first. Failures are ignored: the list is a convenience.
 pub fn touch(project: &Path) {
     let Some(f) = file() else { return };
     let abs = std::path::absolute(project).unwrap_or_else(|_| project.to_path_buf());
@@ -64,7 +56,6 @@ pub fn touch(project: &Path) {
     }
 }
 
-/// Path equality as the file system sees it (case-insensitive on Windows).
 pub fn same(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()

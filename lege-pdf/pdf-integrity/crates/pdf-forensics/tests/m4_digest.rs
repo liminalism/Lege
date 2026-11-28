@@ -29,24 +29,20 @@ use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::SubjectPublicKeyInfoOwned;
 use x509_cert::time::Validity;
 
-/// Hex hole size for the `/Contents`: 8192 bytes of DER room, zero-padded.
 const CONTENTS_HEX_LEN: usize = 16384;
 
-/// Audit `bytes` and require the report to satisfy the schema's own rules.
 fn audit(bytes: &[u8]) -> AuditReport {
     let report = audit_bytes(bytes, None);
     report.validate().unwrap();
     report
 }
 
-/// The single signature of a signed fixture.
 fn signature(report: &AuditReport) -> &SignatureFacts {
     let signatures = report.document.signatures.value().unwrap();
     assert_eq!(signatures.signatures.len(), 1);
     &signatures.signatures[0]
 }
 
-/// Lowercase hex of bytes.
 fn hex_of(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -57,8 +53,6 @@ fn hex_of(bytes: &[u8]) -> String {
     out
 }
 
-/// One-page document with a `/FT /Sig` field whose `/V` carries a ByteRange
-/// placeholder and a `/Contents` hex hole: the shape a signer prepares.
 fn add_signed_body(builder: &mut PdfBuilder, contents_hex_len: usize) {
     builder.add_object(
         layout::CATALOG,
@@ -113,7 +107,6 @@ fn add_signed_body(builder: &mut PdfBuilder, contents_hex_len: usize) {
     );
 }
 
-/// Absolute span of the `/Contents` hex hole, brackets included.
 fn contents_hole(bytes: &[u8]) -> (usize, usize) {
     let open = bytes
         .windows(10)
@@ -128,7 +121,6 @@ fn contents_hole(bytes: &[u8]) -> (usize, usize) {
     (open, close)
 }
 
-/// Patch the ByteRange placeholder with `range`, zero-padded to ten digits.
 fn patch_range(bytes: &mut [u8], range: [u64; 4]) {
     let needle = "[0000000000 0000000000 0000000000 0000000000]";
     let at = bytes
@@ -143,8 +135,6 @@ fn patch_range(bytes: &mut [u8], range: [u64; 4]) {
     }
 }
 
-/// A signed one-page document with a real CMS: self-signed RSA-2048 cert,
-/// SHA-256 over the ByteRange, correct `/ByteRange`, CMS in `/Contents`.
 fn signed_real() -> Vec<u8> {
     let mut builder = PdfBuilder::new();
     add_signed_body(&mut builder, CONTENTS_HEX_LEN);
@@ -255,8 +245,6 @@ fn known_good_verifies_with_explicit_unevaluated_trust() {
     assert!(!crypto.timestamp_present);
     assert_eq!(crypto.timestamp_status, TimestampStatus::Unevaluated);
 
-    // The five statuses stay separate: no later revision, no policy finding,
-    // no digest finding — and the verdict follows from the pending inventory.
     assert!(post_signature_changes(&report.document, sig).is_empty());
     assert!(report.findings.is_empty());
     assert_eq!(report.disposition, Disposition::Inconclusive);

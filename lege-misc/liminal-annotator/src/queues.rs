@@ -22,16 +22,11 @@ pub enum QueueAction {
 }
 
 pub struct QueuePicker {
-    /// Each queue with its page count in the scope.
     pub entries: Vec<(Queue, i64)>,
     pub selected: usize,
-    /// The queue showing now (`None`: all pages / the command line's).
     pub current: Option<Queue>,
-    /// "Book X" or "All books".
     pub scope: String,
-    /// The comparison model's name, for the "only the model sees" row.
     pub model: String,
-    /// The share of the page the large-picture queue asks for.
     pub large_share: f64,
     hits: Vec<(Rect, usize)>,
     close: Option<Rect>,
@@ -68,7 +63,6 @@ impl QueuePicker {
         q.title(self.large_share)
     }
 
-    /// The key that opens row `i`: 1-9, 0, then A for the eleventh.
     fn row_key(i: usize) -> Option<String> {
         match i {
             0..=8 => Some((i + 1).to_string()),
@@ -86,7 +80,6 @@ impl QueuePicker {
         if n == 0 {
             return QueueAction::Close;
         }
-        // Digits by physical key, so they work on any layout: 1..9, then 0.
         let digit = ev
             .physical
             .strip_prefix("Digit")

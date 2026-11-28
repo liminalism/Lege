@@ -24,7 +24,6 @@ pub fn font_set() -> &'static FontSet {
 mod tests {
     use super::*;
 
-    /// Every non-ASCII character the UI draws. Tofu in the UI is a bug.
     pub const UI_GLYPHS: [char; 5] = ['…', '·', '×', '–', '—'];
 
     #[test]
@@ -36,7 +35,7 @@ mod tests {
             .filter(|&g| !face.covers(g))
             .collect();
         assert!(missing.is_empty(), "Noto Sans lacks {missing:?}");
-        // Known gaps: never use these in UI strings.
+        // Known gaps in Noto Sans: never use these in UI strings.
         for g in ['⇧', '−', '→'] {
             assert!(!face.covers(g), "{g:?} is now covered; the UI could use it");
         }

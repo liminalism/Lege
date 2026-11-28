@@ -1,9 +1,4 @@
-// Separable max-filter for background estimation.
-// Two entry points share the same bind group layout so a single BindGroupLayout works for both.
-//   main_h: horizontal pass  (reads u32-per-pixel gray_buf, writes u32-per-pixel bg_tmp)
-//   main_v: vertical pass    (reads u32-per-pixel bg_tmp,   writes u32-per-pixel bg)
-// Both inputs are 1 u32 per pixel (gray, 0..255) — gray_buf is produced by the
-// linearize pass; bg_tmp by main_h.
+// Separable max filter, main_h then main_v (one bind group layout); buffers hold 1 u32 per pixel, gray 0..255.
 
 struct BinarizeParams {
     width: u32, height: u32, mode: u32, invert_output: u32,
@@ -25,7 +20,6 @@ fn reflect_101(idx: i32, len: i32) -> i32 {
     return n;
 }
 
-// Both inputs are 1 u32 per pixel (gray, 0..255) — gray_buf for main_h, bg_tmp for main_v.
 fn read_gray(idx: u32) -> u32 {
     return bg_input[idx] & 255u;
 }

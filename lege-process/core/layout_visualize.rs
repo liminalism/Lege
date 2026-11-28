@@ -8,23 +8,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const CLASS_COLORS: &[Rgba<u8>] = &[
-    Rgba([255, 107, 107, 255]), // coral
-    Rgba([81, 207, 102, 255]),  // green
-    Rgba([77, 171, 247, 255]),  // sky blue
-    Rgba([255, 169, 77, 255]),  // orange
-    Rgba([177, 151, 252, 255]), // purple
-    Rgba([56, 217, 169, 255]),  // teal
-    Rgba([240, 101, 149, 255]), // rose
-    Rgba([255, 212, 59, 255]),  // yellow
-    Rgba([151, 117, 250, 255]), // indigo
-    Rgba([105, 219, 124, 255]), // light green
+    Rgba([255, 107, 107, 255]),
+    Rgba([81, 207, 102, 255]),
+    Rgba([77, 171, 247, 255]),
+    Rgba([255, 169, 77, 255]),
+    Rgba([177, 151, 252, 255]),
+    Rgba([56, 217, 169, 255]),
+    Rgba([240, 101, 149, 255]),
+    Rgba([255, 212, 59, 255]),
+    Rgba([151, 117, 250, 255]),
+    Rgba([105, 219, 124, 255]),
 ];
 
-/// Nearest-neighbour upscale for overlay labels: 3 gives a 15x21 pixel cell
-/// per character, which stays readable over a full-resolution page render.
 const LABEL_SCALE: u32 = 3;
 
-/// Set one pixel, skipping it when it falls outside the canvas.
 fn put_pixel_clipped(canvas: &mut RgbaImage, x: i32, y: i32, color: Rgba<u8>) {
     let w = canvas.width() as i32;
     let h = canvas.height() as i32;
@@ -47,319 +44,303 @@ fn draw_rect(canvas: &mut RgbaImage, x1: i32, y1: i32, x2: i32, y2: i32, color: 
     }
 }
 
-/// A 5x7 bitmap font covering printable ASCII (`0x20..=0x7F`).
-///
-/// Debug overlays previously rasterized their labels with `fontdue`, loading a
-/// TrueType face by probing nine hard-coded system paths. That made the label
-/// depend on the host having a font installed at one of those exact locations:
-/// on a container, a minimal server, or a Windows box with a non-standard
-/// Fonts directory, `load_font()` returned `None` and every label silently
-/// vanished from the visualization. Baking the glyphs in removes both the
-/// dependency and the failure mode -- the label always renders.
-///
-/// One entry per code point from `0x20` (space); each entry is seven rows of
-/// five columns, most significant of the low five bits leftmost. `0x7F` is a
-/// filled box used as the substitute glyph for anything out of range.
 const GLYPH_ROWS: usize = 7;
 const GLYPH_COLS: usize = 5;
+// Chars 0x20..=0x7E then 0x7F (filled box, substitute glyph); 7 rows, low 5 bits, MSB leftmost.
 const FONT_5X7: [[u8; GLYPH_ROWS]; 96] = [
-    /* SP  */ [
+    [
         0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000,
     ],
-    /* !   */ [
+    [
         0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100,
     ],
-    /* "   */ [
+    [
         0b01010, 0b01010, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000,
     ],
-    /* #   */ [
+    [
         0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010,
     ],
-    /* $   */ [
+    [
         0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100,
     ],
-    /* %   */ [
+    [
         0b11000, 0b11001, 0b00010, 0b00100, 0b01000, 0b10011, 0b00011,
     ],
-    /* &   */ [
+    [
         0b01100, 0b10010, 0b10100, 0b01000, 0b10101, 0b10010, 0b01101,
     ],
-    /* '   */ [
+    [
         0b00100, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000,
     ],
-    /* (   */ [
+    [
         0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
     ],
-    /* )   */ [
+    [
         0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
     ],
-    /* *   */ [
+    [
         0b00000, 0b10101, 0b01110, 0b11111, 0b01110, 0b10101, 0b00000,
     ],
-    /* +   */ [
+    [
         0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000,
     ],
-    /* ,   */ [
+    [
         0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00110, 0b00100,
     ],
-    /* -   */ [
+    [
         0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
     ],
-    /* .   */ [
+    [
         0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
     ],
-    /* /   */ [
+    [
         0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
     ],
-    /* 0   */ [
+    [
         0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
     ],
-    /* 1   */ [
+    [
         0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
     ],
-    /* 2   */ [
+    [
         0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
     ],
-    /* 3   */ [
+    [
         0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
     ],
-    /* 4   */ [
+    [
         0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
     ],
-    /* 5   */ [
+    [
         0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
     ],
-    /* 6   */ [
+    [
         0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
     ],
-    /* 7   */ [
+    [
         0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
     ],
-    /* 8   */ [
+    [
         0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
     ],
-    /* 9   */ [
+    [
         0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
     ],
-    /* :   */ [
+    [
         0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000,
     ],
-    /* ;   */ [
+    [
         0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b00100, 0b01000,
     ],
-    /* <   */ [
+    [
         0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010,
     ],
-    /* =   */ [
+    [
         0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000,
     ],
-    /* >   */ [
+    [
         0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000,
     ],
-    /* ?   */ [
+    [
         0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b00000, 0b00100,
     ],
-    /* @   */ [
+    [
         0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01110,
     ],
-    /* A   */ [
+    [
         0b00100, 0b01010, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001,
     ],
-    /* B   */ [
+    [
         0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
     ],
-    /* C   */ [
+    [
         0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
     ],
-    /* D   */ [
+    [
         0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100,
     ],
-    /* E   */ [
+    [
         0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
     ],
-    /* F   */ [
+    [
         0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
     ],
-    /* G   */ [
+    [
         0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111,
     ],
-    /* H   */ [
+    [
         0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
     ],
-    /* I   */ [
+    [
         0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
     ],
-    /* J   */ [
+    [
         0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100,
     ],
-    /* K   */ [
+    [
         0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
     ],
-    /* L   */ [
+    [
         0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
     ],
-    /* M   */ [
+    [
         0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
     ],
-    /* N   */ [
+    [
         0b10001, 0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001,
     ],
-    /* O   */ [
+    [
         0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
     ],
-    /* P   */ [
+    [
         0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
     ],
-    /* Q   */ [
+    [
         0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
     ],
-    /* R   */ [
+    [
         0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
     ],
-    /* S   */ [
+    [
         0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
     ],
-    /* T   */ [
+    [
         0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
     ],
-    /* U   */ [
+    [
         0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
     ],
-    /* V   */ [
+    [
         0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
     ],
-    /* W   */ [
+    [
         0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
     ],
-    /* X   */ [
+    [
         0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
     ],
-    /* Y   */ [
+    [
         0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
     ],
-    /* Z   */ [
+    [
         0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
     ],
-    /* [   */ [
+    [
         0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110,
     ],
-    /* \   */ [
+    [
         0b10000, 0b01000, 0b01000, 0b00100, 0b00010, 0b00010, 0b00001,
     ],
-    /* ]   */ [
+    [
         0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110,
     ],
-    /* ^   */ [
+    [
         0b00100, 0b01010, 0b10001, 0b00000, 0b00000, 0b00000, 0b00000,
     ],
-    /* _   */ [
+    [
         0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111,
     ],
-    /* `   */ [
+    [
         0b01000, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000,
     ],
-    /* a   */ [
+    [
         0b00000, 0b00000, 0b01110, 0b00001, 0b01111, 0b10001, 0b01111,
     ],
-    /* b   */ [
+    [
         0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b11110,
     ],
-    /* c   */ [
+    [
         0b00000, 0b00000, 0b01110, 0b10000, 0b10000, 0b10001, 0b01110,
     ],
-    /* d   */ [
+    [
         0b00001, 0b00001, 0b01111, 0b10001, 0b10001, 0b10001, 0b01111,
     ],
-    /* e   */ [
+    [
         0b00000, 0b00000, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110,
     ],
-    /* f   */ [
+    [
         0b00110, 0b01001, 0b01000, 0b11110, 0b01000, 0b01000, 0b01000,
     ],
-    /* g   */ [
+    [
         0b00000, 0b01111, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110,
     ],
-    /* h   */ [
+    [
         0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001,
     ],
-    /* i   */ [
+    [
         0b00100, 0b00000, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110,
     ],
-    /* j   */ [
+    [
         0b00010, 0b00000, 0b00110, 0b00010, 0b00010, 0b10010, 0b01100,
     ],
-    /* k   */ [
+    [
         0b10000, 0b10000, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010,
     ],
-    /* l   */ [
+    [
         0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
     ],
-    /* m   */ [
+    [
         0b00000, 0b00000, 0b11010, 0b10101, 0b10101, 0b10001, 0b10001,
     ],
-    /* n   */ [
+    [
         0b00000, 0b00000, 0b11110, 0b10001, 0b10001, 0b10001, 0b10001,
     ],
-    /* o   */ [
+    [
         0b00000, 0b00000, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110,
     ],
-    /* p   */ [
+    [
         0b00000, 0b00000, 0b11110, 0b10001, 0b11110, 0b10000, 0b10000,
     ],
-    /* q   */ [
+    [
         0b00000, 0b00000, 0b01111, 0b10001, 0b01111, 0b00001, 0b00001,
     ],
-    /* r   */ [
+    [
         0b00000, 0b00000, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000,
     ],
-    /* s   */ [
+    [
         0b00000, 0b00000, 0b01111, 0b10000, 0b01110, 0b00001, 0b11110,
     ],
-    /* t   */ [
+    [
         0b01000, 0b01000, 0b11110, 0b01000, 0b01000, 0b01001, 0b00110,
     ],
-    /* u   */ [
+    [
         0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b10001, 0b01111,
     ],
-    /* v   */ [
+    [
         0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
     ],
-    /* w   */ [
+    [
         0b00000, 0b00000, 0b10001, 0b10001, 0b10101, 0b10101, 0b01010,
     ],
-    /* x   */ [
+    [
         0b00000, 0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001,
     ],
-    /* y   */ [
+    [
         0b00000, 0b00000, 0b10001, 0b10001, 0b01111, 0b00001, 0b01110,
     ],
-    /* z   */ [
+    [
         0b00000, 0b00000, 0b11111, 0b00010, 0b00100, 0b01000, 0b11111,
     ],
-    /* {   */ [
+    [
         0b00011, 0b00100, 0b00100, 0b01000, 0b00100, 0b00100, 0b00011,
     ],
-    /* |   */ [
+    [
         0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
     ],
-    /* }   */ [
+    [
         0b11000, 0b00100, 0b00100, 0b00010, 0b00100, 0b00100, 0b11000,
     ],
-    /* ~   */ [
+    [
         0b00000, 0b01001, 0b10101, 0b10010, 0b00000, 0b00000, 0b00000,
     ],
-    /* DEL */ [
+    [
         0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111,
     ],
 ];
 
-/// Rows of a character's glyph, substituting the box glyph for anything
-/// outside printable ASCII (the overlay labels are ASCII, but detection class
-/// names come from model metadata and are not guaranteed to be).
 fn glyph_of(ch: char) -> &'static [u8; GLYPH_ROWS] {
     let index = match u32::from(ch) {
         code @ 0x20..=0x7E => (code - 0x20) as usize,
-        // 0x7F is the box; it is the last entry.
         _ => 95,
     };
     match FONT_5X7.get(index) {
@@ -368,23 +349,14 @@ fn glyph_of(ch: char) -> &'static [u8; GLYPH_ROWS] {
     }
 }
 
-/// Width in pixels of `text` rendered at `scale`, including inter-glyph gaps.
 fn text_width(text: &str, scale: u32) -> u32 {
     let glyphs = text.chars().count() as u32;
     if glyphs == 0 {
         return 0;
     }
-    // Each glyph is GLYPH_COLS wide with a one-column gap after all but the last.
     (glyphs * (GLYPH_COLS as u32 + 1) - 1) * scale
 }
 
-/// Blit `text` into `canvas` with its top-left corner at (`x`, `y`).
-///
-/// Nearest-neighbour upscaling by `scale` keeps the glyphs crisp; at scale 3
-/// a label is 15x21 pixels per character, which is legible against a page
-/// render without the antialiasing the old rasterizer provided. Pixels that
-/// fall outside the canvas are skipped rather than clamped, so a label near an
-/// edge is cropped instead of smeared.
 fn draw_label(canvas: &mut RgbaImage, text: &str, x: i32, y: i32, scale: u32, color: Rgba<u8>) {
     let scale = scale.max(1) as i32;
 
@@ -395,8 +367,6 @@ fn draw_label(canvas: &mut RgbaImage, text: &str, x: i32, y: i32, scale: u32, co
     }
 }
 
-/// Blit one glyph with its top-left corner at (`x`, `y`), each glyph pixel a
-/// `scale`-sized square, cropped at the canvas edges.
 fn draw_glyph(
     canvas: &mut RgbaImage,
     glyph: &[u8; GLYPH_ROWS],
@@ -407,7 +377,6 @@ fn draw_glyph(
 ) {
     for (row_index, row) in glyph.iter().enumerate() {
         for column in 0..GLYPH_COLS {
-            // Leftmost column is the most significant of the low five bits.
             if row & (1 << (GLYPH_COLS - 1 - column)) == 0 {
                 continue;
             }
@@ -418,7 +387,6 @@ fn draw_glyph(
     }
 }
 
-/// Fill the `size`-sided square at (`x0`, `y0`), skipping pixels outside the canvas.
 fn fill_square_clipped(canvas: &mut RgbaImage, x0: i32, y0: i32, size: i32, color: Rgba<u8>) {
     for dy in 0..size {
         for dx in 0..size {
@@ -455,8 +423,6 @@ fn draw_annotations(img: &RgbImage, detections: &[Detection]) -> RgbaImage {
 
         let class_name = crate::types::detection_label(det);
         let label = format!("{} ({:.0}%)", class_name, det.confidence * 100.0);
-        // Keep the label inside the canvas: the old code clamped only `y`, so
-        // a wide label on a box near the right margin ran off the image.
         let label_height = (GLYPH_ROWS as u32 * LABEL_SCALE) as i32;
         let label_y = (y1 - label_height - 2).max(0);
         let label_x = x1
@@ -480,8 +446,6 @@ pub fn run_layout_visualize_mode(
         .to_string_lossy()
         .to_string();
 
-    // Optional model override (e.g. the PP-DocLayout artifact) for A/B checks.
-    // When set, write to ./test-outputs so results are easy to find.
     let model_override = std::env::var("LEGE_LAYOUT_MODEL").ok();
 
     let now = chrono::Local::now();
@@ -537,7 +501,6 @@ pub fn run_layout_visualize_mode(
             &model_path
         }
     );
-    // Use LayoutEngine so visualize shows the boxes the pipeline works with.
     let mut detector = LayoutEngine::new(
         &model_path,
         LayoutEngineConfig::new(
@@ -606,7 +569,6 @@ pub fn run_layout_visualize_mode(
     Ok(())
 }
 
-/// Overlay DocLayout boxes on a single JPEG/PNG (or other raster) image.
 pub fn run_layout_visualize_image(image_path: PathBuf, target_height: u32) -> Result<()> {
     let img = load_and_scale_raster(&image_path, Some(target_height))?;
     let output_dir = dated_debug_dir(&image_path, "layout_vis");
@@ -623,11 +585,6 @@ pub fn run_layout_visualize_image(image_path: PathBuf, target_height: u32) -> Re
     Ok(())
 }
 
-/// Debug a single raster image: layout overlay plus a binarized PNG.
-///
-/// Height is optional. When omitted the native pixel size is used so a scan
-/// can be inspected without an extra resize. `--binarization heavy` / `--heavy`
-/// selects the ONNX Sauvola model.
 pub fn run_image_debug_mode(
     image_path: PathBuf,
     target_height: Option<u32>,
@@ -810,9 +767,6 @@ fn parse_page_range(range_str: &str, total_pages: usize) -> Result<Vec<usize>> {
 mod tests {
     use super::*;
 
-    /// The old rasterizer probed nine system font paths and drew nothing when
-    /// none existed. The baked-in font has no such failure mode: a label always
-    /// puts ink on the canvas, on any host.
     #[test]
     fn labels_render_without_any_system_font() {
         let mut canvas = RgbaImage::from_pixel(400, 40, Rgba([255, 255, 255, 255]));
@@ -834,13 +788,10 @@ mod tests {
     #[test]
     fn every_printable_ascii_has_a_distinct_glyph_slot() {
         assert_eq!(FONT_5X7.len(), 96);
-        // Space is blank; nothing else printable may be, or that character
-        // would silently disappear from a label.
         for code in 0x21u32..=0x7E {
             let ch = char::from_u32(code).unwrap_or(' ');
             let glyph = glyph_of(ch);
             assert!(glyph.iter().any(|row| *row != 0), "{ch:?} rasterizes blank");
-            // Only the low five bits are meaningful.
             assert!(glyph.iter().all(|row| *row < 0b100000), "{ch:?} overflows");
         }
         assert!(glyph_of(' ').iter().all(|row| *row == 0));
@@ -848,7 +799,6 @@ mod tests {
 
     #[test]
     fn out_of_range_characters_fall_back_to_the_box_glyph() {
-        // Class names come from model metadata and are not guaranteed ASCII.
         assert_eq!(glyph_of('\u{4e2d}'), glyph_of('\u{7f}'));
         assert_eq!(glyph_of('\u{1}'), glyph_of('\u{7f}'));
     }
@@ -856,9 +806,7 @@ mod tests {
     #[test]
     fn text_width_matches_what_draw_label_advances() {
         assert_eq!(text_width("", 3), 0);
-        // One glyph is GLYPH_COLS wide with no trailing gap.
         assert_eq!(text_width("A", 1), GLYPH_COLS as u32);
-        // Each further glyph adds a one-column gap plus its own width.
         assert_eq!(text_width("AB", 1), GLYPH_COLS as u32 * 2 + 1);
         assert_eq!(text_width("AB", 3), (GLYPH_COLS as u32 * 2 + 1) * 3);
     }
@@ -866,7 +814,6 @@ mod tests {
     #[test]
     fn drawing_outside_the_canvas_is_clipped_not_wrapped() {
         let mut canvas = RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255]));
-        // Far off every edge: must not panic and must not touch a pixel.
         draw_label(
             &mut canvas,
             "Wide label",

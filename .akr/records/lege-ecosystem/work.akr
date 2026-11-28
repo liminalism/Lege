@@ -1149,6 +1149,39 @@ record lege-ecosystem.work.auto-width-about-dialog/1 : work {
     }
 }
 
+record lege-ecosystem.work.comment-and-test-pruning-20261128/1 : work {
+    title "Prune comments and low-value tests so agent file reads cost fewer tokens"
+    state active
+    scope [
+        path "lege-android/**",
+        path "lege-document-ocr/**",
+        path "lege-gpu/**",
+        path "lege-misc/**",
+        path "lege-ocr/**",
+        path "lege-pdf/**",
+        path "lege-process/**",
+        path "lege-render-wgpu/**"
+    ]
+    intent """
+        The code is now developed mostly by agents, and last year's comments were written for human readers: they paraphrase code, narrate history and decorate sections, so every file read pays for them. Keep only what cannot be derived and would make an incorrect edit likely, keep short file-top history or usage notes, and drop tests that add no protection. Also fix the DjVu writer's misnamed failing page.
+        """
+    note """
+        AKR source-context features from the user's advice are deferred by the user; deleted comments are not turned into ledger records.
+        """
+    trace [
+        "Inventory: 16.4k of 176k Rust lines are comments (9.3%); glyphfont.rs, pdf_tokio_pipeline.rs, core/main.rs and pdf-forensics lead.",
+        "Built a string-aware stripper; a first version collapsed blank lines inside an SQL string literal, so blank-line cleanup was left to rustfmt.",
+        "Verified the stripper by Pygments token comparison over all 334 changed files (zero differences) and a clean workspace check on a probe worktree.",
+        "Clap doc comments are --help text, doctests run, and pdf-integrity sets missing_docs, so those doc comments are kept by rule.",
+        "Workers share one CARGO_TARGET_DIR with incremental off: the main debug target alone is 38 GB and the drive had 73 GB free.",
+        "The stripper kept only the keyword line of multi-line SAFETY and licence comments; workers restored the continuations and a run-integrity check over the merge found none left.",
+        "Deleting a comment inside a nested if re-arms clippy's collapsible_if; the three new sites were collapsed into let-chains rather than given their comments back.",
+        "lege-render-ffi keeps its pub docs because cbindgen copies them into the committed C header; pdf-integrity keeps one-line docs that missing_docs requires.",
+        "About 45 tests were deleted (constant, default, getter, smoke or duplicate tests) after checking each name against the ledger and Markdown docs; repetitive groups became table tests."
+    ]
+    author "dk"
+}
+
 record lege-ecosystem.work.component-level-parallelism/1 : work {
     title "26. Component-level parallelism"
     state abandoned

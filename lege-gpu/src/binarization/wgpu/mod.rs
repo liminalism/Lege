@@ -5,10 +5,6 @@ use crate::binarization::{
     BinarizationMode, BinarizationParams, BinarizeParamsStd140, GpuBinarizationError, Result,
 };
 
-// ---------------------------------------------------------------------------
-// GPU context
-// ---------------------------------------------------------------------------
-
 struct WgpuContext {
     shared: crate::vision::runtime::device::GpuContext,
     device: std::sync::Arc<wgpu::Device>,
@@ -32,35 +28,27 @@ impl WgpuContext {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Buffer set — compute/work buffers only; readback is managed separately.
-// ---------------------------------------------------------------------------
-
 struct WgpuBuffers {
     params: wgpu::Buffer,
 
-    // Image-sized — all 1 u32 per pixel (pixel_count * 4 bytes)
-    gpu_src: wgpu::Buffer,    // RGBA-packed input (R | G<<8 | B<<16 | A<<24)
-    gray_buf: wgpu::Buffer,   // gray output of linearize pass (consumed by all binarize shaders)
-    gpu_dst: wgpu::Buffer,    // u32-per-pixel binary output before packing
-    packed_dst: wgpu::Buffer, // ceil(pixel_count/4) × u32 — packed binary for readback
-    bg_tmp: wgpu::Buffer,     // bg_max_h output
-    bg: wgpu::Buffer,         // bg_max_v output
+    gpu_src: wgpu::Buffer,
+    gray_buf: wgpu::Buffer,
+    gpu_dst: wgpu::Buffer,
+    packed_dst: wgpu::Buffer,
+    bg_tmp: wgpu::Buffer,
+    bg: wgpu::Buffer,
 
-    // Padded-sized (padded_width × padded_height × element)
-    padded_gray: wgpu::Buffer, // u32
-    padded_sq: wgpu::Buffer,   // u32 (wrapping second-moment SAT; exact < 2^32)
+    padded_gray: wgpu::Buffer,
+    padded_sq: wgpu::Buffer,
 
-    // Integral-sized (integral_width × integral_height × element).
-    // row_prefix is one row shorter but uses the same allocation.
-    row_prefix: wgpu::Buffer,    // u32
-    row_prefix_sq: wgpu::Buffer, // u32
-    integral: wgpu::Buffer,      // u32
-    integral_sq: wgpu::Buffer,   // u32
+    row_prefix: wgpu::Buffer,
+    row_prefix_sq: wgpu::Buffer,
+    integral: wgpu::Buffer,
+    integral_sq: wgpu::Buffer,
 
-    img_bytes: usize, // capacity: gpu_src / gray_buf / gpu_dst / bg_tmp / bg (all 1 u32/px)
-    padded_bytes: usize, // capacity: padded_gray / padded_sq
-    integral_bytes: usize, // capacity: row_prefix / row_prefix_sq / integral / integral_sq
+    img_bytes: usize,
+    padded_bytes: usize,
+    integral_bytes: usize,
 }
 
 struct BinarizeBindGroups {
@@ -75,25 +63,17 @@ struct BinarizeBindGroups {
     pack: wgpu::BindGroup,
 }
 
-// ---------------------------------------------------------------------------
-// Main binarizer
-// ---------------------------------------------------------------------------
-
 pub struct WgpuBinarizer {
     ctx: WgpuContext,
 
-    // sRGB→linear LUT (256 f32 = 1024 bytes), uploaded once at construction.
     srgb_lut: wgpu::Buffer,
 
-    // Pre-pass: RGBA → linear-luma → sRGB gray (writes gray_buf consumed by everything below).
     linearize_pipeline: wgpu::ComputePipeline,
     linearize_bgl: wgpu::BindGroupLayout,
 
-    // Single-pass fixed-threshold pipeline (from existing binarize_adaptive.wgsl, mode=0).
     fixed_pipeline: wgpu::ComputePipeline,
     fixed_bgl: wgpu::BindGroupLayout,
 
-    // Multi-pass adaptive pipelines.
     build_padded_pipeline: wgpu::ComputePipeline,
     build_padded_bgl: wgpu::BindGroupLayout,
 
@@ -105,7 +85,7 @@ pub struct WgpuBinarizer {
 
     bg_max_h_pipeline: wgpu::ComputePipeline,
     bg_max_v_pipeline: wgpu::ComputePipeline,
-    bg_max_bgl: wgpu::BindGroupLayout, // shared by both bg_max pipelines
+    bg_max_bgl: wgpu::BindGroupLayout,
 
     final_pipeline: wgpu::ComputePipeline,
     final_bgl: wgpu::BindGroupLayout,
@@ -116,35 +96,22 @@ pub struct WgpuBinarizer {
     buffers: Option<WgpuBuffers>,
     bind_groups: Option<BinarizeBindGroups>,
 
-    // Readback buffer — sized independently so batch mode can hold N pages at once.
     readback: Option<wgpu::Buffer>,
     readback_cap: usize,
 
-    // Persistent CPU staging for RGB→RGBA expansion before write_buffer.
-    // Reused across pages to avoid per-page allocation.
     upload_staging: Vec<u8>,
 }
 
-/// Source pixel layout passed to the GPU binarizer.
 #[derive(Clone, Copy)]
 pub enum SourceFormat {
-    /// 1 byte per pixel — splatted to (G, G, G, 0) before upload so the linearize
-    /// pass produces a stable round-trip (gray in → gray out, since R=G=B implies
-    /// luma = LUT[gray] re-encoded ≈ identity within u8 quantization).
     Gray,
-    /// 3 bytes per pixel: [R, G, B, R, G, B, ...]. Padded to RGBA on upload.
     Rgb,
 }
-
-// ---------------------------------------------------------------------------
-// Helper: build a BindGroupLayout from a slice of (binding, read_only) pairs.
-// Binding 0 is always the params uniform; bindings 1..N are storage buffers.
-// ---------------------------------------------------------------------------
 
 fn make_bgl(
     device: &wgpu::Device,
     label: &str,
-    storage_bindings: &[(u32, bool)], // (binding index, read_only)
+    storage_bindings: &[(u32, bool)],
 ) -> wgpu::BindGroupLayout {
     let mut entries = vec![wgpu::BindGroupLayoutEntry {
         binding: 0,
@@ -214,7 +181,6 @@ impl WgpuBinarizer {
         let ctx = WgpuContext::new()?;
         let dev = &ctx.device;
 
-        // --- sRGB→linear LUT (constant, uploaded once) ---
         let lut_data = srgb_to_linear_lut();
         let srgb_lut = dev.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lege-wgpu-srgb-lut"),
@@ -225,7 +191,6 @@ impl WgpuBinarizer {
         ctx.queue
             .write_buffer(&srgb_lut, 0, bytemuck::cast_slice(&lut_data));
 
-        // --- Linearize pre-pass (RGBA → sRGB gray) ---
         let linearize_shader = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lege-wgpu-linearize-shader"),
             source: wgpu::ShaderSource::Wgsl(
@@ -245,7 +210,6 @@ impl WgpuBinarizer {
             "main",
         );
 
-        // --- Fixed threshold (existing single-pass shader) ---
         let fixed_shader = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lege-wgpu-fixed-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/binarize_adaptive.wgsl").into()),
@@ -254,7 +218,6 @@ impl WgpuBinarizer {
         let fixed_pipeline =
             make_pipeline(dev, "lege-wgpu-fixed", &fixed_bgl, &fixed_shader, "main");
 
-        // --- Build padded ---
         let bp_shader = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lege-wgpu-build-padded-shader"),
             source: wgpu::ShaderSource::Wgsl(
@@ -274,7 +237,6 @@ impl WgpuBinarizer {
             "main",
         );
 
-        // --- Integral rows ---
         let ir_shader = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lege-wgpu-integral-rows-shader"),
             source: wgpu::ShaderSource::Wgsl(
@@ -294,7 +256,6 @@ impl WgpuBinarizer {
             "main",
         );
 
-        // --- Integral cols ---
         let ic_shader = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lege-wgpu-integral-cols-shader"),
             source: wgpu::ShaderSource::Wgsl(
@@ -314,7 +275,6 @@ impl WgpuBinarizer {
             "main",
         );
 
-        // --- Background max (shared shader, two entry points) ---
         let bg_shader = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lege-wgpu-bg-max-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/adaptive_bg_max.wgsl").into()),
@@ -325,7 +285,6 @@ impl WgpuBinarizer {
         let bg_max_v_pipeline =
             make_pipeline(dev, "lege-wgpu-bg-max-v", &bg_max_bgl, &bg_shader, "main_v");
 
-        // --- Final adaptive pass ---
         let fin_shader = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lege-wgpu-final-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/adaptive_final.wgsl").into()),
@@ -337,7 +296,6 @@ impl WgpuBinarizer {
         );
         let final_pipeline = make_pipeline(dev, "lege-wgpu-final", &final_bgl, &fin_shader, "main");
 
-        // --- Pack output pass ---
         let pack_shader = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lege-wgpu-pack-shader"),
             source: wgpu::ShaderSource::Wgsl(
@@ -375,8 +333,6 @@ impl WgpuBinarizer {
         })
     }
 
-    /// Build RGBA bytes from input pixels and upload to gpu_src.
-    /// Reuses `self.upload_staging` to avoid per-call allocation.
     fn upload_source_pixels(&mut self, pixels: &[u8], pixel_count: usize, fmt: SourceFormat) {
         let rgba_bytes = pixel_count * 4;
         if self.upload_staging.len() < rgba_bytes {
@@ -384,8 +340,8 @@ impl WgpuBinarizer {
         }
         let dst = &mut self.upload_staging[..rgba_bytes];
         match fmt {
+            // Splat to (g,g,g,0): linearize round-trips gray to gray within 1 LSB.
             SourceFormat::Gray => {
-                // Splat gray → (g, g, g, 0). Linearize round-trips gray to gray ± 1 LSB.
                 dst.chunks_exact_mut(4)
                     .zip(pixels.iter())
                     .for_each(|(out, &g)| {
@@ -422,7 +378,6 @@ impl WgpuBinarizer {
         }
     }
 
-    /// Binarize with a callback that receives the mapped data directly, avoiding an extra copy.
     pub fn binarize_gray_raw_with<F, R>(
         &mut self,
         gray: &[u8],
@@ -439,9 +394,6 @@ impl WgpuBinarizer {
         }
     }
 
-    /// Binarize from RGB bytes (3 bytes/pixel). The GPU linearize pre-pass applies an
-    /// sRGB→linear LUT, computes BT.709 luma in linear space, and re-encodes to sRGB
-    /// gray — preserving perceptual contrast that integer luma drops.
     pub fn binarize_rgb_raw_with<F, R>(
         &mut self,
         rgb: &[u8],
@@ -540,16 +492,6 @@ impl WgpuBinarizer {
         self.with_readback_data(enc, pixel_count, f)
     }
 
-    // -----------------------------------------------------------------------
-    // Batch binarization: N pages, one poll, one map.
-    //
-    // Pages may have different sizes. Work buffers are sized to max page in the
-    // batch; the readback buffer grows to hold all packed results.
-    // wgpu flushes staged write_buffer data before each encoder's commands, so
-    // sequential write+submit pairs correctly deliver per-page params/src even
-    // though the same GPU buffer is reused.
-    // -----------------------------------------------------------------------
-
     pub fn binarize_batch(
         &mut self,
         pages: &[(&[u8], &BinarizationParams)],
@@ -558,7 +500,6 @@ impl WgpuBinarizer {
             return Ok(vec![]);
         }
 
-        // --- Pass 1: validate + compute buffer sizes and per-page readback offsets ---
         let mut max_img_bytes = 0usize;
         let mut max_padded_bytes = 0usize;
         let mut max_integral_bytes = 0usize;
@@ -568,7 +509,7 @@ impl WgpuBinarizer {
         for &(gray, params) in pages {
             params.validate_gray(gray)?;
             let px = params.width as usize * params.height as usize;
-            max_img_bytes = max_img_bytes.max(px); // u8 data: one byte per pixel
+            max_img_bytes = max_img_bytes.max(px);
 
             if params.mode == BinarizationMode::Adaptive {
                 let r = (params.adaptive.sauvola_window / 2) as usize;
@@ -590,11 +531,10 @@ impl WgpuBinarizer {
         }
         let total_rb = rb_cursor;
 
-        // --- Pass 2: allocate / grow buffers ---
         self.ensure_buffers(max_img_bytes, max_padded_bytes, max_integral_bytes)?;
         self.ensure_readback(total_rb)?;
 
-        // --- Pass 3: per-page write → encode → submit (no poll yet) ---
+        // wgpu flushes staged write_buffer data before each submit, so per-page params/src reuse one buffer safely.
         let mut last_submission = None;
         for (i, &(gray, params)) in pages.iter().enumerate() {
             let pixel_count = params.width as usize * params.height as usize;
@@ -660,9 +600,6 @@ impl WgpuBinarizer {
             }
         }
 
-        // --- Pass 4: map once, then wait only for this batch's final
-        // submission. Queue ordering guarantees all earlier page copies are
-        // complete without coupling the batch to unrelated later work.
         let rb = self.readback.as_ref().unwrap();
         let slice = rb.slice(0..total_rb as u64);
         let (tx, rx) = mpsc::channel();
@@ -700,10 +637,6 @@ impl WgpuBinarizer {
         Ok(results)
     }
 
-    // -----------------------------------------------------------------------
-    // Single-page paths (thin wrappers around the shared encoding helpers).
-    // -----------------------------------------------------------------------
-
     fn fixed_threshold(&mut self, gray: &[u8], params: &BinarizationParams) -> Result<Vec<u8>> {
         self.fixed_threshold_with(gray, params, |data| {
             let mut out = data.to_vec();
@@ -722,7 +655,7 @@ impl WgpuBinarizer {
         F: FnOnce(&[u8]) -> R,
     {
         let pixel_count = params.width as usize * params.height as usize;
-        let img_bytes = pixel_count; // u8 data: one byte per pixel
+        let img_bytes = pixel_count;
 
         self.ensure_buffers(img_bytes, 0, 0)?;
 
@@ -773,7 +706,7 @@ impl WgpuBinarizer {
         }
 
         let pixel_count = w * h;
-        let img_bytes = pixel_count; // u8 data: one byte per pixel
+        let img_bytes = pixel_count;
         let padded_bytes = pw * ph * size_of::<u32>();
         let integral_bytes = iw * ih * size_of::<u32>();
 
@@ -798,13 +731,6 @@ impl WgpuBinarizer {
         self.with_readback_data(enc, pixel_count, f)
     }
 
-    // -----------------------------------------------------------------------
-    // Pass-encoding helpers — take &self so they can be called while buffers
-    // are also borrowed, and produce no side effects beyond filling the encoder.
-    // -----------------------------------------------------------------------
-
-    // Pre-pass: read RGBA from gpu_src, write sRGB-perceptual gray to gray_buf.
-    // Must run before any pass that reads gray_buf (build_padded, bg_max_h, final, fixed).
     fn encode_linearize_pass(&self, enc: &mut wgpu::CommandEncoder, params: &BinarizationParams) {
         let bg = &self.bind_groups.as_ref().unwrap().linearize;
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -836,7 +762,6 @@ impl WgpuBinarizer {
         ph: usize,
         iw: usize,
     ) {
-        // Pass 0: RGBA → linearize → sRGB gray (gray_buf), consumed by all passes below.
         self.encode_linearize_pass(enc, params);
 
         let cx_w = params.width.div_ceil(16);
@@ -844,7 +769,6 @@ impl WgpuBinarizer {
         let cpw = (pw as u32).div_ceil(16);
         let cph = (ph as u32).div_ceil(16);
 
-        // Pass 1: build reflected-padded image (reads gray_buf produced by linearize).
         {
             let bg = &self.bind_groups.as_ref().unwrap().build_padded;
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -856,7 +780,6 @@ impl WgpuBinarizer {
             pass.dispatch_workgroups(cpw, cph, 1);
         }
 
-        // Pass 2: horizontal integral prefix sums.
         {
             let bg = &self.bind_groups.as_ref().unwrap().integral_rows;
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -868,7 +791,6 @@ impl WgpuBinarizer {
             pass.dispatch_workgroups(ph as u32, 1, 1);
         }
 
-        // Pass 3: vertical accumulation to complete 2-D integrals.
         {
             let bg = &self.bind_groups.as_ref().unwrap().integral_cols;
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -880,7 +802,6 @@ impl WgpuBinarizer {
             pass.dispatch_workgroups(iw as u32, 1, 1);
         }
 
-        // Pass 4: background max filter — horizontal (reads gray_buf, not gpu_src).
         {
             let bg = &self.bind_groups.as_ref().unwrap().bg_max_h;
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -892,7 +813,6 @@ impl WgpuBinarizer {
             pass.dispatch_workgroups(cx_w, cx_h, 1);
         }
 
-        // Pass 5: background max filter — vertical.
         {
             let bg = &self.bind_groups.as_ref().unwrap().bg_max_v;
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -904,7 +824,6 @@ impl WgpuBinarizer {
             pass.dispatch_workgroups(cx_w, cx_h, 1);
         }
 
-        // Pass 6: final — Sauvola + Otsu + AND fusion (reads gray_buf for source pixel).
         {
             let bg = &self.bind_groups.as_ref().unwrap().final_pass;
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -917,8 +836,6 @@ impl WgpuBinarizer {
         }
     }
 
-    // Encode the pack pass, copy packed_dst → readback[rb_offset..], and submit.
-    // Caller must call ensure_readback(rb_offset + packed_bytes) before this.
     fn encode_pack_copy_submit(
         &self,
         enc: wgpu::CommandEncoder,
@@ -945,8 +862,6 @@ impl WgpuBinarizer {
         self.ctx.queue.submit(Some(enc.finish()))
     }
 
-    // Submit, poll, map readback[0..packed_bytes], process with callback.
-    // The callback receives the mapped data directly, avoiding an extra copy.
     fn with_readback_data<F, R>(
         &mut self,
         enc: wgpu::CommandEncoder,
@@ -983,10 +898,6 @@ impl WgpuBinarizer {
         rb.unmap();
         Ok(result)
     }
-
-    // -----------------------------------------------------------------------
-    // Buffer management
-    // -----------------------------------------------------------------------
 
     fn build_params(
         &self,
@@ -1110,13 +1021,11 @@ impl WgpuBinarizer {
 
     fn ensure_buffers(
         &mut self,
-        img_bytes: usize, // pixel_count: one u8 per pixel (packed 4-per-u32 in gpu_src)
+        img_bytes: usize,
         padded_bytes: usize,
         integral_bytes: usize,
     ) -> Result<()> {
         let pixel_count = img_bytes;
-        // All image-sized buffers are 1 u32 per pixel (gpu_src is RGBA packed; gray_buf,
-        // gpu_dst, bg_tmp, bg are 1 byte of value per u32). pixel_count * 4 bytes each.
         let img_al = align_up((pixel_count * size_of::<u32>()).max(1), 256);
         let packed_bytes = pixel_count.div_ceil(4) * size_of::<u32>();
         let packed_al = align_up(packed_bytes.max(1), 256);
@@ -1132,7 +1041,7 @@ impl WgpuBinarizer {
             return Ok(());
         }
 
-        // Release old buffers and bind groups first so growing doesn't peak at old + new VRAM.
+        // Drop old buffers first so growing never peaks at old + new VRAM.
         self.bind_groups = None;
         self.buffers = None;
         let _ = self.ctx.device.poll(wgpu::PollType::Poll);

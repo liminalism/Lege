@@ -1,49 +1,8 @@
-//! `pdf-forensics` — the interpretation layer of the PDF integrity checker.
-//!
-//! The renderer's `pdf-read` crate is the neutral facts layer: it reports what
-//! a document says. This crate decides what those facts are worth. It holds the
-//! report schema, the findings vocabulary, logical-revision reconstruction,
-//! object-change classification, and evidence generation. The findings engine
-//! never lives in the parser crates.
-//!
-//! Two rules shape every type here, and both are load-bearing rather than
-//! stylistic:
-//!
-//! * **No score.** The report has no numeric fraud percentage. Findings are
-//!   categorical, each carries its own evidence strength and its own stated
-//!   limitation, and the document-level verdict is one of four named
-//!   [`Disposition`]s. A percentage would be indefensible in the admissions and
-//!   employment workflows this tool serves.
-//! * **No silent gaps.** A fact the tool could not reach is
-//!   [`Availability::Unavailable`] with a reason, never absent and never zero;
-//!   a section it cannot yet compute at all is listed in
-//!   [`DocumentFacts::pending`]; and a finding may not rest on a fact its own
-//!   [`AnalysisMode`] could not have reached. An encrypted document audited
-//!   without a password must not look like a clean one, and neither must a
-//!   half-built audit.
-//!
-//! # Status
-//!
-//! [`audit_bytes`] works today over what the fact layer currently surfaces:
-//! file identity, the parse assessment, logical revisions with per-revision
-//! object-change classification, the header, linearization, lineage
-//! identifiers, encryption, feature flags, per-annotation identity,
-//! signatures, per-page representation classification, font and image
-//! inventories, and per-page edit markers. The rest of the M1 inventory is
-//! enumerated in [`DocumentFacts::pending`] rather than silently missing.
-//!
-//! Every full audit also runs the findings engine ([`collect_evidence`]):
-//! signature byte ranges, CMS digests, post-signature DocMDP/FieldMDP policy,
-//! revision text diffs, annotation overlays, and flattened occlusion become
-//! [`Finding`]s, and the [`Disposition`]
-//! follows from them —
-//! [`Disposition::IntegrityFailure`] when a CMS digest mismatches,
-//! [`Disposition::ReviewRecommended`] when any other review indicator exists,
-//! [`Disposition::Inconclusive`] while any pending section is outstanding,
-//! and [`Disposition::NoReviewIndicatorFound`] only for a complete, empty
-//! audit. [`audit_bytes_with_evidence`] additionally returns the
-//! [`AuditEvidence`] renders behind the findings, which
-//! [`write_evidence_pngs`] exports as deterministic PNGs.
+//! `pdf-forensics`: interprets `pdf-read` facts into the audit report, findings and evidence.
+//! Two load-bearing rules: no numeric score (findings are categorical, the verdict is a named
+//! [`Disposition`]); no silent gaps (an unreachable fact is [`Availability::Unavailable`] with a
+//! reason, uncomputed sections go in [`DocumentFacts::pending`], and a finding may not rest on a
+//! fact its [`AnalysisMode`] could not reach), so an encrypted or half-built audit never looks clean.
 
 mod byterange;
 mod changes;

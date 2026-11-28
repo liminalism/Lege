@@ -1,24 +1,11 @@
-//! Coarse region detection.
-//!
-//! Two cooperating paths:
-//!   * **Hint path** — ingest ONNX layout [`Detection`]s as high-level region
-//!     hints (text / figure / table / caption).
-//!   * **Geometry path** — k2pdfopt-style whitespace/projection analysis that
-//!     detects columns from vertical gullies. Used as the fallback and as the
-//!     corrective path when no usable hints exist.
-//!
-//! Output is an explicit, reading-order-sorted list of [`ReflowRegion`]s. For
-//! the MVP, reading order targets single-column then simple multi-column
-//! (left-to-right column, top-to-bottom within a column) layouts.
+//! ONNX layout detections are hints; k2pdfopt-style gully/projection geometry is the fallback and
+//! fills areas the hints leave uncovered.
 
 use super::analyze::{self, blank_threshold};
 use super::config::RasterReflowConfig;
 use super::types::{InkMask, PxRect, ReflowRegion, RegionKind, SourcePageImage};
 use crate::engine::Detection;
 
-/// Detect content columns within `mask` by locating wide vertical whitespace
-/// gullies. Returns one full-height rectangle per column (page coordinates),
-/// ordered left-to-right, capped to `cfg.max_columns` (widest kept).
 pub fn detect_columns(mask: &InkMask, cfg: &RasterReflowConfig) -> Vec<PxRect> {
     if mask.width == 0 || mask.height == 0 {
         return Vec::new();
@@ -26,12 +13,8 @@ pub fn detect_columns(mask: &InkMask, cfg: &RasterReflowConfig) -> Vec<PxRect> {
     let vproj = analyze::vertical_projection(mask);
     let blank = blank_threshold(&vproj, cfg.blank_ink_frac);
 
-    // A gully wide enough to separate columns.
     let gully = ((mask.width as f32) * cfg.column_gap_min_frac).round() as u32;
-    // Bridge anything narrower than the gully (intra-column spacing); only break
-    // at true column gullies. min_gap bridges gaps strictly shorter than gully.
     let min_gap = gully.saturating_sub(1);
-    // Discard slivers narrower than a quarter gully.
     let min_len = (gully / 4).max(2);
 
     let mut bands = analyze::find_bands(&vproj, blank, min_gap, min_len);
@@ -39,7 +22,6 @@ pub fn detect_columns(mask: &InkMask, cfg: &RasterReflowConfig) -> Vec<PxRect> {
         return vec![mask.to_page_rect(PxRect::new(0, 0, mask.width, mask.height))];
     }
 
-    // Keep widest `max_columns`, then restore left-to-right order.
     if bands.len() > cfg.max_columns {
         bands.sort_by_key(|b| std::cmp::Reverse(b.len()));
         bands.truncate(cfg.max_columns);
@@ -54,8 +36,6 @@ pub fn detect_columns(mask: &InkMask, cfg: &RasterReflowConfig) -> Vec<PxRect> {
         .collect()
 }
 
-/// Build regions from ONNX detections. Boxes are clamped to the page, mapped to
-/// [`RegionKind`], and sorted into reading order.
 pub fn regions_from_hints(
     detections: &[Detection],
     page: &SourcePageImage,
@@ -67,7 +47,7 @@ pub fn regions_from_hints(
         .map(|d| {
             let rect = PxRect::from_f32_bbox(d.bbox, w, h);
             ReflowRegion {
-                id: 0, // assigned after sorting
+                id: 0,
                 rect,
                 reading_order: 0,
                 kind: RegionKind::from_content_category(d.category),
@@ -82,8 +62,6 @@ pub fn regions_from_hints(
     regions
 }
 
-/// Fallback region detection from pure pixel geometry: one text region per
-/// detected column.
 pub fn regions_from_geometry(
     page: &SourcePageImage,
     cfg: &RasterReflowConfig,
@@ -108,9 +86,6 @@ pub fn regions_from_geometry(
     regions
 }
 
-/// Top-level region detection. Pixel geometry always runs; ONNX detections are
-/// treated as coarse semantic hints and supplemented with geometry regions that
-/// are not already substantially covered.
 pub fn detect_regions(
     page: &SourcePageImage,
     hints: &[Detection],
@@ -129,14 +104,7 @@ pub fn detect_regions(
     let page_mask = analyze::build_ink_mask(&page.gray, page.page_rect(), cfg);
     if page_mask.ink_count() > 0 {
         for g in geom {
-            // Fraction of `g` covered by the *union* of the hint regions,
-            // approximated by summed intersection area (capped at `g`'s area).
-            // The previous check used the single best `overlap_fraction(g, h)`,
-            // but a full-page geometry column is never mostly covered by one
-            // small hint box even when the *collection* of hint boxes blankets
-            // it — so the whole page was re-added as a second region and every
-            // word emitted twice (duplicated text, ~3x page count). Only add a
-            // geometry region for area the hints genuinely leave uncovered.
+            // Sum of hint intersections, not the best single hint: else big columns were re-added and words emitted twice.
             let g_area = g.rect.area().max(1) as f32;
             let covered_area: u64 = regions
                 .iter()
@@ -155,14 +123,10 @@ pub fn detect_regions(
     regions
 }
 
-/// Assign reading order and stable ids. Heuristic: group regions into columns by
-/// horizontal band, order columns left-to-right, and within a column order
-/// top-to-bottom. `page_width` calibrates the column-grouping tolerance.
 pub fn assign_reading_order(regions: &mut [ReflowRegion], page_width: u32) {
     if regions.is_empty() {
         return;
     }
-    // Column key: bucket center-x into coarse columns. Tolerance ~ 15% of page.
     let tol = (page_width as f32 * 0.15).max(1.0);
     regions.sort_by(|a, b| {
         let ca = a.rect.center_x() as f32;
@@ -189,7 +153,6 @@ mod tests {
         GrayImage::from_pixel(w, h, Luma([255]))
     }
 
-    /// Fill a rectangle with ink (black).
     fn fill(img: &mut GrayImage, r: PxRect) {
         for y in r.y..r.bottom() {
             for x in r.x..r.right() {
@@ -227,7 +190,6 @@ mod tests {
     #[test]
     fn two_columns_detected_with_wide_gully() {
         let mut img = blank_page(200, 100);
-        // left block 10..80, wide gully, right block 120..190
         fill(&mut img, PxRect::new(10, 10, 70, 80));
         fill(&mut img, PxRect::new(120, 10, 70, 80));
         let cfg = RasterReflowConfig {
@@ -235,7 +197,7 @@ mod tests {
             ink_threshold: 128,
             despeckle_min_neighbours: 0,
             max_columns: 2,
-            column_gap_min_frac: 0.1, // 20px gully threshold
+            column_gap_min_frac: 0.1,
             ..Default::default()
         };
         let mask = analyze::build_ink_mask(&img, PxRect::new(0, 0, 200, 100), &cfg);
@@ -251,7 +213,7 @@ mod tests {
                 class_id: crate::types::class_id_for("text").unwrap(),
                 class_name: Some("text".into()),
                 confidence: 0.9,
-                bbox: [10.0, 60.0, 90.0, 95.0], // lower-left
+                bbox: [10.0, 60.0, 90.0, 95.0],
                 category: ContentCategory::Text,
                 context: None,
             },
@@ -259,7 +221,7 @@ mod tests {
                 class_id: crate::types::class_id_for("text").unwrap(),
                 class_name: Some("text".into()),
                 confidence: 0.9,
-                bbox: [10.0, 10.0, 90.0, 40.0], // upper-left
+                bbox: [10.0, 10.0, 90.0, 40.0],
                 category: ContentCategory::Text,
                 context: None,
             },
@@ -268,7 +230,6 @@ mod tests {
         let cfg = RasterReflowConfig::default();
         let regions = detect_regions(&p, &detections, &cfg);
         assert_eq!(regions.len(), 2);
-        // upper region should read first
         assert_eq!(regions[0].reading_order, 0);
         assert!(regions[0].rect.y < regions[1].rect.y);
         assert_eq!(regions[0].id, 0);
@@ -280,7 +241,7 @@ mod tests {
         let mut regions = vec![
             ReflowRegion {
                 id: 0,
-                rect: PxRect::new(60, 0, 30, 30), // right col, top
+                rect: PxRect::new(60, 0, 30, 30),
                 reading_order: 0,
                 kind: RegionKind::Text,
                 confidence: 1.0,
@@ -288,7 +249,7 @@ mod tests {
             },
             ReflowRegion {
                 id: 0,
-                rect: PxRect::new(0, 40, 30, 30), // left col, bottom
+                rect: PxRect::new(0, 40, 30, 30),
                 reading_order: 0,
                 kind: RegionKind::Text,
                 confidence: 1.0,
@@ -296,7 +257,7 @@ mod tests {
             },
             ReflowRegion {
                 id: 0,
-                rect: PxRect::new(0, 0, 30, 30), // left col, top
+                rect: PxRect::new(0, 0, 30, 30),
                 reading_order: 0,
                 kind: RegionKind::Text,
                 confidence: 1.0,
@@ -304,11 +265,9 @@ mod tests {
             },
         ];
         assign_reading_order(&mut regions, 100);
-        // Expect: left-top, left-bottom, right-top
         assert_eq!(regions[0].rect, PxRect::new(0, 0, 30, 30));
         assert_eq!(regions[1].rect, PxRect::new(0, 40, 30, 30));
         assert_eq!(regions[2].rect, PxRect::new(60, 0, 30, 30));
-        // monotonic
         for w in regions.windows(2) {
             assert!(w[0].reading_order < w[1].reading_order);
         }

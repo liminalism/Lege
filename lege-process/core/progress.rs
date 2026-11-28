@@ -12,24 +12,18 @@ use flume::{Receiver, Sender};
 use std::sync::atomic::Ordering as AtomicOrdering;
 use tokio::sync::{Notify, broadcast};
 
-/// Detailed processing states that can be surfaced to both CLI and GUI.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProcessingStatus {
-    /// General start-up phase before any page work has begun.
     Initializing,
-    /// Document is being assembled/written to disk.
     AssemblingOutput,
-    /// Processing finished successfully with a human readable message.
     Complete {
         message: String,
     },
-    /// Processing failed with a captured error string.
     Error {
         error: String,
     },
 
-    // --- Special notifications ---
     FootnotesDetected {
         message: String,
     },
@@ -48,7 +42,6 @@ pub enum ProcessingStatus {
         current: usize,
         total: usize,
     },
-    /// Same as PdfAppend but keeps the header stable for Margin Mode to avoid flicker
     PdfAppendMargin {
         current: usize,
         total: usize,
@@ -67,7 +60,6 @@ pub enum ProcessingStatus {
         eta: Option<String>,
     },
 
-    // --- Progress variants for different modes ---
     LayoutProgress {
         rendered: usize,
         detected: usize,
@@ -101,13 +93,10 @@ pub enum ReflowStage {
 }
 
 impl ProcessingStatus {
-    /// Converts the status into three concise display lines for CLI (with ANSI color codes).
-    /// This is for backward compatibility
     pub fn to_display_lines(&self) -> (String, String, String) {
         self.to_cli_display_lines()
     }
 
-    /// Converts the status into three concise display lines for CLI (with ANSI color codes).
     pub fn to_cli_display_lines(&self) -> (String, String, String) {
         match self {
             Self::Initializing => (
@@ -291,10 +280,9 @@ impl ProcessingStatus {
                 let d = (*detected).min(total);
                 let e = (*encoded).min(total);
 
-                // Color codes for visual pleasure
-                let render_color = "\x1b[96m"; // Bright cyan for render
-                let detect_color = "\x1b[93m"; // Bright yellow for detect/infer
-                let encode_color = "\x1b[95m"; // Bright magenta for encode
+                let render_color = "\x1b[96m";
+                let detect_color = "\x1b[93m";
+                let encode_color = "\x1b[95m";
                 let reset = "\x1b[0m";
 
                 let line1 = format!(
@@ -331,9 +319,8 @@ impl ProcessingStatus {
                 let r = (*rendered).min(total);
                 let e = (*encoded).min(total);
 
-                // Color codes for visual pleasure
-                let render_color = "\x1b[96m"; // Bright cyan for render
-                let encode_color = "\x1b[95m"; // Bright magenta for encode
+                let render_color = "\x1b[96m";
+                let encode_color = "\x1b[95m";
                 let reset = "\x1b[0m";
 
                 let line1 = format!(
@@ -366,9 +353,7 @@ impl ProcessingStatus {
                 let p2 = (*pass2_processed).min(total);
 
                 if !enable_layout_detection {
-                    // Margin no-layout mode: render + margin calculation (combined)
-                    // For no-layout margin mode, margin calculation is integrated into rendering
-                    let render_color = "\x1b[96m"; // Bright cyan
+                    let render_color = "\x1b[96m";
                     let reset = "\x1b[0m";
 
                     let render_progress = r.min(total);
@@ -383,11 +368,9 @@ impl ProcessingStatus {
 
                     ("[Margin Mode]".to_string(), line1, String::new())
                 } else {
-                    // Margin layout mode: render, inference, and separate margin calculation
-                    // Color codes
-                    let render_color = "\x1b[96m"; // Bright cyan
-                    let detect_color = "\x1b[93m"; // Bright yellow
-                    let pass2_color = "\x1b[95m"; // Bright magenta
+                    let render_color = "\x1b[96m";
+                    let detect_color = "\x1b[93m";
+                    let pass2_color = "\x1b[95m";
                     let reset = "\x1b[0m";
 
                     let line1 = format!(
@@ -404,7 +387,6 @@ impl ProcessingStatus {
                         total
                     );
 
-                    // Show pass2/margin calculation on line 2
                     let line2 = if p2 > 0 {
                         let stage_label = "Pass 2";
                         let stage_progress = p2.min(total);
@@ -418,7 +400,6 @@ impl ProcessingStatus {
                             total
                         )
                     } else {
-                        // Show margin calc as before
                         let stage1 = r.min(d);
                         let stage_progress = stage1.min(total);
                         format!(
@@ -437,7 +418,6 @@ impl ProcessingStatus {
         }
     }
 
-    /// Converts the status into three concise display lines for GUI (NO ANSI color codes).
     pub fn to_gui_display_lines(&self) -> (String, String, String) {
         match self {
             Self::Initializing => (
@@ -493,9 +473,6 @@ impl ProcessingStatus {
             Self::PipelineMessage { stage, message } => {
                 (format!("[{stage}]"), message.clone(), String::new())
             }
-            // PdfAppend and PdfAppendMargin: These "page completed" messages are
-            // suppressed to avoid flickering and align with the 3-part progress display pattern
-            // (render/inference/encoding). Return empty strings to suppress them.
             Self::PdfAppend { .. } | Self::PdfAppendMargin { .. } => {
                 (String::new(), String::new(), String::new())
             }
@@ -620,7 +597,6 @@ fn mini_bar(done: usize, total: usize) -> String {
     s
 }
 
-/// Broadcast events emitted by the processing pipeline to both CLI and GUI.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ProgressUpdate {
@@ -641,7 +617,6 @@ pub enum ProgressUpdate {
     },
 }
 
-/// Unified numeric snapshot so GUI and CLI can render without parsing strings.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProgressMetrics {
     pub pages_total: u32,
@@ -680,7 +655,6 @@ pub enum ProgressMode {
     Epub,
 }
 
-/// Unified numeric snapshot so GUI and CLI can render without parsing strings.
 pub type ProcessingMetrics = ProgressMetrics;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -690,26 +664,20 @@ enum TrackerLifecycle {
     Failed,
 }
 
-/// Metrics, phase transitions and event publication share one ordering lock.
+// Metrics, phase transitions and event publication share one ordering lock.
 struct TrackerState {
     lifecycle: TrackerLifecycle,
     reflow_stage: Option<ReflowStage>,
     metrics: ProgressMetrics,
     start_time: Option<Instant>,
-    // Throttle for smoother updates - track last update time
     last_update: Option<Instant>,
 }
 
-/// Lightweight tracker that sends progress updates directly via flume.
-/// No more internal atomics for progress; the state is held in a shared Mutex.
 #[derive(Clone)]
 pub struct ProgressTracker {
     task_id: u64,
     sender: Sender<ProgressUpdate>,
-    // State is now consolidated into a single struct under a Mutex.
-    // This ensures that every update sent is from a consistent snapshot.
     state: Arc<Mutex<TrackerState>>,
-    // Minimum time between updates to avoid flickering
     update_throttle_ms: Arc<AtomicUsize>,
 }
 
@@ -730,7 +698,7 @@ impl ProgressTracker {
                 start_time: None,
                 last_update: None,
             })),
-            update_throttle_ms: Arc::new(AtomicUsize::new(100)), // 100ms between updates by default
+            update_throttle_ms: Arc::new(AtomicUsize::new(100)),
         }
     }
 
@@ -782,8 +750,6 @@ impl ProgressTracker {
         self.update_throttle_ms.store(ms, Ordering::Relaxed);
     }
 
-    // --- Helper methods that operate on locked state ---
-
     fn ensure_started_nolock(&self, state: &mut TrackerState, work_has_begun: bool) {
         if work_has_begun && state.start_time.is_none() {
             state.start_time = Some(Instant::now());
@@ -832,7 +798,7 @@ impl ProgressTracker {
 
         match state.last_update {
             Some(last) => last.elapsed() >= min_duration,
-            None => true, // Always send first update
+            None => true,
         }
     }
 
@@ -874,7 +840,7 @@ impl ProgressTracker {
                 encoded: m.encoded as usize,
                 total,
                 eta,
-            }, // Heavy sequential behaves like no-layout but with more consistent updates
+            },
             ProgressMode::Reflow => ProcessingStatus::ReflowProgress {
                 stage: ReflowStage::OutputPages,
                 current: m.encoded as usize,
@@ -908,14 +874,12 @@ impl ProgressTracker {
             return;
         };
 
-        // Only update if values are actually different or if it's a significant change
         let old_rendered = state.metrics.rendered;
         let old_detected = state.metrics.detected;
         let old_encoded = state.metrics.encoded;
 
-        // Update metrics. Pipeline stages run concurrently, so a later callback can
-        // carry an older snapshot of another stage. Keep each counter monotonic.
         state.metrics.pages_total = total as u32;
+        // Stages run concurrently and late callbacks carry older snapshots; .max keeps every counter monotonic.
         state.metrics.rendered = state.metrics.rendered.max(rendered as u32);
         state.metrics.detected = state.metrics.detected.max(detected as u32);
         state.metrics.encoded = state.metrics.encoded.max(encoded as u32);
@@ -924,26 +888,22 @@ impl ProgressTracker {
             state.metrics.rendered = state.metrics.rendered.min(state.metrics.detected);
         }
 
-        // Consider any stage starting as the beginning of work to improve ETA stability
         self.ensure_started_nolock(&mut state, rendered > 0 || detected > 0 || encoded > 0);
         self.compute_eta_nolock(&mut state);
 
-        // Check if this is a meaningful progress update
         let is_meaningful_change = state.metrics.rendered != old_rendered
             || state.metrics.detected != old_detected
             || state.metrics.encoded != old_encoded
-            || state.last_update.is_none(); // Always send first update
+            || state.last_update.is_none();
 
         if !is_meaningful_change {
-            return; // Skip if no meaningful change
+            return;
         }
 
-        // Check if we should send an update based on throttle
         if !self.should_send_update(&state) {
-            return; // Skip update to avoid flickering
+            return;
         }
 
-        // Update last update time
         state.last_update = Some(Instant::now());
 
         let status = self.get_current_progress_status_nolock(&state);
@@ -966,11 +926,8 @@ impl ProgressTracker {
             return;
         };
 
-        // Only update if values are actually different
         let old_encoded = state.metrics.encoded;
 
-        // Update metrics. No-layout processing uses separate render and encode
-        // callbacks; this method represents completed encoding.
         state.metrics.pages_total = total as u32;
         let processed = processed as u32;
         state.metrics.rendered = state.metrics.rendered.max(processed);
@@ -980,20 +937,17 @@ impl ProgressTracker {
         self.ensure_started_nolock(&mut state, processed > 0);
         self.compute_eta_nolock(&mut state);
 
-        // Check if this is a meaningful progress update
         let is_meaningful_change =
-            state.metrics.encoded != old_encoded || state.last_update.is_none(); // Always send first update
+            state.metrics.encoded != old_encoded || state.last_update.is_none();
 
         if !is_meaningful_change {
-            return; // Skip if no meaningful change
+            return;
         }
 
-        // Check if we should send an update based on throttle
         if !self.should_send_update(&state) {
-            return; // Skip update to avoid flickering
+            return;
         }
 
-        // Update last update time
         state.last_update = Some(Instant::now());
 
         let status = self.get_current_progress_status_nolock(&state);
@@ -1043,41 +997,34 @@ impl ProgressTracker {
             return;
         };
 
-        // Only update if values are actually different
         let old_rendered = state.metrics.rendered;
         let old_detected = state.metrics.detected;
         let old_encoded = state.metrics.encoded;
 
-        // Update metrics. Margin stages may publish with stale counts from other
-        // concurrent stages, so preserve the highest visible value per counter.
         state.metrics.pages_total = total as u32;
         state.metrics.rendered = state.metrics.rendered.max(pass1_rendered as u32);
         state.metrics.detected = state.metrics.detected.max(pass1_detected as u32);
-        state.metrics.encoded = state.metrics.encoded.max(pass2_processed as u32); // 'encoded' maps to pass2
+        state.metrics.encoded = state.metrics.encoded.max(pass2_processed as u32);
 
-        // Start timing as soon as we make visible progress in any pass
         self.ensure_started_nolock(
             &mut state,
             pass1_rendered > 0 || pass1_detected > 0 || pass2_processed > 0,
         );
         self.compute_eta_nolock(&mut state);
 
-        // Check if this is a meaningful progress update
         let is_meaningful_change = state.metrics.rendered != old_rendered
             || state.metrics.detected != old_detected
             || state.metrics.encoded != old_encoded
-            || state.last_update.is_none(); // Always send first update
+            || state.last_update.is_none();
 
         if !is_meaningful_change {
-            return; // Skip if no meaningful change
+            return;
         }
 
-        // Check if we should send an update based on throttle
         if !self.should_send_update(&state) {
-            return; // Skip update to avoid flickering
+            return;
         }
 
-        // Update last update time
         state.last_update = Some(Instant::now());
 
         let status = self.get_current_progress_status_nolock(&state);
@@ -1085,8 +1032,6 @@ impl ProgressTracker {
         self.send_update_nolock(status, metrics);
     }
 
-    /// Updates progress specifically for sequential or heavy processing modes like heavy sauvola
-    /// where progress is more linear but potentially slower
     pub fn publish_heavy_processing_progress(
         &self,
         current: usize,
@@ -1099,21 +1044,16 @@ impl ProgressTracker {
 
         let old_encoded = state.metrics.encoded;
 
-        // Update the main total
         state.metrics.pages_total = total as u32;
 
-        // For heavy processing modes, we'll update the 'encoded' metric
-        // (which represents completed work) and potentially all stages for full progress
         let completed = current as u32;
         state.metrics.rendered = state.metrics.rendered.max(completed);
         state.metrics.detected = state.metrics.detected.max(completed);
         state.metrics.encoded = state.metrics.encoded.max(completed);
 
-        // If specific page progress is provided, use that instead
         if let Some(pages_completed) = processed_pages {
             let page_count = pages_completed as u32;
             state.metrics.encoded = state.metrics.encoded.max(page_count);
-            // Also update other metrics accordingly for a more accurate display
             if state.metrics.encoded > state.metrics.rendered {
                 state.metrics.rendered = state.metrics.encoded;
             }
@@ -1125,20 +1065,17 @@ impl ProgressTracker {
         self.ensure_started_nolock(&mut state, completed > 0);
         self.compute_eta_nolock(&mut state);
 
-        // Check if this is a meaningful progress update
         let is_meaningful_change =
-            state.metrics.encoded != old_encoded || state.last_update.is_none(); // Always send first update
+            state.metrics.encoded != old_encoded || state.last_update.is_none();
 
         if !is_meaningful_change {
-            return; // Skip if no meaningful change
+            return;
         }
 
-        // Check if we should send an update based on throttle
         if !self.should_send_update(&state) {
-            return; // Skip update to avoid flickering
+            return;
         }
 
-        // Update last update time
         state.last_update = Some(Instant::now());
 
         let status = self.get_current_progress_status_nolock(&state);
@@ -1214,8 +1151,6 @@ impl ProgressTracker {
         self.send_update_nolock(status, metrics);
     }
 
-    // --- Communication methods ---
-
     pub fn update(&self, status: ProcessingStatus) {
         let Some(state) = self.running_state() else {
             return;
@@ -1223,8 +1158,7 @@ impl ProgressTracker {
         self.send_update_nolock(status, state.metrics);
     }
 
-    /// Called with the tracker lock held, ordering snapshots with terminal
-    /// events so no status can overtake completion or appear afterward.
+    // Caller holds the tracker lock, so no snapshot overtakes or follows a terminal event.
     fn send_update_nolock(&self, status: ProcessingStatus, metrics: ProgressMetrics) {
         if let Err(error) = self.sender.send(ProgressUpdate::Status {
             task_id: self.task_id,
@@ -1266,21 +1200,15 @@ impl ProgressTracker {
     }
 }
 
-/// ProgressManager manages the flume channel and creates trackers.
-/// No more complex polling tasks - trackers send updates directly.
 #[derive(Clone)]
 pub struct ProgressManager {
-    // REPLACED broadcast::Sender with flume::Sender
     sender: Sender<ProgressUpdate>,
-    // The receiver is held here and cloned for new subscribers.
     receiver: Receiver<ProgressUpdate>,
     next_task_id: Arc<Mutex<u64>>,
 }
 
 impl ProgressManager {
     pub fn new() -> Self {
-        // Create an unbounded flume channel.
-        // For backpressure, you could use `flume::bounded(256)`.
         let (sender, receiver) = flume::unbounded();
         Self {
             sender,
@@ -1297,12 +1225,9 @@ impl ProgressManager {
             current
         };
 
-        // NO MORE `tokio::spawn` PER TRACKER!
-        // The tracker is now a simple, lightweight struct.
         ProgressTracker::new(task_id, self.sender.clone())
     }
 
-    // The GUI will call this once to get the receiver.
     pub fn subscribe(&self) -> Receiver<ProgressUpdate> {
         self.receiver.clone()
     }
@@ -1323,7 +1248,6 @@ impl ProcessingJob {
 
         tracker.set_update_throttle(100);
 
-        // Process the file with cancellation support
         match process_file_with_tracker(
             self.input_path,
             self.output_path,
@@ -1337,7 +1261,6 @@ impl ProcessingJob {
             Err(error) => tracker.finish_with_error(error),
         }
 
-        // Clean up cancel sender registration
         clear_cancel_sender(task_id);
     }
 }
@@ -1372,7 +1295,6 @@ impl ProcessingQueue {
         self.notify.notify_one();
     }
 
-    /// Attempt to cancel a queued job by task id; if found, remove and mark tracker aborted.
     fn cancel_queued(&self, task_id: u64) -> bool {
         let mut guard = self.queue.lock().expect("processing queue mutex poisoned");
         if let Some(pos) = guard.iter().position(|j| j.tracker.task_id() == task_id) {
@@ -1436,7 +1358,6 @@ fn get_cancel_registry() -> &'static Mutex<HashMap<u64, broadcast::Sender<Shutdo
     CANCEL_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Register a cancel sender for a running task so UI can request cancellation.
 pub fn register_cancel_sender(task_id: u64, sender: broadcast::Sender<ShutdownSignal>) {
     let mut reg = get_cancel_registry()
         .lock()
@@ -1444,7 +1365,6 @@ pub fn register_cancel_sender(task_id: u64, sender: broadcast::Sender<ShutdownSi
     reg.insert(task_id, sender);
 }
 
-/// Clear the cancel sender registration once the task is done.
 pub fn clear_cancel_sender(task_id: u64) {
     let mut reg = get_cancel_registry()
         .lock()
@@ -1452,12 +1372,7 @@ pub fn clear_cancel_sender(task_id: u64) {
     reg.remove(&task_id);
 }
 
-/// Request cancellation for a given task id.
-/// Returns true if a cancel signal was sent or a queued job was removed.
 pub fn cancel_task(task_id: u64) -> bool {
-    // Check cancel registry first to signal running jobs
-    // We do this before checking the queue to handle the race where a job
-    // transitions from queued->running between our checks
     let sent_signal = {
         let reg = get_cancel_registry()
             .lock()
@@ -1473,11 +1388,9 @@ pub fn cancel_task(task_id: u64) -> bool {
         }
     };
 
-    // Also try to remove from queue if not started yet
-    // This handles jobs that haven't been picked up by the worker yet
+    // Registry first, then queue: a job moving queued->running between the two checks would otherwise be missed.
     let removed_from_queue = get_processing_queue().cancel_queued(task_id);
 
-    // Return true if we either sent a signal or removed from queue
     sent_signal || removed_from_queue
 }
 
@@ -1537,8 +1450,6 @@ unsafe extern "system" fn mark_console_termination(control_type: u32) -> windows
     }
 }
 
-/// Install the CLI termination bridge. The platform callback only flips
-/// atomics; a normal Rust thread performs channel sends and cleanup requests.
 pub fn install_termination_handler() {
     #[cfg(unix)]
     TERMINATION_HANDLER_INSTALLED.call_once(|| {
@@ -1566,8 +1477,6 @@ pub fn install_termination_handler() {
     });
 }
 
-/// Start the thread that turns a pending termination signal into a global
-/// shutdown request: the platform callback itself may only flip atomics.
 #[cfg(any(unix, windows))]
 fn spawn_termination_bridge() {
     std::thread::Builder::new()
@@ -1583,7 +1492,6 @@ fn spawn_termination_bridge() {
         .expect("failed to spawn termination bridge");
 }
 
-/// Compatibility name retained for callers outside the workspace.
 pub fn install_sigterm_handler() {
     install_termination_handler();
 }
@@ -1596,10 +1504,8 @@ pub fn spawn_file_processing_task(
     let manager = get_progress_manager();
     let tracker = manager.create_tracker();
     let task_id = tracker.task_id();
-    // Register before enqueueing. Otherwise cancellation can land after the
-    // queue worker pops the job but before `ProcessingJob::run` registers its
-    // sender, losing the request entirely.
     let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel(1);
+    // Register before enqueueing, or a cancel landing between pop and run() registration is lost.
     register_cancel_sender(task_id, shutdown_tx);
 
     let job = ProcessingJob {
@@ -1632,12 +1538,10 @@ async fn process_file_with_tracker(
 
     crate::debug_log::clear_debug_log();
 
-    // Unified dependency preflight (runs once per file start)
     if let Err(e) = unified_dependency_preflight(&config) {
         return Err(e);
     }
 
-    // Determine the appropriate progress mode based on configuration
     let mode = if config.text_format() == "epub" {
         ProgressMode::Epub
     } else if config.margin_settings() != crate::margin::MarginSettings::None {
@@ -1652,16 +1556,12 @@ async fn process_file_with_tracker(
 
     tracker.set_feature_flags(config.enable_layout_detection());
 
-    // "Flatten page" treats the PDF's pages as photographs: they go through
-    // the image pipeline, where one photographed spread can become two pages.
-    // EPUB and reflow read the document itself and are left as they are.
     if config.flatten().is_some() && config.text_format() != "epub" && !config.enable_reflow() {
         let (done, finished) = tokio::sync::oneshot::channel();
         let job_tracker = tracker.clone();
         let job_output = output_path.clone();
-        // Its own thread: the image pipeline drives a control runtime of its
-        // own when it is not started from inside one.
         std::thread::Builder::new()
+            // Own thread: the image pipeline drives its own control runtime when not started inside one.
             .name("lege-flatten-pdf".into())
             .spawn(move || {
                 let _ = done.send(crate::pnginference::run_flattened_pdf_mode_with_config(
@@ -1694,13 +1594,9 @@ async fn process_file_with_tracker(
     tracker.set_total_pages(total_pages);
 
     pipeline
-        .process_document_dag(&output_path, &tracker, shutdown_rx, |_current, _total| {
-            // Progress is tracked via publish_*_progress methods, no need for callback updates
-        })
+        .process_document_dag(&output_path, &tracker, shutdown_rx, |_current, _total| {})
         .await?;
 
-    // DJVU assembly can continue after page encoding has reached total; suppressing
-    // a separate "finalizing" phase keeps progress aligned with the 3-stage model.
     if config.text_format() != "djvu" {
         tracker.update(ProcessingStatus::AssemblingOutput);
     }
@@ -1729,8 +1625,6 @@ fn human_duration(d: Duration) -> String {
 mod tests {
     use super::*;
 
-    /// Wait for the other publishers at `barrier`, then publish every page of
-    /// a 50-page no-layout job.
     fn publish_every_page_after(barrier: &std::sync::Barrier, tracker: &ProgressTracker) {
         barrier.wait();
         for current in 1..=50 {
@@ -1915,18 +1809,12 @@ mod tests {
     }
 }
 
-// Perform unified dependency checks (OCR if requested, DJVU runtime readiness if needed)
 fn unified_dependency_preflight(config: &crate::PipelineConfig) -> Result<()> {
-    // Only the non-Linux/macOS branch below ever pushes onto this list (Linux/macOS
-    // OCR preflight either returns early or is a no-op), so `mut` is gated to match.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let missing: Vec<String> = Vec::new();
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let mut missing: Vec<String> = Vec::new();
 
-    // OCR preflight if enabled. PaddleOCR's assets are embedded, but model
-    // parsing alone does not prove that the selected GPU can compile and run
-    // them. Execute a tiny detector + recognizer probe before rendering pages.
     if config.enable_ocr() {
         #[cfg(lege_paddle_ocr)]
         lege_ocr::engine_paddle::PaddleOcrEngine::preflight_embedded().map_err(|e| {
@@ -1955,8 +1843,6 @@ fn unified_dependency_preflight(config: &crate::PipelineConfig) -> Result<()> {
         }
     }
 
-    // DJVU preflight: native encoding has no helper executable, but fail early
-    // if the optional debug-output directory cannot be prepared.
     if config.text_format() == "djvu" {
         let temp_dir = crate::app_dirs::djvu_base_dir();
         let djvu_cfg = crate::djvu::DjvuConfig {

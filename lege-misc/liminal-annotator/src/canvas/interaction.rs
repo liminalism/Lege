@@ -12,7 +12,6 @@ use crate::annotation::commands::{Annotation, Edit, PageDoc, new_annotation_id};
 use crate::annotation::geometry::{Box2, DragLimits, Handle, Point, apply_drag, apply_edge_drag};
 use crate::annotation::labels::FIGURE;
 
-/// Two clicks on a box closer together than this are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 use super::hit_test::pick;
@@ -24,7 +23,6 @@ pub enum ToolState {
     Idle,
     Drawing {
         class_id: u8,
-        /// Image coordinates.
         origin: Point,
         current: Point,
     },
@@ -32,12 +30,9 @@ pub enum ToolState {
         annotation_id: String,
         handle: Handle,
         original: Box2,
-        /// Image coordinate of the press.
         pointer_start: Point,
-        /// Screen position of the press, for the click/drag threshold.
         screen_start: Point,
         preview: Box2,
-        /// Set once the pointer has travelled past the drag threshold.
         dragging: bool,
     },
     Panning {
@@ -47,16 +42,12 @@ pub enum ToolState {
     },
 }
 
-/// Interaction tuning, all in physical screen pixels.
+// All in physical screen pixels (the settings' hit_slop is logical and scaled).
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
-    /// Half-width of the edge hit band.
     pub slop: f64,
-    /// Pointer travel below which a press on a box is a click (select only).
     pub drag_threshold: f64,
-    /// Smallest new box, per side, that a draw commits.
     pub min_draw: f64,
-    /// Smallest size a resize may shrink a box to.
     pub min_size: f64,
 }
 
@@ -71,14 +62,10 @@ impl Params {
     }
 }
 
-/// What a processed event changed, so the app knows what to redraw/save.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
-    /// The document changed (one committed edit).
     pub edited: bool,
-    /// The view transform changed (image layer must be re-rendered).
     pub view_changed: bool,
-    /// Something visible changed (overlay redraw).
     pub redraw: bool,
 }
 
@@ -95,17 +82,12 @@ pub struct Editor {
     pub state: ToolState,
     pub selected: Option<String>,
     pub active_class: u8,
-    /// Box and handle the pointer would grab now (hover feedback).
     pub hover: Option<(String, Handle)>,
-    /// Space is held: left-drag pans.
     pub space_held: bool,
     pub show_outlines: bool,
     pub zoom_mode: ZoomMode,
     pub params: Params,
-    /// Last pointer position (screen).
     pub pointer: Point,
-    /// The last click that only selected a box: its id, where, and when.
-    /// A second one in time makes a figure fill the page.
     last_click: Option<(String, Point, Instant)>,
 }
 
@@ -129,7 +111,6 @@ impl Editor {
         self.state != ToolState::Idle
     }
 
-    /// Forget per-page state on navigation.
     pub fn reset_for_page(&mut self) {
         self.state = ToolState::Idle;
         self.selected = None;
@@ -137,10 +118,6 @@ impl Editor {
         self.last_click = None;
     }
 
-    /// A click (press and release without a drag) on box `id`. The second
-    /// click of a double click on a figure makes it the whole page: a
-    /// full-page picture the detector cut short is one gesture, one undo.
-    /// No other class reacts.
     fn clicked(&mut self, id: &str, screen: Point, doc: &mut PageDoc) -> bool {
         let reach = self.params.drag_threshold.max(self.params.slop);
         let double = self.last_click.take().is_some_and(|(prev, at, when)| {
@@ -177,8 +154,6 @@ impl Editor {
         }
     }
 
-    /// The geometry to draw for annotation `id` right now (preview while
-    /// it is being dragged).
     pub fn preview_for(&self, id: &str) -> Option<Box2> {
         match &self.state {
             ToolState::Editing {
@@ -190,7 +165,6 @@ impl Editor {
         }
     }
 
-    /// The rubber band of a box being drawn, in image coordinates.
     pub fn drawing_box(&self, doc: &PageDoc) -> Option<(u8, Box2)> {
         match &self.state {
             ToolState::Drawing {
@@ -205,8 +179,6 @@ impl Editor {
         }
     }
 
-    /// Handle one pointer event. `doc` is `None` when no page is loaded
-    /// (only panning/zooming is then meaningful — and not even that).
     pub fn pointer(
         &mut self,
         ev: &PointerEvent,
@@ -231,7 +203,6 @@ impl Editor {
         }
     }
 
-    /// A press: starts a pan, an edit of the box under the pointer, or a new box.
     fn pointer_down(
         &mut self,
         ev: &PointerEvent,
@@ -242,7 +213,7 @@ impl Editor {
         let screen = Point::new(ev.position.0, ev.position.1);
         let mut out = Outcome::default();
         if self.state != ToolState::Idle {
-            return out; // a second button during a gesture is ignored
+            return out;
         }
         let button = ev.button.unwrap_or(MouseButton::Left);
         let pan = button == MouseButton::Middle || (button == MouseButton::Left && self.space_held);
@@ -250,8 +221,7 @@ impl Editor {
             self.state = ToolState::Panning {
                 button,
                 screen_start: screen,
-                // On the pan grid, so every later origin is the grid
-                // origin plus a whole number of pixels, exactly.
+                // On the pan grid, every later origin is the grid origin plus whole pixels exactly (keeps scroll_page bit-exact).
                 original_origin: Point::new(pan_grid(view.origin.x), pan_grid(view.origin.y)),
             };
             return out;
@@ -306,7 +276,6 @@ impl Editor {
         out
     }
 
-    /// A move: hover feedback when idle, else the gesture in progress follows.
     fn pointer_move(
         &mut self,
         ev: &PointerEvent,
@@ -362,7 +331,6 @@ impl Editor {
                     let now = view.screen_to_image(screen);
                     let delta = Point::new(now.x - pointer_start.x, now.y - pointer_start.y);
                     let next = if ev.modifiers.alt && handle.is_corner() {
-                        // Alt: move only the edge whose axis the drag favours.
                         let axis_x = delta.x.abs() >= delta.y.abs();
                         apply_edge_drag(*original, *handle, delta, axis_x, limits)
                     } else {
@@ -392,7 +360,6 @@ impl Editor {
         out
     }
 
-    /// A release: ends the gesture, committing the new or edited box.
     fn pointer_up(
         &mut self,
         ev: &PointerEvent,
@@ -407,8 +374,7 @@ impl Editor {
                 class_id, origin, ..
             } => {
                 self.last_click = None;
-                // The release position is authoritative, even if no
-                // move arrived between press and release.
+                // The release position is authoritative even if no move arrived.
                 let current = view.screen_to_image(screen);
                 let b = Box2::from_corners(origin, current).clamp_to(doc.width, doc.height);
                 let min = self.params.min_draw / view.scale;
@@ -464,15 +430,12 @@ impl Editor {
         out
     }
 
-    /// Escape or focus loss: abandon the gesture with no edit.
     pub fn cancel(&mut self) -> bool {
         let was_busy = self.state != ToolState::Idle;
         self.state = ToolState::Idle;
         was_busy
     }
 
-    /// Number key: reclassify the selection (one edit) and make the class
-    /// the active drawing class.
     pub fn choose_class(&mut self, class_id: u8, doc: &mut PageDoc) -> Outcome {
         let mut out = Outcome {
             redraw: true,
@@ -521,8 +484,6 @@ impl Editor {
         out
     }
 
-    /// Select the next/previous box in reading order (top-to-bottom,
-    /// left-to-right), for keyboard-only review.
     pub fn cycle_selection(&mut self, doc: &PageDoc, forward: bool) -> Outcome {
         if doc.annotations.is_empty() || self.is_busy() {
             return Outcome::default();
@@ -550,8 +511,6 @@ impl Editor {
         }
     }
 
-    /// Nudge the selection by whole image pixels (arrow keys with Ctrl), or
-    /// grow/shrink its bottom-right corner with Shift. One edit per press.
     pub fn nudge(&mut self, doc: &mut PageDoc, dx: f64, dy: f64, resize: bool) -> Outcome {
         let mut out = Outcome::default();
         if self.is_busy() {
@@ -578,7 +537,6 @@ impl Editor {
         out
     }
 
-    /// Drop a selection/hover that no longer exists (after undo/redo).
     pub fn reconcile(&mut self, doc: &PageDoc) {
         if let Some(id) = &self.selected {
             if doc.index_of(id).is_none() {

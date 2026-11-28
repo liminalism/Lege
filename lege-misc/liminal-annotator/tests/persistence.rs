@@ -86,7 +86,6 @@ fn abort_without_waiting_leaves_a_consistent_database() {
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
     assert_eq!(ok, "ok");
-    // Every page is either fully old or fully new: a page transaction is atomic.
     for k in database::page_keys(&conn, &Default::default()).unwrap() {
         let a = database::annotations(&conn, &k).unwrap();
         assert_eq!(a.len(), 8, "{k}: no partial page");
@@ -101,7 +100,6 @@ fn navigation_while_saving_keeps_the_edit() {
     let mut app = open_app(&f);
     let mut s = Screen::new(1280, 900, 1.0);
     s.frame(&mut app);
-    // Draw a box and immediately navigate away and back, before any ack.
     let a = app
         .view
         .image_to_screen(liminal_annotator::annotation::geometry::Point::new(
@@ -126,13 +124,11 @@ fn navigation_while_saving_keeps_the_edit() {
         9,
         "edit visible after returning"
     );
-    // Undo history survives the round trip too.
     assert!(app.doc.as_ref().unwrap().history.can_undo());
     app.flush();
     assert_eq!(app.unsaved(), 0);
     let conn = database::open(&f.project).unwrap();
     assert_eq!(database::annotations(&conn, &first).unwrap().len(), 9);
-    // Reopen at that page (by default the app opens the first unreviewed page).
     drop(app);
     let app = liminal_annotator::app::AnnotatorApp::new(liminal_annotator::app::AppConfig {
         project: f.project.clone(),

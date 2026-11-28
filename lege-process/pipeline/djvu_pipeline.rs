@@ -1,14 +1,6 @@
-//! Standalone DJVU pipeline - completely separate from PDF unified pipeline
-//!
-//! This pipeline handles DJVU document creation with full support for:
-//! - Layout detection and region-based processing
-//! - Margin processing (standardize/center and crop modes)
-//! - OCR with region-based and tiling modes
-//! - All binarization options (heavy sauvola, fixed threshold, etc.)
-//! - Page ranges
-//! - Different page dimensions support
-//! - **Concurrent document assembly** - pages are added to the document as they're processed
-use crate::djvu::{DjvuConfig, DjvuOrchestrator, PageData, spawn_djvu_writer_actor}; // Use native encoder + writer actor
+//! PDF -> DjVu pipeline, separate from the PDF pipeline; pages are added to the
+//! document as they finish.
+use crate::djvu::{DjvuConfig, DjvuOrchestrator, PageData, spawn_djvu_writer_actor};
 use crate::engine::Detection;
 use crate::margin::DocumentMarginAnalysis;
 use crate::pipeline::config::{InferenceResult, PipelineConfig, RenderedPageData};
@@ -37,23 +29,18 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
-/// Result from inference stage (after layout detection)
 #[derive(Debug, Clone)]
 pub struct DjvuInferenceData {
     pub rendered: RenderedPageData,
     pub inference_result: InferenceResult,
 }
-/// Result from binarization stage (ready for DJVU submission)
 #[derive(Debug, Clone)]
 pub struct DjvuBinarizedData {
     pub index: usize,
-    /// Preserve this page as one full-color IW44 background, without MRC/JB2
-    /// body-page processing.
     pub preserve_full_color: bool,
     pub adjusted_image: Arc<RgbImage>,
     pub binarized: Vec<u8>,
     pub cleaned_gray: Option<Vec<u8>>,
-    /// Preservation mode page: colour IW44 background under the JB2 mask.
     pub preserved: bool,
     pub detections: Vec<Detection>,
     pub original_width_pts: f32,
@@ -66,7 +53,6 @@ struct ComposedDjvuPage {
     encoded: djvu_encoder::doc::EncodedPage,
     page_index: usize,
 }
-/// Helper function to create DJVU pipeline configuration
 pub fn create_djvu_pipeline_config(
     output_path: &std::path::Path,
     config: &PipelineConfig,
@@ -82,7 +68,7 @@ pub fn create_djvu_pipeline_config(
         dpi: config.output_dpi(),
         clean: true,
         lossy: None,
-        iw44_quality: config.djvu_iw44_quality(), // Use quality from pipeline config
+        iw44_quality: config.djvu_iw44_quality(),
         work_dir,
         early_page_assembly: !(center_active || crop_active),
         pre_mask_color_layer: true,
@@ -92,12 +78,10 @@ pub fn create_djvu_pipeline_config(
             && config.text_format() != "jpeg",
         center_margins: center_active,
         crop_margins: crop_active,
-        no_binarization_mode: config.text_format() == "jpeg", // Use "jpeg" text format to indicate no binarization
+        no_binarization_mode: config.text_format() == "jpeg",
     };
     Ok(djvu_config)
 }
-/// Parallel tokio-based DJVU pipeline with TRUE concurrency
-/// Uses tokio channels for pipelined async processing with enhanced parallel processing stages
 #[allow(
     clippy::cognitive_complexity,
     reason = "linear stage orchestration: the score comes from `.await`/`?` desugaring and the no-op logging macro expansions; the stages are their own functions"
@@ -130,7 +114,6 @@ pub async fn create_and_run_djvu_source_pipeline(
         info_log!("[DJVU-Parallel] OCR enabled: {}", config.enable_ocr());
     }
 
-    // Check for cancellation before starting
     if let Ok(signal) = shutdown_rx.try_recv() {
         return Err(anyhow::anyhow!(
             "Processing cancelled: {}",
@@ -140,7 +123,6 @@ pub async fn create_and_run_djvu_source_pipeline(
         ));
     }
 
-    // Dispatch to the reflow variant when enabled
     if config.enable_reflow() {
         return crate::pipeline::reflow_pipeline::run_raster_reflow_djvu_pipeline(
             source,
@@ -153,9 +135,7 @@ pub async fn create_and_run_djvu_source_pipeline(
         .await;
     }
 
-    // Reset standard dimensions at the start of each new document
     crate::pipeline::reset_standard_dimensions();
-    // Calculate total pages
     let document_pages = source.page_count();
     let total_pages = match &page_range {
         Some(range) => {
@@ -172,8 +152,6 @@ pub async fn create_and_run_djvu_source_pipeline(
     };
     let page_index_offset: usize = page_range.as_ref().map(|r| r.start).unwrap_or(0);
     let document_session = source.document_session();
-    // Gate the GPU resize backend by document size: cold-start cost only pays
-    // back once we have enough pages to amortize device init.
     const MIN_PAGES_FOR_GPU_RESIZE: usize = 10;
     crate::resize::set_gpu_resize_enabled(total_pages >= MIN_PAGES_FOR_GPU_RESIZE);
     info_log!(
@@ -185,10 +163,9 @@ pub async fn create_and_run_djvu_source_pipeline(
             "disabled (<10 pages)"
         },
     );
-    // Create DJVU orchestrator
     let djvu_config = create_djvu_pipeline_config(output_path, &config)?;
-    let dpi = djvu_config.dpi; // Extract DPI before config is moved
-    let iw44_quality = djvu_config.iw44_quality; // Extract quality setting (0-100)
+    let dpi = djvu_config.dpi;
+    let iw44_quality = djvu_config.iw44_quality;
     let orchestrator = Arc::new(DjvuOrchestrator::new(djvu_config)?);
     let (config, shared_inference_handle) =
         crate::pipeline::helper_functions::initialize_inference_or_fallback(
@@ -197,9 +174,6 @@ pub async fn create_and_run_djvu_source_pipeline(
             "DJVU-Parallel",
         )?;
 
-    // Use the same adaptive worker limit for the margin pre-pass and the main
-    // page pipeline. Inference itself is additionally bounded by the shared
-    // GPU session pool.
     let pipeline_config = PipelineRuntimeLimits::djvu_from_config(&config);
     let cancellation = exprim::CancellationToken::new();
     let _lifetime = crate::pipeline::helper_functions::PipelineLifetime(cancellation.clone());
@@ -209,9 +183,6 @@ pub async fn create_and_run_djvu_source_pipeline(
             | crate::margin::MarginSettings::CropAndResize
     );
     let (margin_analysis, detection_cache) = if needs_margin_pass {
-        // The staged DjVu pipeline does not share the PDF page-job governor
-        // yet; the margin pass at least admits its own jobs (notably native
-        // image decodes) against the same budget sizing.
         let margin_budget_mb = crate::pipeline::source::page_memory_budget_mb();
         let margin_budget = Arc::new(tokio::sync::Semaphore::new(margin_budget_mb));
         let analysis_future = perform_document_margin_analysis(
@@ -244,11 +215,6 @@ pub async fn create_and_run_djvu_source_pipeline(
         )
     };
 
-    // Pipeline concurrency settings (similar to PDF pipeline)
-    // NOTE: no init_encode_semaphore here. The global encode semaphore is only acquired by
-    // encode_region_image/encode_page_data, which the DjVu path never calls — its heavy
-    // IW44/JB2 encode runs inside the in_flight-bounded encode stage (capped at
-    // djvu_encode_workers), so the semaphore would be redundant.
     info_log!(
         "[DJVU-Parallel] Pipeline configured with: render_buffer={}, inference_buffer={}, page_workers={}, process_workers={}, djvu_encode_workers={}",
         pipeline_config.render_buffer,
@@ -257,12 +223,10 @@ pub async fn create_and_run_djvu_source_pipeline(
         pipeline_config.process_workers,
         pipeline_config.djvu_encode_workers
     );
-    // Create channels with larger buffers for better pipelining
     let (render_tx, render_rx) = mpsc::channel::<RenderedPageData>(pipeline_config.render_buffer);
     let (infer_tx, infer_rx) = mpsc::channel::<DjvuInferenceData>(pipeline_config.inference_buffer);
     let (binarize_tx, binarize_rx) =
         mpsc::channel::<DjvuBinarizedData>(pipeline_config.channel_capacity);
-    // Setup progress tracking
     let layout_enabled = config.enable_layout_detection();
     let external_cb: Arc<dyn Fn(usize, usize) + Send + Sync + 'static> =
         Arc::new(progress_callback);
@@ -271,8 +235,6 @@ pub async fn create_and_run_djvu_source_pipeline(
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
     );
-    // Spawn source task. PDF and image-folder inputs advertise their own
-    // can fan out through the same downstream pipeline.
     let render_task: JoinHandle<Result<()>> = {
         let config = config.clone();
         let source = source.clone();
@@ -305,7 +267,6 @@ pub async fn create_and_run_djvu_source_pipeline(
         total_pages,
         layout_enabled,
     };
-    // Spawn inference stage with TRUE concurrency (similar to PDF pipeline)
     let infer_task: JoinHandle<Result<()>> = tokio::spawn(djvu_inference_stage(
         render_rx,
         infer_tx,
@@ -314,7 +275,6 @@ pub async fn create_and_run_djvu_source_pipeline(
         stage_progress.clone(),
         pipeline_config.page_workers,
     ));
-    // Spawn binarization & text extraction stage with TRUE concurrency (similar to PDF pipeline)
     let binarize_task: JoinHandle<Result<()>> = tokio::spawn(djvu_page_process_stage(
         infer_rx,
         binarize_tx,
@@ -327,12 +287,7 @@ pub async fn create_and_run_djvu_source_pipeline(
         external_cb.clone(),
         pipeline_config.process_workers,
     ));
-    // Spawn DjVu writer actor for concurrent document assembly. The writer
-    // owns the assembly side; the shared `Arc<DjvuDocument>` lets the parallel
-    // encode stage do the heavy IW44/JB2 encode off-thread.
-    // Background subsample: binarized mode keeps c44's ×3 default. Grayscale
-    // mode is resolution-aware — the IW44 background carries the ~1px
-    // antialiasing ring around the mask, which ×3 erases at low renders.
+    // Binarized keeps c44's x3; grayscale is resolution-aware: the IW44 background carries the ~1px antialiasing ring that x3 erases at low renders.
     let bg_subsample = if config.is_mrc_mode() {
         crate::pipeline::pdf_tokio_pipeline::mrc_background_subsample(
             config.target_height() as usize,
@@ -357,7 +312,6 @@ pub async fn create_and_run_djvu_source_pipeline(
     let epub_hocr_pages = Arc::new(Mutex::new(Vec::new()));
     let document_toc = Arc::new(Mutex::new(Vec::new()));
 
-    // Spawn encoding stage (encodes pages concurrently, then forwards to writer actor)
     let encode_task: JoinHandle<Result<()>> = tokio::spawn(djvu_compose_stage(
         binarize_rx,
         DjvuComposer {
@@ -375,7 +329,6 @@ pub async fn create_and_run_djvu_source_pipeline(
         cancellation.clone(),
         pipeline_config.djvu_encode_workers,
     ));
-    // Wait for all stages to complete with cancellation support
     info_log!("[DJVU-Parallel] Waiting for pipeline stages to complete...");
 
     use crate::pipeline::helper_functions::await_stage_or_cancel_with_token;
@@ -436,9 +389,6 @@ pub async fn create_and_run_djvu_source_pipeline(
     Ok(())
 }
 
-/// The outline the DjVu gets: the source's own outline remapped onto the
-/// output pages when it survives, else the one synthesized from the pages'
-/// title candidates.
 async fn djvu_document_outline(
     document_toc: &Mutex<Vec<crate::toc::PageTocData>>,
     document_session: Option<Arc<RenderSession>>,
@@ -476,7 +426,6 @@ async fn djvu_document_outline(
     Ok(merge_outline(source_outline, Some(synthetic)))
 }
 
-/// Package the EPUB sidecar from the gathered hOCR pages.
 async fn package_djvu_epub_sidecar(
     epub_path: std::path::PathBuf,
     hocr_pages: Vec<crate::pipeline::epub_pipeline::HocrPage>,
@@ -507,7 +456,6 @@ async fn package_djvu_epub_sidecar(
     Ok(())
 }
 
-/// Page counters the DjVu stages share for progress reporting.
 #[derive(Clone)]
 struct DjvuStageProgress {
     tracker: ProgressTracker,
@@ -519,7 +467,6 @@ struct DjvuStageProgress {
 }
 
 impl DjvuStageProgress {
-    /// Count a page through layout detection.
     fn page_detected(&self) {
         let detected_val = self.detected.fetch_add(1, Ordering::Relaxed) + 1;
         if self.layout_enabled {
@@ -534,7 +481,6 @@ impl DjvuStageProgress {
         }
     }
 
-    /// Count a page through binarization and return the new count.
     fn page_processed(&self) -> usize {
         let encoded_val = self.encoded.fetch_add(1, Ordering::Relaxed) + 1;
         if self.layout_enabled {
@@ -554,8 +500,6 @@ impl DjvuStageProgress {
     }
 }
 
-/// Inference stage: layout detection on up to `concurrency` rendered pages at
-/// once, each result forwarded as it completes.
 async fn djvu_inference_stage(
     mut render_rx: tokio::sync::mpsc::Receiver<RenderedPageData>,
     infer_tx: tokio::sync::mpsc::Sender<DjvuInferenceData>,
@@ -568,14 +512,12 @@ async fn djvu_inference_stage(
         "[DJVU-Parallel-Infer] Starting inference stage with concurrency={}",
         concurrency
     );
-    // Track in-flight inference tasks
     let mut in_flight: FuturesUnordered<BoxFuture<'static, Result<DjvuInferenceData>>> =
         FuturesUnordered::new();
     let mut input_exhausted = false;
     loop {
         tokio::select! {
-            biased; // Prioritize completing work over starting new work
-            // Collect completed inference results
+            biased;
             Some(result) = in_flight.next(), if !in_flight.is_empty() => {
                 let data = result.map_err(|e| {
                     anyhow!("[DJVU-Parallel-Infer] Inference task failed: {:#}", e)
@@ -583,7 +525,6 @@ async fn djvu_inference_stage(
                 progress.page_detected();
                 infer_tx.send(data).await.map_err(|e| anyhow!("Infer send failed: {}", e))?;
             }
-            // Accept new work if we have capacity
             Some(rendered) = render_rx.recv(), if in_flight.len() < concurrency && !input_exhausted => {
                 in_flight.push(Box::pin(crate::runtime_stats::track_future(
                     crate::runtime_stats::Stage::Inference,
@@ -594,30 +535,25 @@ async fn djvu_inference_stage(
                     ),
                 )));
             }
-            // Input channel closed
             else => {
                 if !input_exhausted && render_rx.is_closed() {
                     input_exhausted = true;
                     info_log!("[DJVU-Parallel-Infer] Input exhausted, draining {} in-flight tasks", in_flight.len());
                 }
-                // Exit when all work is done
                 if input_exhausted && in_flight.is_empty() {
                     break;
                 }
-                // If we can't make progress, yield
                 if in_flight.is_empty() {
                     tokio::task::yield_now().await;
                 }
             }
         }
     }
-    drop(infer_tx); // Close channel
+    drop(infer_tx);
     info_log!("[DJVU-Parallel-Infer] Inference stage complete");
     Ok(())
 }
 
-/// Binarization & text extraction stage: up to `concurrency` page tasks at
-/// once, each processed page forwarded as it completes.
 #[allow(clippy::too_many_arguments)]
 async fn djvu_page_process_stage(
     mut infer_rx: tokio::sync::mpsc::Receiver<DjvuInferenceData>,
@@ -640,7 +576,6 @@ async fn djvu_page_process_stage(
     loop {
         tokio::select! {
             biased;
-            // Collect completed processing results
             Some(result) = in_flight.next(), if !in_flight.is_empty() => {
                 let processed = match result {
                     Ok(Ok(processed)) => processed,
@@ -654,7 +589,6 @@ async fn djvu_page_process_stage(
                         return Err(anyhow!("DjVu binarization page task panicked: {}", e));
                     }
                 };
-                // `None` means the page processing was skipped, continue
                 let Some(processed_data) = processed else {
                     continue;
                 };
@@ -662,9 +596,7 @@ async fn djvu_page_process_stage(
                 external_cb(encoded_val, progress.total_pages);
                 binarize_tx.send(processed_data).await.map_err(|e| anyhow!("Binarize send failed: {}", e))?;
             }
-            // Accept new work if we have capacity
             Some(inference_data) = infer_rx.recv(), if in_flight.len() < concurrency && !input_exhausted => {
-                // Spawn processing task
                 let task = tokio::spawn(process_single_djvu_page(
                     config.clone(),
                     document_session.clone(),
@@ -688,12 +620,11 @@ async fn djvu_page_process_stage(
             }
         }
     }
-    drop(binarize_tx); // Close channel
+    drop(binarize_tx);
     info_log!("[DJVU-Parallel-Process] Binarization & text extraction stage complete");
     Ok(())
 }
 
-/// What a DjVu page is composed and compressed with.
 #[derive(Clone)]
 struct DjvuComposer {
     orchestrator: Arc<DjvuOrchestrator>,
@@ -702,9 +633,7 @@ struct DjvuComposer {
     bg_subsample: usize,
 }
 
-/// Page text the compose stage gathers for the outline and the EPUB sidecar.
 struct DjvuDocumentText {
-    /// Gather hOCR pages, for an EPUB sidecar.
     collect_hocr: bool,
     hocr_pages: Arc<Mutex<Vec<crate::pipeline::epub_pipeline::HocrPage>>>,
     toc: Arc<Mutex<Vec<crate::toc::PageTocData>>>,
@@ -737,8 +666,6 @@ impl DjvuDocumentText {
     }
 }
 
-/// Compose stage: up to `concurrency` pages composed and compressed at once,
-/// each handed to the writer as it completes.
 async fn djvu_compose_stage(
     mut binarize_rx: tokio::sync::mpsc::Receiver<DjvuBinarizedData>,
     composer: DjvuComposer,
@@ -790,7 +717,6 @@ async fn djvu_compose_stage(
     Ok(())
 }
 
-/// Compose and compress one page inside a blocking worker.
 async fn compose_djvu_page(
     binarized_data: DjvuBinarizedData,
     composer: DjvuComposer,
@@ -802,9 +728,6 @@ async fn compose_djvu_page(
     let page_data = PageData {
         index: binarized_data.index,
         preserve_full_color: binarized_data.preserve_full_color,
-        // The Arc is not shared past this point, so unwrap_or_clone
-        // moves the full-page RgbImage out instead of deep-copying it
-        // (falls back to a clone only if a reference somehow remains).
         rgb_image: Arc::unwrap_or_clone(binarized_data.adjusted_image),
         binarized: binarized_data.binarized,
         cleaned_gray: binarized_data.cleaned_gray,
@@ -813,8 +736,6 @@ async fn compose_djvu_page(
         hocr: binarized_data.hocr_text,
     };
 
-    // Compose and compress the typed page inside one blocking
-    // worker so IW44/JB2 encoding remains page-parallel.
     let page_index = page_data.index;
     let DjvuComposer {
         orchestrator,
@@ -944,7 +865,6 @@ fn build_djvu_inference_future(
         }),
     }
 }
-/// Process a single DJVU page with OCR/text extraction in the async part
 async fn process_single_djvu_page(
     config: Arc<PipelineConfig>,
     document_session: Option<Arc<RenderSession>>,
@@ -959,7 +879,6 @@ async fn process_single_djvu_page(
     let page_index = inference_data.rendered.index;
     let local_index = page_index.saturating_sub(page_index_offset);
     let preserve_full_color = should_preserve_cover_page(page_index, &config);
-    // CPU-heavy work in spawn_blocking (binarization and image processing only)
     let config_clone = config.clone();
     let input = DjvuPageProcessingInput {
         rendered: inference_data.rendered,
@@ -988,7 +907,6 @@ async fn process_single_djvu_page(
         original_width_pts,
         original_height_pts,
     } = cpu_result;
-    // OCR and text extraction in async part (not CPU-intensive, involves I/O and API calls)
     let hocr_text = extract_djvu_text_layer(
         &config,
         document_session.as_ref(),
@@ -1030,7 +948,6 @@ async fn process_single_djvu_page(
         toc,
     }))
 }
-/// CPU-intensive work for a single DJVU page (to be executed in spawn_blocking)
 struct DjvuPageProcessingInput {
     rendered: RenderedPageData,
     inference_result: InferenceResult,
@@ -1040,22 +957,15 @@ struct DjvuPageProcessingInput {
 struct DjvuPageProcessingOutput {
     adjusted_image: RgbImage,
     adjusted_detections: Vec<crate::engine::Detection>,
-    /// High-resolution adjusted raster retained for slow OCR ("render high,
-    /// resize low"); `Some` only when rendered above `target_height`.
     ocr_image: Option<RgbImage>,
     binarized: Vec<u8>,
-    /// Cleaned grayscale full page, `Some` only in grayscale/MRC mode.
     cleaned_gray: Option<Vec<u8>>,
-    /// `true` in preservation mode (colour page kept under the ink mask).
     preserved: bool,
     width: usize,
     height: usize,
     original_width_pts: f32,
     original_height_pts: f32,
 }
-/// Resize the page to its output height, scaling the detections with it.
-/// Returns the pre-resize raster when slow OCR should recognize it instead
-/// (moved out, not cloned), `None` otherwise.
 fn resize_djvu_page(
     adjusted_image: &mut RgbImage,
     adjusted_detections: &mut Vec<Detection>,
@@ -1071,14 +981,12 @@ fn resize_djvu_page(
     if target_w == 0 || target_h == 0 {
         return None;
     }
-    // Scale detection bboxes into target (output) space
     let sx = target_w as f32 / current_w as f32;
     let sy = target_h as f32 / current_h as f32;
     let mut scaled_detections = adjusted_detections.clone();
     for det in &mut scaled_detections {
         det.scale_bbox(sx, sy);
     }
-    // Resize image
     let params = crate::resize::ResizeParams {
         target_width: target_w,
         target_height: target_h,
@@ -1108,8 +1016,6 @@ fn resize_djvu_page(
     None
 }
 
-/// A copy of the page with every image region painted white, grown by a small
-/// pad, so the binarizer only sees text.
 fn premask_image_regions(
     adjusted_image: &RgbImage,
     adjusted_detections: &[Detection],
@@ -1140,7 +1046,6 @@ fn premask_image_regions(
     RgbImage::from_raw(w, h, masked_rgb).unwrap()
 }
 
-/// Consolidated CPU-intensive work for a single DJVU page (binarization only)
 fn process_djvu_cpu_intensive_work(
     input: DjvuPageProcessingInput,
 ) -> Result<DjvuPageProcessingOutput> {
@@ -1151,10 +1056,7 @@ fn process_djvu_cpu_intensive_work(
         margin_analysis,
     } = input;
     let preserve_full_color = should_preserve_cover_page(rendered.index, &config);
-    // 1. Apply region policy (CPU-heavy: image resizing/cropping)
     let (mut adjusted_image, mut adjusted_detections, free_aspect_crop) = if preserve_full_color {
-        // Preserve the complete source frame. The cover still follows requested
-        // output scaling below, but never body-page crop/center/region policies.
         ((*rendered.high_res_image).clone(), Vec::new(), false)
     } else if let Some(analysis) = margin_analysis.as_deref() {
         let adjusted = adjust_page_with_margin_analysis(
@@ -1174,14 +1076,7 @@ fn process_djvu_cpu_intensive_work(
         let (image, detections) = apply_djvu_region_policy(&rendered, &inference_result, &config)?;
         (image, detections, false)
     };
-    // 2. Resize to target height if needed (CPU-heavy: Lanczos3 filtering).
-    // Always normalize page dimensions regardless of layout mode — PDF source already
-    // renders at target_height so this is a no-op there, but folder source supplies
-    // images at native resolution and viewers reject DjVus built at those sizes.
-    //
-    // "Render high, resize low": when slow OCR rendered the page above
-    // target_height, retain the high-res raster for recognition (moved out, not
-    // cloned) before downscaling the encode-path image.
+    // Always normalise page size: folder sources arrive at native size and viewers reject DjVus built at those sizes.
     let effective_target_height = if free_aspect_crop {
         adjusted_image.height()
     } else {
@@ -1210,7 +1105,6 @@ fn process_djvu_cpu_intensive_work(
         );
     }
 
-    // Drop false image boxes over substantive text (mirrors the PDF pipeline).
     if config.text_format() != "jpeg" {
         let all_detections = adjusted_detections.clone();
         adjusted_detections.retain(|det| {
@@ -1221,9 +1115,6 @@ fn process_djvu_cpu_intensive_work(
         });
     }
 
-    // 2b. Pre-mask image regions before binarization so Sauvola only sees text.
-    // Mirrors the PDF pipeline: image content skews adaptive threshold calculations for
-    // adjacent text. The original adjusted_image is kept for dithering/encoding later.
     let has_image_regions = config.enable_layout_detection()
         && adjusted_detections
             .iter()
@@ -1239,17 +1130,9 @@ fn process_djvu_cpu_intensive_work(
         std::borrow::Cow::Borrowed(&adjusted_image)
     };
 
-    // 3. Binarize image (CPU-heavy: Sauvola on millions of pixels)
-    // In "jpeg" text format mode, skip binarization and use grayscale version for OCR/text layer
-    // In grayscale/MRC mode, clean the page and derive an ink-core bilevel buffer
-    // (the JB2 mask); keep the cleaned gray for the IW44 background.
     let mut cleaned_gray: Option<Vec<u8>> = None;
     let preserved = config.is_preserve_mode() && config.text_format() != "jpeg";
     let mut binarized = if preserved {
-        // Preservation mode: the page itself is never cleaned. The JB2 layer
-        // is where Sauvola and the grey-clean mask agree (see
-        // `preserve_ink_mask`); the composer keeps the colour page (ink
-        // whitened) as the IW44 background.
         crate::clean_gray::preserve_ink_mask(
             binarization_image.as_raw(),
             width,
@@ -1261,10 +1144,7 @@ fn process_djvu_cpu_intensive_work(
     } else if config.is_grayscale_mode() && config.text_format() != "jpeg" {
         let opts =
             crate::clean_gray::CleanOptions::production_for_height(height, config.invert_input());
-        // Adaptive-mask mode: Sauvola mask over the cleaned-gray background
-        // with a mask-keyed antialiasing collar (see pdf_tokio_pipeline and
-        // clean_page_for_mrc_with_mask; keeps faint staff lines contiguous
-        // in the JB2 layer without emptying the IW44 background).
+        // Sauvola mask with a mask-keyed antialiasing collar keeps faint staff lines contiguous in JB2 without emptying the IW44 background.
         let clean_result = if config.mrc_adaptive_mask() {
             let mask = binarize_djvu_image(&binarization_image, &config, false);
             crate::clean_gray::clean_page_for_mrc_with_mask(
@@ -1295,17 +1175,14 @@ fn process_djvu_cpu_intensive_work(
             }
         }
     } else if config.text_format() == "jpeg" {
-        // For JPEG-only mode in DJVU: create grayscale representation of the full RGB image
-        // This is used for OCR purposes but the RGB image will be encoded as IW44
         adjusted_image
             .as_raw()
             .chunks_exact(3)
             .map(|rgb| {
-                // Standard luminance conversion: 0.299*R + 0.587*G + 0.114*B
                 let r = rgb[0] as f32;
                 let g = rgb[1] as f32;
                 let b = rgb[2] as f32;
-                ((0.299 * r + 0.587 * g + 0.114 * b) as u8).max(1) // Ensure non-zero to avoid issues
+                ((0.299 * r + 0.587 * g + 0.114 * b) as u8).max(1)
             })
             .collect()
     } else {
@@ -1371,7 +1248,6 @@ fn process_djvu_cpu_intensive_work(
         original_height_pts: inference_result.original_height_pts,
     })
 }
-/// Extract text layer via OCR or PDF text extraction (runs in async context)
 #[allow(clippy::too_many_arguments)]
 async fn extract_djvu_text_layer(
     config: &PipelineConfig,
@@ -1385,7 +1261,6 @@ async fn extract_djvu_text_layer(
     detections: &[crate::engine::Detection],
     page_index: usize,
 ) -> Result<Option<String>> {
-    // How the page's text sits, so the recognizer reads it upright.
     let page_frame = (config.enable_ocr() && binarized.len() >= width * height).then(|| {
         crate::encoding::straighten::detect_frame_of_pixels(
             binarized,
@@ -1395,8 +1270,6 @@ async fn extract_djvu_text_layer(
         )
     });
     if config.enable_ocr() && config.slow_ocr_enabled() {
-        // Recognize on the high-res raster when available; detections and the
-        // returned hOCR are in output (page) space.
         let (ocr_src, ocr_binary): (&RgbImage, &[u8]) = match ocr_image {
             Some(hi) => (hi, &[]),
             None => (adjusted_image, binarized),
@@ -1417,14 +1290,10 @@ async fn extract_djvu_text_layer(
             Err(e) => Err(anyhow!("Page {}: PaddleOCR failed: {e:#}", page_index)),
         }
     } else if config.enable_ocr() {
-        // PP-OCR (paddle) backend runs on the page raster (DBNet needs grayscale,
-        // not the 1bpp mask) and does its own line detection.
         #[cfg(lege_paddle_ocr)]
         let result = {
             let _ = (binarized, detections);
             let page_rgb = ocr_image.unwrap_or(adjusted_image);
-            // A separately rendered OCR image can be higher resolution than the
-            // output page. Reuse the cleaner result only when the rasters match.
             let reusable_cleaned = cleaned_gray.filter(|gray| {
                 (page_rgb.width() as usize).checked_mul(page_rgb.height() as usize)
                     == Some(gray.len())
@@ -1441,7 +1310,6 @@ async fn extract_djvu_text_layer(
 
         #[cfg(not(lege_paddle_ocr))]
         let result = {
-            // The legacy mask-based path recognizes the page as scanned.
             let _ = (cleaned_gray, page_frame);
             let use_regions = crate::ocr::fast::should_use_region_ocr(
                 config.enable_layout_detection(),
@@ -1517,7 +1385,6 @@ async fn extract_djvu_text_layer(
         }
     }
 }
-/// Apply region policy transform (margins, layout) for DJVU
 fn apply_djvu_region_policy(
     rendered: &RenderedPageData,
     inference_result: &InferenceResult,
@@ -1538,7 +1405,6 @@ fn apply_djvu_region_policy(
     };
     Ok(policy.transform(rendered, inference_result, config))
 }
-/// Binarize DJVU image — delegates to the shared pipeline helper.
 pub(crate) fn binarize_djvu_image(
     image: &RgbImage,
     config: &PipelineConfig,

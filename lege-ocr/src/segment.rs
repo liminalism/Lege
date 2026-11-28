@@ -1,19 +1,12 @@
 use crate::types::{SegmentationConfidence, SegmentationResult};
 
-/// Parameters for projection-profile line segmentation.
 #[derive(Debug, Clone)]
 pub struct SegmentParams {
-    /// Fraction of bbox size to expand on each side before analysis
     pub expand_pct: f32,
-    /// Minimum line height in pixels (lines shorter than this are merged upward)
     pub min_line_height_px: u32,
-    /// Maximum plausible line height in pixels (for confidence scoring)
     pub max_line_height_px: u32,
-    /// A row is a valley if its smoothed ink count < valley_threshold * local_max
     pub valley_threshold: f32,
-    /// Box-filter smoothing radius (rows on each side)
     pub smooth_radius: usize,
-    /// Lines with fewer than this many ink pixels are discarded as noise
     pub min_ink_pixels: u32,
 }
 
@@ -30,14 +23,6 @@ impl Default for SegmentParams {
     }
 }
 
-/// Segment a text region into individual line bounding boxes using horizontal
-/// projection profile analysis.
-///
-/// `binary`: flat buffer, one byte per pixel; 0 = ink, 255 = background. Row-major.
-/// `image_width`, `image_height`: dimensions of the full image buffer.
-/// `region_bbox`: [x1, y1, x2, y2] of the region in that same pixel space.
-///
-/// Returns `SegmentationResult` with bboxes in the same pixel space.
 pub fn segment_region(
     binary: &[u8],
     image_width: u32,
@@ -62,7 +47,6 @@ pub fn segment_region(
     let rx2 = rx2.min(image_width);
     let ry2 = ry2.min(image_height);
 
-    // Expand by expand_pct, clamped to image bounds
     let expand_pct = if params.expand_pct.is_finite() {
         params.expand_pct.clamp(0.0, 1.0)
     } else {
@@ -96,9 +80,7 @@ pub fn segment_region(
     let valleys = find_valleys(&smoothed, valley_threshold, adaptive_min_gap);
     let raw_bboxes = valleys_to_bboxes(&valleys, x1, x2, y1, y2);
 
-    // Drop empty/noise bands only after every interval has had an opportunity
-    // to prove that it contains ink. Short intervals may be real captions,
-    // page numbers, superscripts, or tightly-spaced formula rows.
+    // Drop noise bands only after every interval was checked for ink: short ones may be captions.
     let non_empty: Vec<[u32; 4]> = raw_bboxes
         .into_iter()
         .filter(|bbox| count_ink(binary, image_width as usize, bbox) >= params.min_ink_pixels)
@@ -115,8 +97,6 @@ pub fn segment_region(
     }
 }
 
-/// A segmentation the caller should not trust for line-level work — either no
-/// split was found or the region had to be returned whole.
 fn low_confidence(line_bboxes: Vec<[u32; 4]>) -> SegmentationResult {
     SegmentationResult {
         line_bboxes,
@@ -124,9 +104,6 @@ fn low_confidence(line_bboxes: Vec<[u32; 4]>) -> SegmentationResult {
     }
 }
 
-/// Compute per-row ink pixel count within a sub-rectangle of the image.
-///
-/// Exported for use in debug output (projection CSV).
 pub fn horizontal_projection(
     binary: &[u8],
     image_width: usize,
@@ -218,7 +195,6 @@ fn find_valleys(smoothed: &[f32], threshold: f32, min_gap_rows: usize) -> Vec<us
         return Vec::new();
     }
     let cut = global_max * threshold;
-    // Collect midpoints of valley runs
     let mut valleys = Vec::new();
     let mut i = 0;
     while i < smoothed.len() {
@@ -233,7 +209,6 @@ fn find_valleys(smoothed: &[f32], threshold: f32, min_gap_rows: usize) -> Vec<us
         }
     }
 
-    // Enforce minimum spacing between split points
     let mut filtered: Vec<usize> = Vec::new();
     for v in valleys {
         if filtered
@@ -317,8 +292,6 @@ fn assess_confidence(bboxes: &[[u32; 4]], params: &SegmentParams) -> Segmentatio
         return SegmentationConfidence::Medium;
     }
 
-    // Heights are all plausible, but wildly uneven ones still suggest the
-    // valleys landed between the wrong rows.
     let min_height = *heights.iter().min().unwrap_or(&1);
     let max_height = *heights.iter().max().unwrap_or(&1);
     if min_height == 0 || max_height > min_height.saturating_mul(3) {
@@ -328,8 +301,6 @@ fn assess_confidence(bboxes: &[[u32; 4]], params: &SegmentParams) -> Segmentatio
     }
 }
 
-/// Estimate the baseline y (crop-local) from a binary single-line crop.
-/// Returns `None` if the image is empty.
 pub fn estimate_baseline(binary: &[u8], width: usize, height: usize) -> Option<u32> {
     if height < 4 || binary.is_empty() {
         return None;

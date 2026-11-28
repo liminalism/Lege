@@ -1,12 +1,4 @@
-//! Append-only PdfSink: BufWriter over the output file, u64 offset table
-//! indexed by object number, arrival-order ID allocation, StreamBody
-//! (Shared Arc<[u8]> / Owned) written without copies.
-//!
-//! The sink is the byte-level heart of the emitter. It hands out object numbers
-//! in arrival order, records each object's byte offset when it is written, and
-//! frames indirect objects and stream objects. It never buffers whole objects
-//! in memory beyond what the caller already holds — a shared image body is
-//! written straight from its `Arc<[u8]>`.
+//! Never buffers whole objects: a shared image body is written straight from its `Arc<[u8]>`.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -14,23 +6,16 @@ use std::sync::Arc;
 use crate::serialize::{PdfValue, write_u64, write_value};
 use crate::types::{ObjectId, Result};
 
-/// The 4-byte binary marker recommended by PDF 32000-1 §7.5.2 so tools treat
-/// the file as binary.
 const BINARY_MARKER: &[u8] = b"%\xE2\xE3\xCF\xD3\n";
 
-/// A stream body, written without copying where possible.
 pub enum StreamBody {
-    /// Shared, immutable payload straight from an encoder (`Arc<[u8]>`).
     Shared(Arc<[u8]>),
-    /// Owned payload (e.g. a freshly compressed content stream).
     Owned(Vec<u8>),
-    /// No bytes (a zero-length stream).
     Empty,
 }
 
 impl std::fmt::Debug for StreamBody {
-    // Manual: a derived impl would dump the raw stream payload (up to
-    // multi-MB image bytes); report the variant and length instead.
+    // Manual: a derived impl would dump multi-MB payloads.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StreamBody::Shared(a) => f
@@ -64,18 +49,14 @@ impl StreamBody {
     }
 }
 
-/// Append-only PDF byte sink with an object-offset table.
 pub struct PdfSink<W: Write> {
     inner: W,
     pos: u64,
-    /// `offsets[num]` = byte offset of object `num`. Index 0 is the free head
-    /// and is never a real object.
     offsets: Vec<u64>,
 }
 
 impl<W: Write> std::fmt::Debug for PdfSink<W> {
-    // Manual: `#[derive(Debug)]` would add a `where W: Debug` bound that
-    // constrains every call site; `inner` is opaque anyway, so it's skipped.
+    // Manual: a derive would add a `W: Debug` bound to every call site.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PdfSink")
             .field("pos", &self.pos)
@@ -85,13 +66,11 @@ impl<W: Write> std::fmt::Debug for PdfSink<W> {
 }
 
 impl<W: Write> PdfSink<W> {
-    /// Create a sink and emit the file header for the given PDF version
-    /// (e.g. `"1.7"`).
     pub fn new(inner: W, version: &str) -> Result<Self> {
         let mut s = Self {
             inner,
             pos: 0,
-            offsets: vec![0], // index 0 reserved for the free object
+            offsets: vec![0],
         };
         s.write_bytes(b"%PDF-")?;
         s.write_bytes(version.as_bytes())?;
@@ -100,25 +79,20 @@ impl<W: Write> PdfSink<W> {
         Ok(s)
     }
 
-    /// Current byte position (used by xref for `startxref`).
     pub fn position(&self) -> u64 {
         self.pos
     }
 
-    /// The object-offset table, index 0 = free head. `len()` is the xref
-    /// `Size`.
     pub fn offsets(&self) -> &[u64] {
         &self.offsets
     }
 
-    /// Reserve the next object number in arrival order.
     pub fn alloc_id(&mut self) -> ObjectId {
         let num = self.offsets.len() as u32;
         self.offsets.push(0);
         ObjectId::new(num)
     }
 
-    /// Write a non-stream indirect object whose body is already serialized.
     pub fn write_indirect(&mut self, id: ObjectId, body: &[u8]) -> Result<()> {
         self.begin_object(id)?;
         self.write_bytes(body)?;
@@ -126,16 +100,13 @@ impl<W: Write> PdfSink<W> {
         Ok(())
     }
 
-    /// Write an indirect object from a generic `PdfValue` (cold path).
     pub fn write_value_object(&mut self, id: ObjectId, value: &PdfValue<'_>) -> Result<()> {
         let mut body = Vec::new();
         write_value(&mut body, value);
         self.write_indirect(id, &body)
     }
 
-    /// Write a stream object. `dict` must be the complete `<< … >>` dictionary
-    /// INCLUDING a correct `/Length` equal to `body.len()`. The body bytes are
-    /// written verbatim between `stream`/`endstream` with no copy.
+    // `dict` must include `/Length` equal to `body.len()`.
     pub fn write_stream(&mut self, id: ObjectId, dict: &[u8], body: &StreamBody) -> Result<()> {
         self.begin_object(id)?;
         self.write_bytes(dict)?;
@@ -145,22 +116,16 @@ impl<W: Write> PdfSink<W> {
         Ok(())
     }
 
-    /// Append raw bytes to the trailer region (xref table, trailer dict,
-    /// startxref). Used by `xref.rs`.
     pub fn write_raw(&mut self, bytes: &[u8]) -> Result<()> {
         self.write_bytes(bytes)
     }
 
-    /// Flush the underlying writer and return it.
     pub fn finish(mut self) -> Result<W> {
         self.inner.flush().map_err(crate::types::WriteError::from)?;
         Ok(self.inner)
     }
 
-    // --- internals ------------------------------------------------------
-
     fn begin_object(&mut self, id: ObjectId) -> Result<()> {
-        // Record the offset of this object number.
         let num = id.num as usize;
         debug_assert!(num < self.offsets.len(), "object id was not alloc'd");
         self.offsets[num] = self.pos;
@@ -188,7 +153,6 @@ mod tests {
     #[test]
     fn header_and_offsets() {
         let mut sink = PdfSink::new(Vec::new(), "1.7").unwrap();
-        // header length: "%PDF-1.7\n" (9) + marker (6) = 15
         assert_eq!(sink.position(), 15);
 
         let id1 = sink.alloc_id();
@@ -202,7 +166,6 @@ mod tests {
         let body = StreamBody::Owned(b"hello".to_vec());
         sink.write_stream(id2, b"<</Length 5>>", &body).unwrap();
 
-        // offsets[0] is the free head; 1 and 2 are the two objects.
         assert_eq!(sink.offsets().len(), 3);
         assert_eq!(sink.offsets()[1], off1);
         assert_eq!(sink.offsets()[2], off2);
@@ -223,7 +186,6 @@ mod tests {
         sink.write_stream(id, &dict, &StreamBody::Shared(payload))
             .unwrap();
         let bytes = sink.finish().unwrap();
-        // The three raw payload bytes appear between stream/endstream.
         let needle = b"stream\n\x00\x01\xFF\nendstream";
         assert!(
             bytes.windows(needle.len()).any(|w| w == needle),

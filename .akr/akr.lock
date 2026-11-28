@@ -5,8 +5,7 @@ build {
     tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    commit git:f8fce322716411c690124183cea777977f4db1a7
-    source_graph "sha256:bba2bcc71d64551d11eebf3bf8194d466856767374c202a10baf3506c8197898"
+    source_graph "sha256:e23c2e12ef1c4b37ec61d0431dc701e61f355759aa77086fd66ff211b2f32930"
 }
 
 source ".akr/project.akr" {
@@ -100,8 +99,8 @@ source ".akr/records/lege-ecosystem/requirements.akr" {
 }
 
 source ".akr/records/lege-ecosystem/work.akr" {
-    hash "sha256:83e64f4716f1cfa35249c2212ed30e95117e8679cd60a153c90c1785476a6713"
-    records 178
+    hash "sha256:0ca8fd9050cdf2c162a86a1ecb1fe9b08f096a364f0920ff078941f476240b85"
+    records 179
 }
 
 resolution @lege-ecosystem.assessment.glyph-outlines-rasterized-into-a-jbig2-layer/1 {
@@ -5562,6 +5561,11 @@ seal @lege-ecosystem.work.auto-toc-all-outputs/1 {
 seal @lege-ecosystem.work.auto-width-about-dialog/1 {
     state completed
     hash "sha256:9f9ae4b5c33667c74573c6ff58166188605bd00c596c00556382e5cb8fdda7fe"
+}
+
+seal @lege-ecosystem.work.comment-and-test-pruning-20261128/1 {
+    state active
+    hash "sha256:c5401681e80cddaf0d885229c7f20561a579d496fdcc284defec0f3238cdacb2"
 }
 
 seal @lege-ecosystem.work.component-level-parallelism/1 {

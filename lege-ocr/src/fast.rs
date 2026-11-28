@@ -1,14 +1,5 @@
-/// Synchronous helpers for the **fast** OCR path (region/tile/full-page).
-///
-/// These functions contain no async or tokio code. The async orchestration
-/// (semaphore, spawn_blocking, fan-out) lives in `src/ocr/fast.rs` in the
-/// root lege crate.
 use anyhow::Result;
 
-/// Extract a rectangular sub-region from a flat row-major single-channel image.
-///
-/// `bbox` is `[x1, y1, x2, y2]` (floating-point, will be rounded to pixel boundaries).
-/// Returns `(region_bytes, width, height)`.
 pub fn extract_region(
     image_data: &[u8],
     image_width: usize,
@@ -60,8 +51,6 @@ pub fn extract_region(
     Ok((out, rw, rh))
 }
 
-/// Decide whether to use region-based OCR (layout detections available and count
-/// is within the per-page cap).
 pub fn should_use_region_ocr(enable_layout_detection: bool, detection_count: usize) -> bool {
     if !enable_layout_detection || detection_count == 0 {
         return false;
@@ -69,8 +58,6 @@ pub fn should_use_region_ocr(enable_layout_detection: bool, detection_count: usi
     detection_count <= MAX_REGION_OCR_BOXES
 }
 
-/// Cap on the number of regions per page for region-based fast OCR.
-/// Beyond this, tiling is used to avoid per-region setup overhead.
 pub const MAX_REGION_OCR_BOXES: usize = 12;
 
 #[cfg(test)]
@@ -79,7 +66,7 @@ mod tests {
 
     #[test]
     fn extract_region_basic() {
-        let image = vec![0u8; 100]; // 10x10
+        let image = vec![0u8; 100];
         let (region, w, h) = extract_region(&image, 10, 10, [2.0, 2.0, 8.0, 8.0]).unwrap();
         assert_eq!(w, 6);
         assert_eq!(h, 6);

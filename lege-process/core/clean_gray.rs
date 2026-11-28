@@ -1,18 +1,7 @@
-//! Grayscale scanned-page cleanup transform + MRC split helpers.
-//!
-//! Ported from the `graytest` tester (grayscale-tester-area) after rounds 1-7
-//! of evaluation. Pipeline:
-//!   gray → background estimate (downscale → local max → blur → upscale) →
-//!   divide by background → level remap (auto black point) → gamma →
-//!   paper-white floor → optional halo clean.
-//!
-//! The transform is paper-color independent (the divide-by-background step
-//! normalizes any paper tone to white). Auto strength derives the black point
-//! per page so faint and dark ink are handled uniformly.
-//!
-//! For MRC/layered output, [`ink_mask`] splits the cleaned page into a bilevel
-//! ink-core mask (for JBIG2/JB2) and [`mrc_background`] produces the
-//! white-filled residual (for JP2/IW44). See `grayscale-tester-area/FINDINGS.md`.
+//! Grayscale scan cleanup + MRC split, ported from the `graytest` tester
+//! (`grayscale-tester-area/FINDINGS.md`): background estimate (downscale, local max, blur, upscale),
+//! divide, auto black-point remap, gamma, paper-white floor, optional halo clean. Paper-colour independent.
+//! [`ink_mask`] / [`mrc_background`] split the result into a JBIG2/JB2 mask and a white-filled JP2/IW44 residual.
 
 use anyhow::{Result, anyhow};
 use image::{GrayImage, imageops};
@@ -20,10 +9,7 @@ use rayon::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BgEstimator {
-    /// Downscale → gaussian blur → upscale.
     Blur,
-    /// Downscale → local max (dilation) → blur → upscale. Less likely to
-    /// absorb dense ink into the paper model; the production default.
     MaxBlur,
 }
 
@@ -32,16 +18,10 @@ pub enum Strength {
     Gentle,
     Standard,
     Strong,
-    /// Black point derived per page from the normalized ink percentile; white
-    /// point fixed at 0.93. Handles faint and dark ink uniformly. Production
-    /// default (see FINDINGS round 2).
     Auto,
 }
 
 impl Strength {
-    /// (white point, black point) as fractions of full brightness after
-    /// normalization. `Auto` returns the gentle fallback; the real value comes
-    /// from [`auto_points`] once the normalized image exists.
     pub fn points(self) -> (f64, f64) {
         match self {
             Strength::Gentle | Strength::Auto => (0.93, 0.45),
@@ -51,14 +31,9 @@ impl Strength {
     }
 }
 
-/// Derive remap points from the normalized image histogram.
-///
-/// Ink level = 25th percentile of pixels darker than 0.7·255 in the normalized
-/// image. The black point sits just below it so ink cores land near 0 whether
-/// the source ink is faint or dense. Pages with almost no ink (< 0.3%) fall
-/// back to the gentle points.
 fn auto_points(norm_hist: &[u64; 256], total: u64) -> (f64, f64) {
-    const DARK_CUTOFF: usize = 178; // 0.7 * 255
+    // 0.7 * 255: the auto black point is a percentile of the pixels darker than this.
+    const DARK_CUTOFF: usize = 178;
     let n_dark: u64 = norm_hist[..DARK_CUTOFF].iter().sum();
     if total == 0 || (n_dark as f64) < total as f64 * 0.003 {
         return Strength::Gentle.points();
@@ -82,26 +57,15 @@ pub struct CleanOptions {
     pub dpi: u32,
     pub strength: Strength,
     pub bg_estimator: BgEstimator,
-    /// Downscale divisor for the background-estimation image.
     pub bg_downscale: u32,
-    /// Local-max radius on the downscaled image (MaxBlur only).
     pub bg_max_radius: usize,
     pub gamma: f64,
-    /// Values >= this are forced to 255 after remap. 0 disables.
     pub paper_white_floor: u8,
-    /// Quantize to this many gray levels after remap. 0 disables (JP2 does not
-    /// benefit from pre-quantization — kept for completeness).
     pub quantize_levels: u8,
-    /// Halo clean: flatten everything not near real ink to pure white.
     pub halo: Option<HaloOptions>,
-    /// Invert the source luma before cleaning (for light-on-dark scans).
     pub invert_input: bool,
 }
 
-/// Post-step that guarantees a flat white background: pixels darker than
-/// `ink_threshold` form the ink mask; connected components smaller than
-/// `min_ink_area` are dropped (despeckle); the surviving mask is dilated by
-/// `radius` so antialiasing halos survive; everything outside goes to 255.
 #[derive(Clone, Copy, Debug)]
 pub struct HaloOptions {
     pub ink_threshold: u8,
@@ -137,8 +101,6 @@ impl Default for CleanOptions {
 }
 
 impl CleanOptions {
-    /// Production preset: auto black point + halo clean at the given render DPI.
-    /// This is the winning configuration from the tester evaluation.
     pub fn production(dpi: u32, invert_input: bool) -> Self {
         Self {
             dpi,
@@ -149,11 +111,7 @@ impl CleanOptions {
         }
     }
 
-    /// Production preset scaled to the page's render height. The halo
-    /// geometry (despeckle area, dilation radius) was tuned on ~2600px pages;
-    /// applied unscaled at 1200px it eats fragments of thin light strokes —
-    /// glyph pieces vanish from the mask AND the background. Scale it down
-    /// with the render size so despeckle only removes true specks.
+    // Halo geometry was tuned at ~2600 px; unscaled at lower sizes it erases thin light strokes.
     pub fn production_for_height(page_height: usize, invert_input: bool) -> Self {
         let scale = (page_height as f64 / 2600.0).clamp(0.3, 2.0);
         let radius = ((3.0 * scale).round() as usize).max(2);
@@ -182,14 +140,13 @@ pub struct CleanStats {
 }
 
 pub struct CleanedPage {
-    /// 8-bit grayscale, row-major, length `width * height`.
     pub pixels: Vec<u8>,
     pub width: usize,
     pub height: usize,
     pub stats: CleanStats,
 }
 
-/// BT.601 luma (matches the tester's PIL-compatible conversion).
+// BT.601 integer luma matching the tester's PIL conversion; keep the rounding for parity.
 pub fn rgb_to_luma(rgb: &[u8], gray: &mut [u8]) {
     debug_assert_eq!(rgb.len(), gray.len() * 3);
     gray.par_iter_mut()
@@ -200,7 +157,6 @@ pub fn rgb_to_luma(rgb: &[u8], gray: &mut [u8]) {
         });
 }
 
-/// Clean an already-grayscale page. `gray` is single-channel, row-major.
 pub fn clean_gray_page(
     gray: &[u8],
     width: usize,
@@ -220,8 +176,6 @@ pub fn clean_gray_page(
         ));
     }
 
-    // Optional inversion for light-on-dark scans, applied before cleaning so
-    // the background estimator sees paper as the bright field.
     let owned;
     let gray: &[u8] = if opts.invert_input {
         owned = gray.iter().map(|&v| 255 - v).collect::<Vec<u8>>();
@@ -277,8 +231,6 @@ pub fn clean_gray_page(
         halo_clean(&mut out, width, height, halo);
     }
 
-    // Collect the reporting statistics in one memory pass; pages are large
-    // enough that four separate parallel scans were measurable overhead.
     let (white, near_white, black, sum) = out
         .par_iter()
         .fold(
@@ -311,12 +263,6 @@ pub fn clean_gray_page(
     })
 }
 
-/// Adaptive mask threshold: Otsu over the cleaned page's non-white pixels,
-/// clamped to [100, 200]. Books with dark heavy type land near the bottom of
-/// the range (same behavior as the old fixed 100); books whose strokes stay
-/// light after cleaning (thin serif faces at low render heights) get a higher
-/// cut so the glyph BODIES go into the crisp full-res mask instead of
-/// surviving only as gray ghosts in the subsampled background.
 pub fn adaptive_ink_threshold(cleaned: &[u8]) -> u8 {
     let mut hist = [0u64; 256];
     for &v in cleaned {
@@ -329,7 +275,6 @@ pub fn adaptive_ink_threshold(cleaned: &[u8]) -> u8 {
         return 100;
     }
 
-    // Otsu between-class variance maximization over the non-white histogram.
     let sum_all: u64 = hist.iter().enumerate().map(|(v, &c)| v as u64 * c).sum();
     let (mut w0, mut sum0) = (0u64, 0u64);
     let (mut best_t, mut best_var) = (100usize, 0.0f64);
@@ -354,13 +299,6 @@ pub fn adaptive_ink_threshold(cleaned: &[u8]) -> u8 {
     (best_t as u8).clamp(100, 200)
 }
 
-/// Produce the MRC split for one rendered page — shared by the PDF and DjVu
-/// pipelines so both derive the grayscale background and the ink mask
-/// identically. Returns `(cleaned_gray, binarized)` where `binarized` is
-/// 0 = ink, 255 = paper (the pipelines' bilevel convention), suitable for the
-/// JBIG2/JB2 mask, region masking, and fast OCR.
-///
-/// `ink_threshold` 0 selects the per-page [`adaptive_ink_threshold`].
 pub fn clean_page_for_mrc(
     rgb: &[u8],
     width: usize,
@@ -369,11 +307,7 @@ pub fn clean_page_for_mrc(
     ink_threshold: u8,
 ) -> Result<(Vec<u8>, Vec<u8>)> {
     let luma = checked_rgb_to_luma(rgb, width, height)?;
-    // The halo cleaner must never erase pixels the mask threshold would keep:
-    // halo_clean runs first and flattens everything not near sub-`halo.ink_threshold`
-    // ink to pure white, so a mask threshold above it (e.g. --mrc-ink-threshold 205
-    // for faint scans) would otherwise be silently neutered — faint strokes vanish
-    // from BOTH layers and thin staff lines break. Raise the halo cut to match.
+    // The halo cut is raised to the mask threshold: halo_clean runs first and would erase strokes the mask keeps.
     let mut opts = *opts;
     if ink_threshold > 0
         && let Some(halo) = opts.halo.as_mut()
@@ -395,20 +329,6 @@ pub fn clean_page_for_mrc(
     Ok((cleaned.pixels, binarized))
 }
 
-/// The preservation-mode ink mask: a pixel is ink only where both the
-/// caller's local-contrast mask (Sauvola on the raw render) and the
-/// grayscale-clean mask of [`clean_page_for_mrc`] call it ink.
-///
-/// Each mask alone fails on tinted scans in a different place. Sauvola keeps
-/// paper grain as specks and outlines every edge between paper and a
-/// premasked white picture box; the clean mask has neither (it flattens the
-/// paper first) but fills whole mid-tone areas, such as a coloured stamp.
-/// Text strokes are in both. Nothing here touches the page itself: the
-/// cleaned grey is discarded, and pixels left out of the mask simply stay in
-/// the colour background at their own tone. If the clean fails, the Sauvola
-/// mask is returned unchanged.
-///
-/// Both masks and the result use the pipeline convention: 0 = ink, 255 = paper.
 pub fn preserve_ink_mask(
     rgb: &[u8],
     width: usize,
@@ -427,20 +347,6 @@ pub fn preserve_ink_mask(
     }
 }
 
-/// Like [`clean_page_for_mrc`], but the ink mask is supplied by the caller
-/// (e.g. the Sauvola binarizer in `mrc_adaptive_mask` mode) and only the
-/// cleaned background is produced.
-///
-/// Near mask ink the threshold-keyed halo clean is replaced by a
-/// **mask-keyed collar** within `halo.radius` of it; elsewhere the ordinary
-/// halo clean decides, so a picture the mask barely touches is not erased. This matters because an adaptive mask is
-/// thicker than the cleaned-image ink cores — with the ordinary halo the
-/// mask swallows the entire antialiasing skirt and `mrc_background`'s
-/// white-fill then leaves the JP2/IW44 layer empty, so the composite looks
-/// binarized (blocky edges, no halo). Keying the collar to the mask keeps
-/// the real rendered antialiasing in a ring around every masked stroke.
-///
-/// `ink_mask` uses the pipeline convention: 0 = ink, 255 = paper.
 pub fn clean_page_for_mrc_with_mask(
     rgb: &[u8],
     width: usize,
@@ -458,31 +364,17 @@ pub fn clean_page_for_mrc_with_mask(
         ));
     }
     let luma = checked_rgb_to_luma(rgb, width, height)?;
-    // Run the cleaning WITHOUT the threshold-keyed halo; the collar below
-    // replaces it.
     let mut opts_no_halo = *opts;
     let halo = opts_no_halo.halo.take();
     let cleaned = clean_gray_page(&luma, width, height, &opts_no_halo)?;
     let mut pixels = cleaned.pixels;
     if let Some(halo) = halo {
-        // Outside the collar, keep what the ordinary threshold-keyed halo
-        // clean keeps rather than painting paper. On text pages that is
-        // white anyway; on a picture the adaptive mask barely touches (a
-        // full-page photo with layout detection off) it is the picture,
-        // which the collar alone would erase.
         let mut ordinary = pixels.clone();
         halo_clean(&mut ordinary, width, height, halo);
         let seed: Vec<u8> = ink_mask
             .iter()
             .map(|&v| if v == 0 { 255 } else { 0 })
             .collect();
-        // Synthetic antialiasing rings. The real skirt cannot be relied on:
-        // on faint scans the auto contrast stretch maps it to near-paper
-        // (>240), so keeping "real" gray yields a visually empty background
-        // and a blocky bilevel composite. Instead, synthesize a soft edge as
-        // a function of distance from mask ink — ring 1 mid-gray, ring 2
-        // light — and let the REAL cleaned value win wherever it is darker
-        // (dark books keep their genuine halo).
         const RING1: u8 = 168;
         const RING2: u8 = 216;
         let ring1 = window_max(&seed, width, height, 1);
@@ -490,8 +382,6 @@ pub fn clean_page_for_mrc_with_mask(
         let keep = window_max(&seed, width, height, halo.radius.max(2));
         pixels.par_iter_mut().enumerate().for_each(|(i, px)| {
             if seed[i] != 0 {
-                // Under mask ink: value is irrelevant (mrc_background
-                // white-fills beneath the stencil); leave as-is.
                 return;
             }
             let synth = if ring1[i] != 0 {
@@ -508,11 +398,6 @@ pub fn clean_page_for_mrc_with_mask(
     Ok(pixels)
 }
 
-/// Detect thin horizontal line structure that only the grayscale background
-/// carries (staff lines, rules): long horizontal runs of visibly-gray pixels
-/// that the ink mask did NOT capture. Text pages have only short antialiasing
-/// halos around glyphs and score ~zero; sheet music scores hundreds of runs.
-/// Such pages need a full-resolution background or the lines smear/break.
 pub fn bg_has_thin_line_structure(
     cleaned: &[u8],
     binarized: &[u8],
@@ -527,13 +412,11 @@ pub fn bg_has_thin_line_structure(
     long_runs >= height / 20
 }
 
-/// Count the runs of at least 32 visibly-gray, unmasked pixels in one row.
 fn count_long_gray_runs(crow: &[u8], brow: &[u8]) -> usize {
     const MIN_RUN: usize = 32;
     let mut runs = 0usize;
     let mut run = 0usize;
     for (&c, &b) in crow.iter().zip(brow) {
-        // Visibly gray in the background layer: not white, not masked ink.
         if c < 210 && b != 0 {
             run += 1;
             continue;
@@ -549,7 +432,6 @@ fn count_long_gray_runs(crow: &[u8], brow: &[u8]) -> usize {
     runs
 }
 
-/// Clean an RGB page (interleaved, 3 bytes/px).
 pub fn clean_rgb_page(
     rgb: &[u8],
     width: usize,
@@ -585,12 +467,7 @@ fn checked_rgb_to_luma(rgb: &[u8], width: usize, height: usize) -> Result<Vec<u8
     Ok(gray)
 }
 
-/// Split a cleaned page into a bilevel ink-core mask for MRC/layered output.
-///
-/// Returns one byte per pixel, `1` = ink (paint through the mask), `0` = paper.
-/// Uses a lower threshold than the halo clean so only the dark stroke cores
-/// become the mask — the antialiasing ramp stays in the grayscale background.
-/// Default `threshold` ≈ 100 at 8-bit (see FINDINGS round 6/7).
+// Returns 1 = ink, 0 = paper, unlike the 0 = ink, 255 = paper masks elsewhere in this module.
 pub fn ink_mask(cleaned: &[u8], threshold: u8) -> Vec<u8> {
     cleaned
         .par_iter()
@@ -598,16 +475,6 @@ pub fn ink_mask(cleaned: &[u8], threshold: u8) -> Vec<u8> {
         .collect()
 }
 
-/// Produce the MRC background: the cleaned page with ink pixels filled white,
-/// box-downsampled by `subsample`. The white fill under the mask keeps the
-/// composite CRISP — the mask alone renders the glyph bodies — and saves
-/// bits. This is safe only because the mask is now reliable: the adaptive
-/// ink threshold plus resolution-scaled despeckle mean glyph bodies land in
-/// the mask instead of being eaten (the historical blotch/erosion artifacts
-/// came from an unreliable mask, not from the white fill itself).
-///
-/// `binarized` uses the pipeline convention: 0 = ink, 255 = paper.
-/// Returns `(pixels, out_width, out_height)`.
 #[allow(
     clippy::excessive_nesting,
     reason = "box-downsampling kernel: output pixel and clipped source-box loops; splitting them would hide the index math"
@@ -652,18 +519,6 @@ pub fn mrc_background(
     (out, ow, oh)
 }
 
-/// Produce an MRC background using a continuous source-mask opacity plane.
-/// Unlike [`mrc_background`], this never derives or consumes a thresholded
-/// scan mask: each cleaned pixel is blended toward paper white by its
-/// area-averaged source `/SMask` coverage before box downsampling. A pixel
-/// at least half under ink counts as ink, as it would under the thresholded
-/// mask of the ordinary path; lesser coverage whitens in proportion, so the
-/// scan's dark ring around each letter is taken out where the foreground
-/// layer will not hide it.
-///
-/// `cleaned` holds `channels` interleaved samples per pixel (1 = grey,
-/// 3 = RGB); every channel is whitened by the same one-channel `coverage`,
-/// and the result keeps the input's channel count.
 #[allow(
     clippy::excessive_nesting,
     reason = "box-downsampling kernel: output pixel, channel and clipped source-box loops; splitting them would hide the index math"
@@ -761,7 +616,6 @@ fn estimate_background(
     Ok(bg_full.into_raw())
 }
 
-/// Flatten everything not near surviving ink to pure white. See [`HaloOptions`].
 fn halo_clean(pixels: &mut [u8], width: usize, height: usize, opts: HaloOptions) {
     let n = width * height;
     let mut mask: Vec<u8> = pixels
@@ -781,7 +635,6 @@ fn halo_clean(pixels: &mut [u8], width: usize, height: usize, opts: HaloOptions)
     }
 }
 
-/// Zero out 4-connected mask components smaller than `min_area` pixels.
 fn remove_small_components(mask: &mut [u8], width: usize, height: usize, min_area: usize) {
     let n = width * height;
     let mut visited = vec![false; n];
@@ -809,8 +662,6 @@ fn remove_small_components(mask: &mut [u8], width: usize, height: usize, min_are
     }
 }
 
-/// Collect into `component` the unvisited 4-connected mask component that
-/// contains `start`, marking its pixels visited. `stack` is scratch space.
 fn flood_component(
     mask: &[u8],
     visited: &mut [bool],
@@ -847,7 +698,6 @@ fn flood_component(
     }
 }
 
-/// Separable sliding-window max (grayscale dilation with a square kernel).
 fn window_max(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
     if radius == 0 {
         return src.to_vec();
@@ -882,7 +732,6 @@ mod tests {
 
     #[test]
     fn continuous_coverage_whitens_in_proportion_to_ink() {
-        // A third under ink whitens by two thirds; half or more is ink.
         let cleaned = [10, 20, 30, 40];
         let coverage = [0, 85, 170, 255];
         let (out, width, height) = mrc_background_with_coverage(&cleaned, &coverage, 4, 1, 1, 1);
@@ -892,8 +741,6 @@ mod tests {
 
     #[test]
     fn preserve_mask_keeps_only_ink_both_masks_agree_on() {
-        // A dark stroke on light paper: both masks see it. A Sauvola-only
-        // speck on the paper is dropped.
         let (width, height) = (32, 32);
         let mut gray = vec![230u8; width * height];
         for y in 10..22 {
@@ -916,8 +763,6 @@ mod tests {
 
     #[test]
     fn rgb_coverage_matches_grey_per_channel() {
-        // Each RGB channel is whitened exactly as a grey plane of the same
-        // samples would be, through the box downsample as well.
         let (width, height) = (5, 3);
         let coverage: Vec<u8> = (0..width * height).map(|i| (i * 37 % 256) as u8).collect();
         let planes: [Vec<u8>; 3] = std::array::from_fn(|c| {
@@ -977,14 +822,9 @@ mod tests {
         assert!(clean_page_for_mrc_with_mask(&[255; 12], 2, 2, &opts, &[255; 3]).is_err());
     }
 
-    /// A full-page photograph with layout detection off: an adaptive mask
-    /// finds only a few edges in it, so the mask-keyed collar alone would
-    /// paint the rest of the picture paper-white. Its dark tones must survive
-    /// in the background exactly as they do on the plain grayscale path.
     #[test]
     fn adaptive_mask_keeps_a_photo_the_mask_barely_touches() {
         let (width, height) = (96usize, 96usize);
-        // Paper with a large dark-grey block (the photo) in the middle.
         let mut luma = vec![235u8; width * height];
         for y in 16..80 {
             for x in 16..80 {
@@ -992,7 +832,6 @@ mod tests {
             }
         }
         let rgb: Vec<u8> = luma.iter().flat_map(|&v| [v, v, v]).collect();
-        // The adaptive mask marks only one short edge of the photo as ink.
         let mut mask = vec![255u8; width * height];
         for x in 16..24 {
             mask[16 * width + x] = 0;
@@ -1006,7 +845,6 @@ mod tests {
             cleaned[centre], plain[centre],
             "the adaptive path keeps it too"
         );
-        // Paper far from any ink is still cleaned to white.
         assert_eq!(cleaned[4 * width + 4], 255);
     }
 }

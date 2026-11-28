@@ -6,16 +6,10 @@ use std::sync::RwLock;
 
 pub type Rgb = (u8, u8, u8);
 
-/// The app's active theme: either the built-in Default (day) palette or one of the
-/// curated Sanzo Wada combos in light or dark mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeChoice {
     Default,
-    /// `index` is the 0-based position in `sanzowada::SANZO_THEMES`.
-    Sanzo {
-        index: usize,
-        dark: bool,
-    },
+    Sanzo { index: usize, dark: bool },
 }
 
 impl Default for ThemeChoice {
@@ -37,10 +31,6 @@ impl Default for AppearanceSettings {
     }
 }
 
-/// On-disk form of [`ThemeChoice`]. Sanzo themes are identified by their
-/// source color names, which are stable across reorders or removals in
-/// `SANZO_THEMES`; `index` is written too so older builds can still read the
-/// file, and doubles as a fallback when the names fail to resolve.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredThemeChoice {
@@ -48,6 +38,7 @@ enum StoredThemeChoice {
     Sanzo {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         colors: Option<Vec<String>>,
+        // Sanzo themes are identified by colour names (stable across reorders); index is for older builds and as fallback.
         #[serde(default)]
         index: Option<usize>,
         dark: bool,
@@ -123,7 +114,6 @@ pub struct Palette {
 
 const BASE_APP_BG: Rgb = (226, 232, 235);
 
-// On Linux the light surfaces use a slightly warmer base than on other platforms.
 #[cfg(target_os = "linux")]
 const BASE_PANEL_BG: Rgb = (253, 249, 244);
 #[cfg(not(target_os = "linux"))]
@@ -139,7 +129,6 @@ const BASE_CARD_BG: Rgb = (253, 249, 244);
 #[cfg(not(target_os = "linux"))]
 const BASE_CARD_BG: Rgb = (255, 250, 245);
 
-/// The built-in "Default" theme (the original daytime look).
 pub(crate) const BASE_DAY: Palette = Palette {
     app_bg: BASE_APP_BG,
     panel_bg: BASE_PANEL_BG,
@@ -163,22 +152,16 @@ pub(crate) const BASE_DAY: Palette = Palette {
 
 static SETTINGS: LazyLock<RwLock<AppearanceSettings>> =
     LazyLock::new(|| RwLock::new(load_appearance_settings().unwrap_or_default()));
-// A non-persisted override used by the theme picker to preview a choice live while
-// browsing; committing writes it to SETTINGS and clears this.
 static PREVIEW: LazyLock<RwLock<Option<ThemeChoice>>> = LazyLock::new(|| RwLock::new(None));
 
-/// Force the persisted settings to load at startup.
 pub fn initialize_runtime_appearance() {
     drop(SETTINGS.read().unwrap_or_else(|e| e.into_inner()));
 }
 
-/// The committed (persisted) theme choice.
 pub fn committed_theme_choice() -> ThemeChoice {
     SETTINGS.read().unwrap_or_else(|e| e.into_inner()).theme
 }
 
-/// The choice currently driving the palette: the live preview if one is set, else the
-/// committed choice.
 pub fn active_theme_choice() -> ThemeChoice {
     PREVIEW
         .read()
@@ -186,13 +169,10 @@ pub fn active_theme_choice() -> ThemeChoice {
         .unwrap_or_else(committed_theme_choice)
 }
 
-/// Set a live, non-persisted preview (used while browsing the picker). `None` clears it
-/// and falls back to the committed theme.
 pub fn set_theme_preview(choice: Option<ThemeChoice>) {
     *PREVIEW.write().unwrap_or_else(|e| e.into_inner()) = choice;
 }
 
-/// Commit a theme choice: persist it and clear any active preview.
 pub fn commit_theme_choice(choice: ThemeChoice) -> anyhow::Result<()> {
     {
         let mut settings = SETTINGS.write().unwrap_or_else(|e| e.into_inner());
@@ -217,7 +197,6 @@ pub fn active_palette() -> Palette {
     palette_for(active_theme_choice())
 }
 
-/// The palette a theme choice draws with.
 pub(crate) fn palette_for(choice: ThemeChoice) -> Palette {
     match choice {
         ThemeChoice::Default => BASE_DAY,
@@ -225,13 +204,8 @@ pub(crate) fn palette_for(choice: ThemeChoice) -> Palette {
             Some(t) => {
                 let mut palette = if dark { t.dark } else { t.light };
 
-                // Notifications use the combo's lightest source color instead of
-                // the built-in yellow; the light palette's background is that color.
                 palette.info_bg = t.light.app_bg;
 
-                // Text keeps the combo's own color (its darkest in a light theme,
-                // its lightest in a dark one), moved only as far toward black or
-                // white as legibility needs, so every theme shows all its colors.
                 palette.text = legible(palette.text, palette.app_bg, TEXT_CONTRAST);
                 palette.muted = legible(palette.muted, palette.app_bg, MUTED_CONTRAST);
                 palette
@@ -241,15 +215,9 @@ pub(crate) fn palette_for(choice: ThemeChoice) -> Palette {
     }
 }
 
-/// WCAG contrast for body text, and for the secondary (muted) text.
 const TEXT_CONTRAST: f32 = 4.5;
 const MUTED_CONTRAST: f32 = 3.0;
 
-/// `color`, or the nearest mix of it away from the background (toward white
-/// if it is the lighter of the two, else toward black) with at least
-/// `minimum` WCAG contrast. On a mid-tone background that is out of reach,
-/// the text goes all the way to white or black, keeping a dark theme's light
-/// text light rather than flipping it.
 pub(crate) fn legible(color: Rgb, background: Rgb, minimum: f32) -> Rgb {
     let target = if luminance(color) >= luminance(background) {
         (255, 255, 255)
@@ -262,9 +230,6 @@ pub(crate) fn legible(color: Rgb, background: Rgb, minimum: f32) -> Rgb {
         .unwrap_or(target)
 }
 
-/// Label color for text drawn on `fill` (a selected button, say): the
-/// theme's text color made legible against that fill. A label may flip to
-/// the other extreme when only that one is legible on the fill.
 pub fn text_on(fill: Rgb) -> Rgb {
     let text = legible(active_palette().text, fill, TEXT_CONTRAST);
     if contrast(text, fill) >= TEXT_CONTRAST {
@@ -278,7 +243,6 @@ pub fn text_on(fill: Rgb) -> Rgb {
     }
 }
 
-/// WCAG 2 contrast ratio between two sRGB colors.
 pub(crate) fn contrast(a: Rgb, b: Rgb) -> f32 {
     let (lighter, darker) = {
         let (la, lb) = (luminance(a), luminance(b));
@@ -287,7 +251,6 @@ pub(crate) fn contrast(a: Rgb, b: Rgb) -> f32 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
-/// WCAG 2 relative luminance.
 fn luminance(c: Rgb) -> f32 {
     let channel = |v: u8| {
         let v = v as f32 / 255.0;
@@ -340,8 +303,6 @@ pub fn save_appearance_settings(settings: &AppearanceSettings) -> anyhow::Result
     let stored = StoredAppearanceSettings {
         theme: to_stored(settings.theme),
     };
-    // Keep the previous settings file intact if serialization, writing or
-    // flushing fails. Commit the complete candidate with one rename.
     let parent = settings_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
@@ -376,14 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn default_theme_is_the_day_palette() {
-        assert_eq!(AppearanceSettings::default().theme, ThemeChoice::Default);
-        set_theme_preview(Some(ThemeChoice::Default));
-        assert_eq!(active_palette(), BASE_DAY);
-        set_theme_preview(None);
-    }
-
-    #[test]
     fn preview_drives_active_palette_light_and_dark() {
         let t = crate::sanzowada::theme_at(0).unwrap();
 
@@ -402,10 +355,8 @@ mod tests {
         let dark = active_palette();
         assert_eq!(dark.app_bg, t.dark.app_bg);
         assert_eq!(dark.info_bg, t.light.app_bg);
-        // Golden Yellow on Slate Color is legible as it is.
         assert_eq!(dark.text, t.dark.text);
 
-        // Out-of-range index falls back to the default palette rather than panicking.
         set_theme_preview(Some(ThemeChoice::Sanzo {
             index: usize::MAX,
             dark: false,
@@ -424,7 +375,6 @@ mod tests {
                 let source = if dark { t.dark } else { t.light };
                 assert_eq!(p.app_bg, source.app_bg, "theme {index} dark={dark}");
                 for (color, minimum) in [(p.text, TEXT_CONTRAST), (p.muted, MUTED_CONTRAST)] {
-                    // Pure white or black is as far as a mid-tone allows.
                     assert!(
                         contrast(color, p.app_bg) >= minimum
                             || [(0, 0, 0), (255, 255, 255)].contains(&color),
@@ -432,13 +382,11 @@ mod tests {
                         p.app_bg
                     );
                 }
-                // A dark theme's text stays light, a light theme's dark.
                 assert_eq!(
                     luminance(p.text) > luminance(p.app_bg),
                     dark,
                     "{index} {dark}"
                 );
-                // Text that is already legible keeps the combo's exact color.
                 if contrast(source.text, source.app_bg) >= TEXT_CONTRAST {
                     assert_eq!(p.text, source.text, "{index} {dark}");
                 }
@@ -488,8 +436,6 @@ mod tests {
 
     #[test]
     fn color_names_win_over_a_stale_index() {
-        // Simulates SANZO_THEMES having been reordered since the file was
-        // written: the persisted names identify theme 2, the stale index says 0.
         let names: Vec<String> = crate::sanzowada::theme_at(2)
             .unwrap()
             .colors

@@ -1,17 +1,6 @@
-//! Embedded font object graph: FontFile2 stream, FontDescriptor,
-//! CIDFontType2 (Identity CIDToGIDMap, DW 1000), Type0 Identity-H,
-//! identity ToUnicode CMap. Byte-parity with accumulator.rs behavior.
-//!
-//! The OCR text layer is invisible (render mode 3), so glyph shapes never
-//! matter. Text is encoded as UTF-16BE code units under Identity-H (CID = code
-//! unit) and mapped back to Unicode by an identity ToUnicode CMap for
-//! extraction/search. The program is embedded whole (already a ~1 KB glyphless
-//! font upstream), so there is nothing to subset.
-//!
-//! The same graph also carries the visible glyph font (raster text clustered
-//! into a per-document TrueType program). That font is symbolic, has no
-//! ToUnicode (glyph ids are not characters), and supplies per-CID advance
-//! widths through `/W`, which is what a viewer uses to advance the pen.
+//! Type0/Identity-H font graph. The OCR layer's ~1 KB glyphless font is embedded whole (nothing to
+//! subset), CID = UTF-16 code unit with identity ToUnicode. The visible glyph font is symbolic, with
+//! advance widths in `/W`, which is what viewers advance the pen by.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -23,9 +12,6 @@ use crate::serialize::{write_i64, write_name, write_ref, write_u64};
 use crate::sink::{PdfSink, StreamBody};
 use crate::types::{ObjectId, Result};
 
-/// The font program plus the descriptor metrics needed to embed it. Supplied by
-/// Lege (from `unicode_font::UnicodeFontData`); the writer does no font
-/// parsing.
 #[derive(Clone, Debug)]
 pub struct EmbeddedFont {
     pub data: Arc<[u8]>,
@@ -34,37 +20,21 @@ pub struct EmbeddedFont {
     pub descent: i32,
     pub cap_height: i32,
     pub italic_angle: f32,
-    /// FontBBox as `[x_min, y_min, x_max, y_max]`.
     pub bbox: [i32; 4],
-    /// Symbolic font (flag bit 3) rather than Nonsymbolic (bit 6). Glyph
-    /// fonts are symbolic: their glyph ids carry no character meaning.
     pub symbolic: bool,
-    /// The ToUnicode CMap to attach: identity for the OCR layer (CID = code
-    /// unit), a supplied CMap for a glyph font whose ids were aligned to
-    /// recognized text, or none when the ids carry no character meaning.
     pub to_unicode: ToUnicode,
-    /// Per-CID advance widths in 1/1000 text-space units, indexed from CID 0,
-    /// written as a single `/W [0 [...]]` run. `None` leaves `/DW 1000` alone.
     pub cid_widths: Option<Arc<[u16]>>,
-    /// Deflate the font program (`/Filter /FlateDecode` on FontFile2). Off for
-    /// the ~1 KB glyphless font, on for glyph fonts whose outline tables
-    /// compress several times over.
     pub compress_program: bool,
 }
 
-/// How a font's codes map back to Unicode for text extraction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToUnicode {
-    /// No CMap: the codes are shapes, not characters.
     None,
-    /// CID == UTF-16 code unit, the OCR layer's convention.
     Identity,
-    /// A complete CMap stream body, as built by [`to_unicode_cmap`].
     Custom(Arc<[u8]>),
 }
 
 impl EmbeddedFont {
-    /// The OCR-layer shape: nonsymbolic, identity ToUnicode, default widths.
     pub fn glyphless(
         data: Arc<[u8]>,
         post_script_name: String,
@@ -90,8 +60,6 @@ impl EmbeddedFont {
     }
 }
 
-/// Write the five-object font graph and return the Type0 font object id (the
-/// one referenced from a page's `/Font` resources as `/F0`).
 pub fn write_embedded_font<W: Write>(
     sink: &mut PdfSink<W>,
     font: &EmbeddedFont,
@@ -99,10 +67,6 @@ pub fn write_embedded_font<W: Write>(
     write_font_graph(sink, font, None)
 }
 
-/// Write the font graph with a pre-reserved Type0 object id. This is how the
-/// document-wide glyph font is emitted: pages reference the id as they arrive
-/// and the program itself is written at finalization, once every page has
-/// contributed its glyphs.
 pub fn write_embedded_font_at<W: Write>(
     sink: &mut PdfSink<W>,
     font: &EmbeddedFont,
@@ -111,8 +75,6 @@ pub fn write_embedded_font_at<W: Write>(
     write_font_graph(sink, font, Some(type0_id)).map(|_| ())
 }
 
-/// The shared graph writer. With `reserved` the Type0 object takes that id;
-/// otherwise it is allocated last, so arrival-order numbering is unchanged.
 fn write_font_graph<W: Write>(
     sink: &mut PdfSink<W>,
     font: &EmbeddedFont,
@@ -120,8 +82,7 @@ fn write_font_graph<W: Write>(
 ) -> Result<ObjectId> {
     let name = to_pdf_name(&font.post_script_name);
 
-    // FontFile2 stream: << /Length1 N /Length bodylen >> body = program bytes,
-    // optionally deflated. (No /Subtype — that is only valid on FontFile3.)
+    // No /Subtype: it is only valid on FontFile3.
     let font_file_id = sink.alloc_id();
     let body = if font.compress_program {
         let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
@@ -142,10 +103,10 @@ fn write_font_graph<W: Write>(
     ff_dict.extend_from_slice(b">>");
     sink.write_stream(font_file_id, &ff_dict, &body)?;
 
-    // FontDescriptor.
-    let mut flags = if font.symbolic { 4 } else { 32 }; // Symbolic / Nonsymbolic
+    // FontDescriptor flags: 4 Symbolic, 32 Nonsymbolic, 64 Italic.
+    let mut flags = if font.symbolic { 4 } else { 32 };
     if font.italic_angle.abs() > f32::EPSILON {
-        flags |= 64; // Italic
+        flags |= 64;
     }
     let descriptor_id = sink.alloc_id();
     let mut d = Vec::new();
@@ -174,7 +135,6 @@ fn write_font_graph<W: Write>(
     d.extend_from_slice(b">>");
     sink.write_indirect(descriptor_id, &d)?;
 
-    // CIDFontType2 descendant.
     let cid_font_id = sink.alloc_id();
     let mut c = Vec::new();
     c.extend_from_slice(b"<<");
@@ -208,14 +168,12 @@ fn write_font_graph<W: Write>(
     c.extend_from_slice(b">>");
     sink.write_indirect(cid_font_id, &c)?;
 
-    // ToUnicode CMap stream.
     let to_unicode_id = match &font.to_unicode {
         ToUnicode::None => None,
         ToUnicode::Identity => Some(write_cmap_stream(sink, &identity_to_unicode_cmap())?),
         ToUnicode::Custom(cmap) => Some(write_cmap_stream(sink, cmap)?),
     };
 
-    // Type0 parent font.
     let type0_id = reserved.unwrap_or_else(|| sink.alloc_id());
     let mut t = Vec::new();
     t.extend_from_slice(b"<<");
@@ -238,8 +196,6 @@ fn write_font_graph<W: Write>(
     Ok(type0_id)
 }
 
-/// Write the non-embedded Helvetica fallback font as an inline dictionary body
-/// and return its object id.
 pub fn write_helvetica<W: Write>(sink: &mut PdfSink<W>) -> Result<ObjectId> {
     let id = sink.alloc_id();
     let mut d = Vec::new();
@@ -252,8 +208,6 @@ pub fn write_helvetica<W: Write>(sink: &mut PdfSink<W>) -> Result<ObjectId> {
     Ok(id)
 }
 
-/// Sanitize a PostScript name to PDF name bytes, mapping anything outside the
-/// safe printable ASCII range to `_` (parity with the current writer).
 pub fn to_pdf_name(name: &str) -> Vec<u8> {
     if name.is_empty() {
         return b"EmbeddedUnicode".to_vec();
@@ -281,8 +235,6 @@ pub fn to_pdf_name(name: &str) -> Vec<u8> {
     }
 }
 
-/// Write a CMap as a deflated stream: a glyph font's `bfchar` list is one
-/// line per glyph and compresses several times over.
 fn write_cmap_stream<W: Write>(sink: &mut PdfSink<W>, cmap: &[u8]) -> Result<ObjectId> {
     let id = sink.alloc_id();
     let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
@@ -314,10 +266,7 @@ const CMAP_FOOTER: &str = concat!(
     "end\n",
 );
 
-/// A ToUnicode CMap mapping two-byte codes to strings, one `bfchar` entry
-/// per code (in blocks of at most 100, as the CMap spec requires). An empty
-/// string maps the code to nothing, which is how a glyph that is only part
-/// of a character (the dot of an `i`) stays out of extracted text.
+// `bfchar` blocks of at most 100 (CMap spec); an empty string hides a partial glyph (the dot of an i).
 pub fn to_unicode_cmap(entries: &[(u16, String)]) -> Vec<u8> {
     let mut out = String::with_capacity(CMAP_HEADER.len() + CMAP_FOOTER.len() + entries.len() * 24);
     out.push_str(CMAP_HEADER);
@@ -336,8 +285,6 @@ pub fn to_unicode_cmap(entries: &[(u16, String)]) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// The identity ToUnicode CMap: CID == UTF-16 code unit == Unicode scalar for
-/// the BMP, so extraction recovers the original text.
 pub fn identity_to_unicode_cmap() -> Vec<u8> {
     let mut out = String::from(CMAP_HEADER);
     out.push_str("1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\n");
@@ -412,7 +359,6 @@ mod tests {
         let t = String::from_utf8_lossy(&bytes).into_owned();
         assert!(t.contains("/ToUnicode "), "{t}");
         assert!(t.contains("<</Filter /FlateDecode /Length "), "{t}");
-        // The CMap is the last stream written (just before the Type0 object).
         let start = bytes.windows(8).rposition(|w| w == b"\nstream\n").unwrap() + 8;
         let end = start
             + bytes[start..]
@@ -473,7 +419,6 @@ mod tests {
         assert!(t.contains("/Encoding /Identity-H"));
         assert!(t.contains("/Registry (Adobe)"));
         assert!(t.contains("/ToUnicode "));
-        // Type0 is the last of the five objects.
         assert_eq!(type0.num, 5, "type0 should be the fifth object");
     }
 

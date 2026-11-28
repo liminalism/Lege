@@ -1,10 +1,5 @@
-//! Resident compiled GPU executor.
-//!
-//! At build time: allocate all tensor buffers, upload all weights, compile one
-//! pipeline per unique shader, pre-create all bind groups.
-//!
-//! At run time (per page): write_buffer(input) → one submit(all dispatches) →
-//! 3 map+readback for the model output heads.
+//! Resident compiled GPU executor: buffers, weights, pipelines and bind groups are built once;
+//! a run is write_buffer(input), one submit, then readback of the output heads.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -27,8 +22,6 @@ use crate::vision::runtime::memory_plan::ResidentMemoryPlan;
 
 const DUMMY_BIAS: &str = "__dummy_zero_bias__";
 
-/// Reduce a CTC output row on the device. Reading one 16-byte record per
-/// timestep replaces reading every class logit (18k+ classes for PP-OCR).
 const CTC_TOP2_WGSL: &str = r#"
 struct Params {
     rows: u32,
@@ -108,11 +101,7 @@ fn main(
 }
 "#;
 
-/// Chooses the GEMM kernel for steps planned on the tiled kernels (same
-/// bindings, params block and 64x64 dispatch grid in every case): the
-/// tensor-core kernel when the device supports it, else the vectorised f32
-/// kernel from `gemm_gen` (3-8% less GEMM time than `matmul_tiled` on Vulkan,
-/// RTX 4060 Laptop). `LEGE_GEMM_KERNEL=tiled` keeps `matmul_tiled` for A/B.
+// Every GEMM kernel shares bindings, params block and the 64x64 dispatch grid.
 fn upgrade_gemm_steps(specs: &mut [crate::vision::ops::compile::StepSpec], coop: bool) {
     use crate::vision::ops::gemm_gen::{coop_gemm_wgsl, simt_gemm_wgsl};
     use crate::vision::ops::matmul_tiled::{MATMUL_TILED_VEC4_WGSL, MATMUL_TILED_WGSL};
@@ -140,8 +129,8 @@ fn build_pipeline_for_shader(
     Arc<crate::vision::wgpu::BindGroupLayout>,
 ) {
     let mut read_flags: Vec<bool> = vec![true; n_read_inputs];
-    read_flags.push(false); // output (read_write)
-    read_flags.push(true); // params (read)
+    read_flags.push(false);
+    read_flags.push(true);
     let bgl = Arc::new(device.create_bind_group_layout(
         &crate::vision::wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -172,8 +161,6 @@ fn build_pipeline_for_shader(
 }
 
 struct CompiledStep {
-    // Only read by the layout-detection profiling path (`profile`/`profile_report`
-    // below), which classifies dispatches by op kind.
     #[cfg(feature = "layout-detection")]
     op_kind: String,
     pipeline: Arc<crate::vision::wgpu::ComputePipeline>,
@@ -187,9 +174,6 @@ pub(crate) struct StepProfile {
     pub(crate) gpu_ms: f64,
 }
 
-/// Shared immutable GPU resources (weights, shader pipelines, bind group layouts)
-/// extracted from a built graph so dynamic-shape callers can evict large activation
-/// buffers before allocating a new shape without recompiling shaders or re-uploading weights.
 #[derive(Clone)]
 pub(crate) struct CompiledShared {
     pub(crate) ctx: GpuContext,
@@ -218,14 +202,11 @@ pub(crate) struct CompiledGraph {
     input_elements: usize,
     steps: Vec<CompiledStep>,
     output_names: Vec<String>,
-    output_buf_names: Vec<String>, // canonical (alias-resolved) names for output buffers
+    output_buf_names: Vec<String>,
     output_readback_bufs: Vec<crate::vision::wgpu::Buffer>,
     output_shapes: Vec<Vec<usize>>,
     output_bytes: Vec<usize>,
-    // Keep params buffers alive for their bind groups
     _params_bufs: Vec<crate::vision::wgpu::Buffer>,
-    // Immutable per-shader GPU objects, shared with sibling sessions so only the
-    // first session for a document pays the shader-compilation cost.
     pipeline_cache: HashMap<&'static str, Arc<crate::vision::wgpu::ComputePipeline>>,
     bgl_cache: HashMap<&'static str, Arc<crate::vision::wgpu::BindGroupLayout>>,
     compact_ctc: Option<CompactCtcBuffers>,
@@ -342,9 +323,6 @@ impl CompiledGraph {
         )
     }
 
-    /// Build a graph from the same model at another dynamic input shape while
-    /// sharing immutable constant buffers and compatible shader pipelines by
-    /// tensor/shader identity.
     pub(crate) fn build_related(&self, graph: &PreparedGraph) -> Result<Self> {
         let shared = self.shared_resources();
         Self::build_with_shared(graph, &shared)
@@ -358,7 +336,6 @@ impl CompiledGraph {
     ) -> Result<Self> {
         #[cfg(not(feature = "debug-logging"))]
         let _ = t0;
-        // ── Allocate GPU buffers ──────────────────────────────────────────
         let plan = ResidentMemoryPlan::from_graph(graph)?;
         #[cfg(feature = "debug-logging")]
         plan.print(false);
@@ -432,7 +409,6 @@ impl CompiledGraph {
             t0.elapsed().as_millis()
         );
 
-        // ── Upload all weight constants ───────────────────────────────────
         #[cfg(feature = "debug-logging")]
         let mut uploaded_mb = 0.0f64;
         for (name, tensor) in &graph.constants {
@@ -461,13 +437,8 @@ impl CompiledGraph {
             t0.elapsed().as_millis()
         );
 
-        // ── Build alias map (Identity / Reshape / Unsqueeze / Squeeze → zero
-        // GPU cost). Shared with the resident memory planner so buffer liveness
-        // accounts for every aliased consumer.
         let aliases = crate::vision::runtime::memory_plan::build_alias_map(&graph.planned_ops);
 
-        // ── Detect SiLU patterns: Sigmoid(x)→sig followed by Mul(x,sig)→out ──
-        // When found: replace Sigmoid with SiLU writing to Mul's output; skip Mul.
         let (silu_overrides, fused_mul_ops) = detect_silu_pairs(&graph.planned_ops);
         #[cfg(feature = "debug-logging")]
         eprintln!(
@@ -475,10 +446,6 @@ impl CompiledGraph {
             silu_overrides.len()
         );
 
-        // ── Pre-compile pipelines (one per unique WGSL source) ────────────
-        // Keyed by shader source value, not pointer: `const &str` addresses
-        // are not guaranteed stable across reference sites, and a missed hit
-        // would compile (and pay naga validation for) the same WGSL twice.
         let mut pipeline_cache = shared_constants
             .map(|parent| parent.pipeline_cache.clone())
             .unwrap_or_default();
@@ -486,14 +453,6 @@ impl CompiledGraph {
             .map(|parent| parent.bgl_cache.clone())
             .unwrap_or_default();
 
-        // The first session for a document has no parent to inherit pipelines
-        // from, so it must compile every unique shader. naga validation and
-        // backend codegen (SPIR-V on Vulkan, MSL on Metal) dominate cold
-        // start, and each unique WGSL source is independent, so compile them in
-        // parallel across Rayon workers instead of serially inside the step
-        // loop. wgpu's `Device` is `Sync`, which makes concurrent pipeline
-        // creation safe. Sibling sessions skip this entirely: their caches were
-        // cloned from the parent above (Arc clones of the same GPU objects).
         if shared_constants.is_none() {
             precompile_pipelines(
                 graph,
@@ -511,21 +470,17 @@ impl CompiledGraph {
             );
         }
 
-        // ── Build compiled steps ──────────────────────────────────────────
         let mut steps: Vec<CompiledStep> = Vec::new();
         let mut params_bufs: Vec<crate::vision::wgpu::Buffer> = Vec::new();
         let dump_conv_shapes = std::env::var_os("LEGE_CONV_SHAPES").is_some();
 
         for (op_idx, op) in graph.planned_ops.iter().enumerate() {
-            // Skip Mul ops that were fused into a preceding SiLU
             if fused_mul_ops.contains(&op_idx) {
                 continue;
             }
             let mut step_specs = op_steps(op, DUMMY_BIAS)?;
             upgrade_gemm_steps(&mut step_specs, ctx.supports_coop_gemm);
 
-            // Apply SiLU override: replace Sigmoid shader + redirect output to Mul's buffer.
-            // Preserve the vec4/scalar variant that compile.rs already chose.
             if let Some(mul_out) = silu_overrides.get(&op_idx) {
                 for spec in &mut step_specs {
                     spec.wgsl = silu_shader(spec.wgsl);
@@ -534,10 +489,6 @@ impl CompiledGraph {
             }
 
             for spec in step_specs {
-                // Fail loudly at build time: an over-limit dispatch would
-                // otherwise surface as a cryptic wgpu validation error (or,
-                // for flat kernels without the 2D-grid recovery, silently
-                // wrong indices).
                 if spec.dispatch.iter().any(|&d| d > 65535) {
                     bail!(
                         "compiled: op {} ({}) dispatch {:?} exceeds the 65535 per-dimension workgroup limit",
@@ -565,8 +516,6 @@ impl CompiledGraph {
                 {
                     (p.clone(), b.clone())
                 } else {
-                    // Fallback for a shader the parallel pre-pass did not cover
-                    // (e.g. a sibling whose parent cache somehow lacks it).
                     let (pipeline, bgl) =
                         build_pipeline_for_shader(&ctx.device, wgsl_key, spec.n_read_inputs);
                     pipeline_cache.insert(wgsl_key, pipeline.clone());
@@ -574,7 +523,6 @@ impl CompiledGraph {
                     (pipeline, bgl)
                 };
 
-                // Create params buffer (kept alive in params_bufs)
                 let oom_scope = ctx
                     .device
                     .push_error_scope(crate::vision::wgpu::ErrorFilter::OutOfMemory);
@@ -593,7 +541,6 @@ impl CompiledGraph {
                     ),
                 )?;
 
-                // Build bind group referencing persistent tensor buffers
                 let mut bg_entries: Vec<crate::vision::wgpu::BindGroupEntry> =
                     Vec::with_capacity(spec.n_read_inputs + 2);
                 for (binding, inp_name) in spec.input_buf_names.iter().enumerate() {
@@ -664,7 +611,6 @@ impl CompiledGraph {
             t0.elapsed().as_millis()
         );
 
-        // ── Input info ────────────────────────────────────────────────────
         let input_name = graph.inputs.first().context("model has no inputs")?.clone();
         let input_shape = shape_i64_to_usize(
             graph
@@ -678,7 +624,6 @@ impl CompiledGraph {
             })
         })?;
 
-        // ── Readback buffers for model outputs ────────────────────────────
         let mut output_names = Vec::new();
         let mut output_buf_names = Vec::new();
         let mut output_readback_bufs = Vec::new();
@@ -763,9 +708,7 @@ impl CompiledGraph {
         self.steps.len()
     }
 
-    /// Upload `input`, submit all dispatches plus output copies, and return
-    /// immediately. The resident buffers and readback buffers must not be reused
-    /// until `await_result` completes, so one `CompiledGraph` remains single-flight.
+    // Single-flight: resident and readback buffers are reused, so no new run until await_result completes.
     pub(crate) fn submit(&self, input: &reference::Tensor) -> Result<SubmittedRun<'_>> {
         #[cfg(feature = "debug-logging")]
         let submit_elapsed = self.submit_steps(input)?;
@@ -820,7 +763,6 @@ impl CompiledGraph {
             );
         }
 
-        // Write input tensor to its GPU buffer
         let input_canonical = resolve_alias(&self.input_name, &self.aliases);
         let input_slot = *self
             .tensor_slots
@@ -859,8 +801,6 @@ impl CompiledGraph {
         Ok(t0.elapsed())
     }
 
-    /// Execute a single-output `[B,T,C]` graph and reduce every CTC row to its
-    /// best class plus the top-two values before crossing the GPU/CPU boundary.
     pub(crate) async fn run_ctc_top2(&self, input: &reference::Tensor) -> Result<CompactCtcOutput> {
         let compact = self
             .compact_ctc
@@ -933,7 +873,6 @@ impl CompiledGraph {
         })
     }
 
-    /// Await a submitted inference and map/read the model output heads.
     pub(crate) async fn await_result(
         &self,
         submitted: SubmittedRun<'_>,
@@ -972,8 +911,6 @@ impl CompiledGraph {
                     self.output_bytes[i]
                 );
             }
-            // Single copy: mapped ranges are at least 8-byte aligned, so the
-            // f32 view is valid and we can skip the intermediate Vec<u8>.
             let data: Vec<f32> = bytemuck::cast_slice(&mapped).to_vec();
             drop(mapped);
             self.output_readback_bufs[i].unmap();
@@ -997,8 +934,6 @@ impl CompiledGraph {
         Ok(result)
     }
 
-    /// Run one inference pass. Uploads `input`, submits all ops in one command
-    /// buffer, reads back the 3 model output heads.
     pub(crate) async fn run(
         &self,
         input: &reference::Tensor,
@@ -1097,15 +1032,6 @@ impl CompiledGraph {
         Ok(profiles)
     }
 
-    /// One-shot timestamp profile that decomposes per-page GPU time into kernel
-    /// "busy" time vs inter-dispatch idle ("gaps"). Each op runs in its own compute
-    /// pass — identical to the real `submit()` path — so pass-boundary barriers are
-    /// captured. Gated behind `LEGE_INFERENCE_PROFILE`; prints a summary to stderr.
-    ///
-    /// Interpretation:
-    /// - busy ≈ span ≈ wall  → kernels are the cost (optimize shaders).
-    /// - busy ≪ span         → GPU sits idle between dispatches (barrier/sync stalls).
-    /// - span ≪ wall         → cost is CPU-side submit/poll, not the GPU timeline.
     #[cfg(feature = "layout-detection")]
     pub(crate) async fn profile_report(&self, input: &reference::Tensor) -> Result<String> {
         if !self.ctx.supports_timestamps {
@@ -1115,9 +1041,6 @@ impl CompiledGraph {
         let profiles = self.profile(input).await?;
         let wall_ms = wall0.elapsed().as_secs_f64() * 1000.0;
 
-        // Re-run capturing raw ticks so we can measure the GPU-timeline span (and
-        // thus the idle gaps between dispatches), which the per-step durations alone
-        // cannot show.
         let query_count = (self.steps.len() * 2) as u32;
         let query_bytes = query_count as usize * std::mem::size_of::<u64>();
         let input_canonical = resolve_alias(&self.input_name, &self.aliases);
@@ -1201,7 +1124,6 @@ impl CompiledGraph {
         let span_ms = to_ms(last_end.saturating_sub(first_begin));
         let gap_ms = (span_ms - busy_ms).max(0.0);
 
-        // Rank ops by total GPU busy time.
         let mut by_kind: HashMap<String, (f64, usize)> = HashMap::new();
         for p in &profiles {
             let e = by_kind.entry(p.op_kind.clone()).or_insert((0.0, 0));
@@ -1246,13 +1168,9 @@ impl CompiledGraph {
     }
 }
 
-/// Finds Sigmoid(x)→sig followed by Mul(x, sig)→out. Returns sigmoid op
-/// index → Mul's output buffer name, and the set of Mul op indices to skip
-/// because they are fused into a preceding SiLU.
 fn detect_silu_pairs(ops: &[PlannedOp]) -> (HashMap<usize, String>, HashSet<usize>) {
     let mut silu_overrides: HashMap<usize, String> = HashMap::new();
     let mut fused_mul_ops: HashSet<usize> = HashSet::new();
-    // Map: sigmoid output name → (sigmoid op idx, sigmoid input name)
     let mut pending_sigs: HashMap<String, (usize, String)> = HashMap::new();
     for (idx, op) in ops.iter().enumerate() {
         match &op.kind {
@@ -1272,8 +1190,6 @@ fn detect_silu_pairs(ops: &[PlannedOp]) -> (HashMap<usize, String>, HashSet<usiz
     (silu_overrides, fused_mul_ops)
 }
 
-/// The pending sigmoid whose output a Mul of `a` and `b` multiplies by the
-/// sigmoid's own input. `a` is tried first as the sigmoid output, then `b`.
 fn sigmoid_gated_by_mul(
     pending_sigs: &HashMap<String, (usize, String)>,
     a: &str,
@@ -1286,14 +1202,9 @@ fn sigmoid_gated_by_mul(
     (x.as_str() == a).then_some(*sig_idx)
 }
 
-/// The SiLU shader replacing a Sigmoid step, keeping the vec4/scalar variant
-/// that compile.rs already chose.
+// Compare shader sources by value: const &str addresses are not stable across reference sites.
 fn silu_shader(sigmoid_wgsl: &'static str) -> &'static str {
     use crate::vision::ops::sigmoid::SIGMOID_VEC4_WGSL;
-    // Compare by value, not pointer: `const &str` addresses are not
-    // guaranteed stable across reference sites, so an as_ptr() check
-    // can misclassify a vec4 sigmoid as scalar (and vice versa),
-    // leaving the SiLU shader reading vec4 params as scalars.
     if sigmoid_wgsl == SIGMOID_VEC4_WGSL {
         SILU_VEC4_WGSL
     } else {
@@ -1301,9 +1212,6 @@ fn silu_shader(sigmoid_wgsl: &'static str) -> &'static str {
     }
 }
 
-/// Compiles every unique shader of the graph's steps in parallel into the
-/// caches, honoring the same SiLU rewrite the step loop applies so the
-/// precompiled pipelines match exactly what the loop will look up.
 fn precompile_pipelines(
     graph: &PreparedGraph,
     ctx: &GpuContext,
@@ -1312,7 +1220,6 @@ fn precompile_pipelines(
     pipeline_cache: &mut HashMap<&'static str, Arc<crate::vision::wgpu::ComputePipeline>>,
     bgl_cache: &mut HashMap<&'static str, Arc<crate::vision::wgpu::BindGroupLayout>>,
 ) -> Result<()> {
-    // Collect the unique (shader source → read-input count) set.
     let mut unique_shaders: HashMap<&'static str, usize> = HashMap::new();
     for (op_idx, op) in graph.planned_ops.iter().enumerate() {
         if fused_mul_ops.contains(&op_idx) {
@@ -1352,8 +1259,6 @@ fn precompile_pipelines(
     Ok(())
 }
 
-/// The buffer bound for input `canonical` of op `op_name`: the shared zero
-/// bias, or the tensor's resident slot buffer.
 fn resident_input_buffer<'a>(
     canonical: &str,
     op_name: &str,
@@ -1373,7 +1278,6 @@ fn resident_input_buffer<'a>(
     Ok(buf.as_ref())
 }
 
-/// Fails when an input of a step resolves to the resident slot it writes.
 fn ensure_inputs_avoid_output_slot(
     input_buf_names: &[String],
     aliases: &HashMap<String, String>,
@@ -1399,8 +1303,6 @@ fn ensure_inputs_avoid_output_slot(
     Ok(())
 }
 
-/// Device-side CTC top-2 reduction buffers, when the graph has exactly one
-/// output shaped `[batch, timesteps, classes]` with more than one class.
 fn compact_ctc_buffers(
     ctx: &GpuContext,
     output_shapes: &[Vec<usize>],
@@ -1508,7 +1410,6 @@ fn compact_ctc_buffers(
 fn resolve_alias(name: &str, aliases: &HashMap<String, String>) -> String {
     let mut cur = name;
     for _ in 0..32 {
-        // limit chain depth
         match aliases.get(cur) {
             Some(target) => cur = target,
             None => break,
@@ -1517,7 +1418,6 @@ fn resolve_alias(name: &str, aliases: &HashMap<String, String>) -> String {
     cur.to_owned()
 }
 
-/// Profile label prefix of each convolution shader, in lookup order.
 const CONV_SHADER_LABELS: &[(&str, &str)] = &[
     (
         crate::vision::ops::conv::CONV1X1_GEMM_S1_VEC4_WGSL,

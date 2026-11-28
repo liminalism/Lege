@@ -1,15 +1,5 @@
-//! Object roles and page associations from the resolved latest view.
-//!
-//! Roles answer "what is this object for": page dictionaries, content
-//! streams, fonts, images, annotations, signatures, and metadata. They are
-//! read through the document snapshot's resolvers — page tree, resources,
-//! annotations, and form fields — never through new parsers, and they
-//! always describe the latest revision: an object redefined across saves
-//! keeps the role its newest definition plays.
-//!
-//! The walk needs an open document, so a structure-only run gets no roles.
-//! That is an explicit [`ObjectRole::Unknown`], never a silent default:
-//! an encrypted object is not "other", it is out of reach.
+//! Object roles and page associations, always from the resolved latest view.
+//! Without an open document a structure-only run gets an explicit `ObjectRole::Unknown`, never "other".
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -21,28 +11,15 @@ use exprim::structure::ObjectLocation;
 
 use crate::document::ObjectRole;
 
-/// Cap on form fields visited, so a cyclic or adversarial `/Kids` graph
-/// cannot make the walk run away. Matches the fact layer's own cap.
 const MAX_FORM_FIELDS: usize = 65_536;
 
-/// Roles and page associations by object number.
-///
-/// Keyed by number rather than full identity: generations change across
-/// redefinitions, but the role an object plays follows its number.
+// Keyed by object number, not identity: generations change across redefinitions, the role follows the number.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RoleMap {
-    /// The most page-specific role each reached object plays.
     pub roles: BTreeMap<u32, ObjectRole>,
-    /// The pages each reached object serves, ascending.
     pub pages: BTreeMap<u32, Vec<u32>>,
 }
 
-/// Walk the snapshot for roles and page associations.
-///
-/// `fonts` and `images` are the fact layer's compiled-page inventories:
-/// a font or image the renderer reached through nested form resources —
-/// past this walk's one-level `/Resources` read — still earns its role
-/// from them, though without page associations.
 pub(crate) fn build_role_map(
     snapshot: &DocumentSnapshot,
     fonts: &[FontRecord],
@@ -68,11 +45,7 @@ pub(crate) fn build_role_map(
     map
 }
 
-/// The role for an object the walk did not reach: [`ObjectRole::Other`]
-/// when the declared identity has a live definition that resolves,
-/// [`ObjectRole::Unknown`] when it is free in the latest view or does
-/// not resolve. A freed object resolves — to null — so the merged
-/// location is checked first: "free" is not a role.
+// A freed object resolves (to null), so check Free first: "free" is not a role.
 pub(crate) fn default_role(snapshot: &DocumentSnapshot, id: ObjectId) -> ObjectRole {
     if matches!(snapshot.structure().xref.locate(id), ObjectLocation::Free) {
         return ObjectRole::Unknown;
@@ -84,8 +57,6 @@ pub(crate) fn default_role(snapshot: &DocumentSnapshot, id: ObjectId) -> ObjectR
     }
 }
 
-/// Record that `number` plays `role`, keeping the most page-specific role
-/// when one object matches several.
 fn assign(roles: &mut BTreeMap<u32, ObjectRole>, number: u32, role: ObjectRole) {
     let rank = |role: ObjectRole| match role {
         ObjectRole::Page => 0,
@@ -105,16 +76,10 @@ fn assign(roles: &mut BTreeMap<u32, ObjectRole>, number: u32, role: ObjectRole) 
     }
 }
 
-/// Record that `number` serves `page`.
 fn serves(pages: &mut BTreeMap<u32, BTreeSet<u32>>, number: u32, page: u32) {
     pages.entry(number).or_default().insert(page);
 }
 
-/// One page's dictionary, contents, annotations, and one level of
-/// resources. `/Resources` here is the snapshot's inherited value, so
-/// resource dictionaries on `/Pages` ancestors are covered; resources
-/// nested inside form XObjects are not (the compiled-page inventories
-/// cover those roles, without page associations).
 fn walk_page(snapshot: &DocumentSnapshot, ctx: &mut ParseContext, map: &mut RoleMap, index: u32) {
     let Ok(page) = snapshot.page(PageIndex(index)) else {
         return;
@@ -159,8 +124,6 @@ fn walk_page(snapshot: &DocumentSnapshot, ctx: &mut ParseContext, map: &mut Role
     }
 }
 
-/// The page's `/Resources /Font` entries: every indirect value is a font
-/// serving this page.
 fn walk_font_resources(
     snapshot: &DocumentSnapshot,
     ctx: &mut ParseContext,
@@ -181,9 +144,6 @@ fn walk_font_resources(
     }
 }
 
-/// The page's `/Resources /XObject` entries: every indirect value serves
-/// this page, and one whose target declares `/Subtype /Image` is an
-/// image. Form XObjects keep whatever role (if any) they earn elsewhere.
 fn walk_xobject_resources(
     snapshot: &DocumentSnapshot,
     ctx: &mut ParseContext,
@@ -207,8 +167,6 @@ fn walk_xobject_resources(
     }
 }
 
-/// A `/Resources` subdictionary (`/Font`, `/XObject`), resolved when
-/// indirect.
 fn font_or_xobject(
     snapshot: &DocumentSnapshot,
     ctx: &mut ParseContext,
@@ -220,8 +178,6 @@ fn font_or_xobject(
     resolve_value(snapshot, value, ctx)
 }
 
-/// Whether the XObject resolves to a dictionary declaring
-/// `/Subtype /Image`.
 fn xobject_is_image(snapshot: &DocumentSnapshot, ctx: &mut ParseContext, id: ObjectId) -> bool {
     let names = snapshot.names();
     let Ok(target) = snapshot.objects().resolve(snapshot, id, ctx) else {
@@ -238,8 +194,6 @@ fn xobject_is_image(snapshot: &DocumentSnapshot, ctx: &mut ParseContext, id: Obj
         .is_some_and(|name| names.resolve(name).as_ref() == b"Image")
 }
 
-/// Signature form fields and their value dictionaries. Document-level:
-/// no pages are recorded.
 fn walk_signatures(snapshot: &DocumentSnapshot, ctx: &mut ParseContext, map: &mut RoleMap) {
     let root = snapshot.structure().trailer.root;
     let Ok(catalog) = snapshot.objects().resolve(snapshot, root, ctx) else {
@@ -272,8 +226,6 @@ fn walk_signatures(snapshot: &DocumentSnapshot, ctx: &mut ParseContext, map: &mu
     );
 }
 
-/// One form-field node: an array of fields, or a field dictionary whose
-/// `/FT` may mark it a signature and whose `/Kids` recurse.
 fn visit_field(
     snapshot: &DocumentSnapshot,
     ctx: &mut ParseContext,
@@ -341,7 +293,6 @@ fn visit_field(
     }
 }
 
-/// Whether the field dictionary declares `/FT /Sig`.
 fn field_is_signature(snapshot: &DocumentSnapshot, field: &Dictionary) -> bool {
     let names = snapshot.names();
     names
@@ -351,8 +302,6 @@ fn field_is_signature(snapshot: &DocumentSnapshot, field: &Dictionary) -> bool {
         .is_some_and(|name| names.resolve(name).as_ref() == b"Sig")
 }
 
-/// The `/Info` dictionary and the catalog's XMP `/Metadata` stream.
-/// Document-level: no pages are recorded.
 fn walk_metadata(snapshot: &DocumentSnapshot, ctx: &mut ParseContext, map: &mut RoleMap) {
     if let Some(id) = snapshot.structure().trailer.info {
         assign(&mut map.roles, id.number, ObjectRole::Metadata);
@@ -374,7 +323,6 @@ fn walk_metadata(snapshot: &DocumentSnapshot, ctx: &mut ParseContext, map: &mut 
     }
 }
 
-/// Resolve a possibly-indirect value to its target object.
 fn resolve_value(
     snapshot: &DocumentSnapshot,
     value: &PdfObject,

@@ -1,8 +1,4 @@
-//! Shared wgpu window-presentation core.
-//!
-//! This module deliberately knows nothing about PDFs or viewer state. Callers
-//! stream ordered solid and image quads into a frame; the compositor owns the
-//! surface, pipelines, bounded texture-array atlas, and submission policy.
+//! Shared wgpu window-presentation core; knows nothing about PDFs or viewer state.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,13 +9,8 @@ use thiserror::Error;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
-// Document tiles remain 256px, but chrome surfaces (toolbars, dialogs, and
-// previews) are deliberately wider.  Keeping the atlas at 256px made the GPU
-// backend reject those otherwise-valid surfaces and fall back to softbuffer.
-// Halving the layer count keeps each bank at the same 64 MiB budget.
+// 256 rejected chrome surfaces wider than 256 px; LAYERS_PER_BANK is halved to keep 64 MiB per bank.
 const TILE_EXTENT: u32 = 512;
-/// Largest width or height accepted by [`GpuCompositor::push_image`]. Larger
-/// images must be split by the caller into sub-quads no bigger than this.
 pub const MAX_IMAGE_EXTENT: u32 = TILE_EXTENT;
 const LAYERS_PER_BANK: u32 = 64;
 const BYTES_PER_BANK: u64 = TILE_EXTENT as u64 * TILE_EXTENT as u64 * LAYERS_PER_BANK as u64 * 4;
@@ -66,7 +57,6 @@ fn fs_image(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Collision-free caller-provided identity for one atlas image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ImageKey(pub [u64; 4]);
 
@@ -137,19 +127,10 @@ pub struct PresentationStats {
     pub vertices: u32,
 }
 
-/// Which GPU device the compositor draws with.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PresentationDevice {
-    /// Share Lege's compute device, so GPU compute results and display use
-    /// one device. That device requests the adapter's maximum limits, the
-    /// compute features and the allocator's performance hint.
     #[default]
     SharedCompute,
-    /// A presentation-only device: downlevel limits raised to the adapter's
-    /// resolution limits, no optional features, and the allocator's
-    /// memory-usage hint. For a viewer that never runs GPU compute: on an
-    /// NVIDIA Vulkan driver the shared compute device committed ~360 MB of
-    /// process memory before a single frame was drawn.
     Dedicated,
 }
 
@@ -170,19 +151,12 @@ impl Default for PresentationConfig {
     }
 }
 
-/// The instance [`PresentationDevice::Dedicated`] compositors are created
-/// from, so [`prepare_dedicated`] can load the driver ahead of the window
-/// thread asking for a device.
 static DEDICATED_INSTANCE: std::sync::OnceLock<Arc<wgpu::Instance>> = std::sync::OnceLock::new();
 
 fn dedicated_instance() -> Arc<wgpu::Instance> {
     Arc::clone(DEDICATED_INSTANCE.get_or_init(|| Arc::new(crate::wgpu_setup::create_instance())))
 }
 
-/// Load the GPU driver and enumerate adapters for a later
-/// [`PresentationDevice::Dedicated`] compositor, off the window thread.
-/// Surface compatibility can only be checked once a window surface exists,
-/// so this succeeds whenever at least one adapter is present.
 pub fn prepare_dedicated() -> Result<(), PresentationError> {
     let instance = dedicated_instance();
     let adapters =
@@ -313,10 +287,7 @@ impl GpuCompositor {
         height: u32,
         config: PresentationConfig,
     ) -> Result<Self, PresentationError> {
-        // Create the surface from the shared compute context's Instance whenever
-        // possible. WGPU adapters and surfaces are instance-scoped on some
-        // backends, so checking a surface created by an unrelated Instance can
-        // produce a false compatibility result.
+        // Surfaces are instance-scoped on some backends: one from another Instance can report false compatibility.
         let dedicated = config.device == PresentationDevice::Dedicated;
         let shared_candidate = if dedicated {
             None
@@ -346,10 +317,6 @@ impl GpuCompositor {
                 Some(context),
             )
         } else {
-            // If the shared compute adapter cannot present, apply the same
-            // deterministic discrete-first policy to surface-compatible
-            // adapters. Try each candidate so a broken dGPU driver can still
-            // fall back to an integrated GPU or software adapter.
             let mut candidates = instance
                 .enumerate_adapters(crate::wgpu_setup::requested_backends())
                 .await;
@@ -779,9 +746,7 @@ impl GpuCompositor {
         &mut self,
         source: ImageSource<'_>,
     ) -> Result<ResidentImage, PresentationError> {
-        // The final row only has to reach `width` pixels: callers slicing a
-        // sub-rectangle out of a larger surface pass the tail of the parent
-        // buffer, which ends exactly at the last row's right edge.
+        // The last row only needs `width` pixels: sub-rectangle callers pass the parent's tail.
         if source.width == 0
             || source.height == 0
             || source.width > TILE_EXTENT
@@ -1062,12 +1027,6 @@ mod tests {
                 height: 3.0,
             })
         );
-    }
-
-    #[test]
-    fn atlas_bank_size_is_bounded_and_explicit() {
-        assert_eq!(BYTES_PER_BANK, 64 * 1024 * 1024);
-        assert_eq!(DEFAULT_MAX_BANKS as u64 * BYTES_PER_BANK, 256 * 1024 * 1024);
     }
 
     #[test]

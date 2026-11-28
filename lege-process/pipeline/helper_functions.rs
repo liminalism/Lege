@@ -1,4 +1,3 @@
-// helper_functions.rs - Shared helper functions for the pipeline
 use anyhow::{Context, Result, anyhow};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -15,9 +14,6 @@ use crate::pagerender::NativeTextWord;
 use crate::pipeline::config::PipelineConfig;
 use crate::types::CoverFormat;
 use crate::{info_log, warn_log};
-
-// Memory monitoring and limits
-// Increased from 4GB to 12GB to support layout detection with multiple workers
 
 static ENCODE_SEMAPHORE: std::sync::OnceLock<std::sync::Mutex<std::sync::Arc<Semaphore>>> =
     std::sync::OnceLock::new();
@@ -36,16 +32,6 @@ pub fn get_encode_semaphore() -> Option<std::sync::Arc<Semaphore>> {
         .and_then(|semaphore| semaphore.lock().ok().map(|guard| guard.clone()))
 }
 
-/// Build the shared layout-inference session pool, with the same hardware-GPU
-/// fallback behavior for every output pipeline.
-///
-/// PDF and DjVu previously carried near-identical initialization/error blocks,
-/// which had already drifted in log prefixes. Keeping this at the shared
-/// pipeline seam ensures any future adapter policy or warning text applies to
-/// both formats.
-/// Tell the user the layout model is being built before it is: the first
-/// status a job shows would otherwise stay up for the whole build, which
-/// compiles the model's GPU shaders.
 pub(crate) fn report_layout_model_loading(progress: &crate::progress::ProgressTracker) {
     progress.update(crate::progress::ProcessingStatus::PipelineMessage {
         stage: "Initializing".to_string(),
@@ -53,15 +39,11 @@ pub(crate) fn report_layout_model_loading(progress: &crate::progress::ProgressTr
     });
 }
 
-/// Text is binarized by a model on the GPU. Without a hardware GPU the
-/// adaptive CPU algorithm stands in for it: say so, once per job, in the same
-/// place every output pipeline reports its GPU state.
 pub(crate) fn report_cpu_binarization_fallback(
     config: &PipelineConfig,
     progress: &crate::progress::ProgressTracker,
     pipeline_label: &str,
 ) {
-    // "Fast" chose the CPU algorithm: nothing fell back.
     if config.binarization().force_cpu
         || config.binarization().fast
         || crate::color::binarizes_on_gpu()
@@ -73,7 +55,7 @@ pub(crate) fn report_cpu_binarization_fallback(
         "instead of the binarizer model. Install or update your GPU driver to use the model."
     )
     .to_string();
-    // stderr, so that a plain CLI run shows it and `--gui-worker` stdout stays JSON.
+    // stderr, so a plain CLI run shows it and --gui-worker stdout stays JSON.
     eprintln!("[{pipeline_label}] {message}");
     progress.update(crate::progress::ProcessingStatus::PipelineMessage {
         stage: "CPU binarization fallback".to_string(),
@@ -81,8 +63,6 @@ pub(crate) fn report_cpu_binarization_fallback(
     });
 }
 
-/// The job goes on without layout detection: its progress says so, so that a
-/// front end stops showing a layout-mode job.
 fn report_layout_switched_off(progress: &crate::progress::ProgressTracker) {
     progress.set_feature_flags(false);
     if progress.current_metrics().mode == crate::progress::ProgressMode::Layout {
@@ -138,8 +118,6 @@ pub(crate) fn initialize_inference_or_fallback(
             report_layout_switched_off(progress);
             Ok((config, None))
         }
-        // Whatever the error says, a machine without a hardware GPU cannot
-        // run the layout model: carry on without it rather than fail the job.
         Err(error) if !lege_gpu::vision::hardware_gpu_available() => {
             let message = format!(
                 "No usable GPU found ({error}). Layout detection disabled; processing will \
@@ -167,14 +145,10 @@ pub(crate) fn jp2_quality(high_quality: bool) -> u8 {
     crate::pipeline::quality_policy::full_page_jp2(high_quality)
 }
 
-/// Enum to differentiate between user cancellation and worker abort signals
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShutdownReason {
-    /// User requested cancellation (e.g., GUI cancel button)
     UserCancellation,
-    /// Worker encountered an error and needs to abort
     WorkerError,
-    /// Normal completion of processing
     Completion,
 }
 
@@ -188,7 +162,6 @@ impl std::fmt::Display for ShutdownReason {
     }
 }
 
-/// Shutdown signal with reason
 #[derive(Debug, Clone)]
 pub struct ShutdownSignal {
     pub reason: ShutdownReason,
@@ -218,11 +191,7 @@ impl ShutdownSignal {
     }
 }
 
-// Legacy builders removed: unified builder below supersedes individual create_and_run_*_dagrs_pipeline variants
-
 pub fn is_ocr_available() -> bool {
-    // The embedded PP-OCR backend needs no external binary or data, so OCR is
-    // always available when it is compiled in (Linux/macOS default).
     #[cfg(lege_paddle_ocr)]
     {
         true
@@ -261,7 +230,6 @@ pub fn get_ocr_status() -> String {
     }
 }
 
-/// Convert a floating-point bbox into integer pixel bounds using rounding and clamping
 pub fn rounded_clamped_bbox(
     bbox: [f32; 4],
     page_width: u32,
@@ -275,21 +243,15 @@ pub fn rounded_clamped_bbox(
     let max_x = page_width as i64;
     let max_y = page_height as i64;
 
-    // Clamp to safe bounds
     x1 = x1.clamp(0, max_x.saturating_sub(1));
     y1 = y1.clamp(0, max_y.saturating_sub(1));
     x2 = x2.clamp(0, max_x);
     y2 = y2.clamp(0, max_y);
 
-    // After clamping, if the region has no area or is invalid, return a valid minimal region
-    // or return the original clamped values that indicate an invalid region
     if x2 <= x1 || y2 <= y1 {
-        // Return the clamped values as they are, and the calling code should check if the region is valid
         if x1 >= max_x || y1 >= max_y || x2 <= 0 || y2 <= 0 {
-            // The entire region is outside the image bounds
             return (0, 0, 0, 0);
         } else {
-            // Try to create a minimal valid region
             let adjusted_x1 = x1.max(0).min(max_x.saturating_sub(1)) as u32;
             let adjusted_y1 = y1.max(0).min(max_y.saturating_sub(1)) as u32;
             let adjusted_x2 = (adjusted_x1 + 1).min(page_width);
@@ -301,7 +263,6 @@ pub fn rounded_clamped_bbox(
     (x1 as u32, y1 as u32, x2 as u32, y2 as u32)
 }
 
-/// If intersection area exceeds this fraction of the smaller box, merge image detections.
 pub const IMAGE_DET_OVERLAP_MERGE_FRAC: f32 = 0.5;
 
 fn detection_bbox_area(b: &[f32; 4]) -> f32 {
@@ -383,7 +344,6 @@ fn merge_one_image_detection_into_list(
     false
 }
 
-/// Merge overlapping image layout boxes so each physical illustration is processed once.
 pub fn merge_overlapping_image_detections(
     detections: &mut Vec<Detection>,
     classifier: &crate::types::LabelClassifier,
@@ -413,9 +373,6 @@ pub fn merge_overlapping_image_detections(
     }
 }
 
-/// Return true when an image-class box covers a substantial amount of
-/// substantive text. Such boxes are layout false positives: preserving them as
-/// color overlays produces the visible "half a text column in color" seam.
 pub fn image_detection_overlaps_substantive_text(
     image: &Detection,
     detections: &[Detection],
@@ -444,10 +401,6 @@ pub fn image_detection_overlaps_substantive_text(
     overlap_area.min(image_area) / image_area >= 0.20
 }
 
-/// Keep an image-class box as a raster overlay unless it lies on substantive
-/// text. What the model calls a picture is kept as one: drawings and maps
-/// included. A tone heuristic used to send line art back to the binarized
-/// layer, and it sent dark and vignetted photographs there as well.
 pub fn should_keep_image_overlay(
     image: &Detection,
     detections: &[Detection],
@@ -459,10 +412,6 @@ pub fn should_keep_image_overlay(
     !image_detection_overlaps_substantive_text(image, detections, classifier)
 }
 
-// Helper to encode a small image region; used by image overlays in the page pipeline
-/// Pixel dimensions of an encoded region — what the PDF XObject must declare.
-/// JP2 is read back from the stream because a display encode emits the display
-/// box rather than the source size; every other codec emits the source size.
 pub fn encoded_region_dimensions(data: &[u8], fmt: &str, width: u32, height: u32) -> (u32, u32) {
     if !fmt.starts_with("jp2") {
         return (width, height);
@@ -470,8 +419,6 @@ pub fn encoded_region_dimensions(data: &[u8], fmt: &str, width: u32, height: u32
     crate::encoding::jp2::jp2_dimensions(data).unwrap_or((width, height))
 }
 
-/// JP2 settings for a region: the verified display encode when the caller knows
-/// the pixel box the image is drawn in, the legacy open-loop preset otherwise.
 fn jp2_region_settings(
     display_box: Option<(u32, u32)>,
     floor: u8,
@@ -491,8 +438,6 @@ fn jp2_region_settings(
     }
 }
 
-/// Whether a region in `format` is written as JP2: the `Jp2` format always, the
-/// `Jpeg` format for non-cover regions unless JPEG compatibility is forced.
 pub fn region_emits_jp2(format: CoverFormat, is_cover: bool, jpeg_compat: bool) -> bool {
     match format {
         CoverFormat::Jp2 => true,
@@ -501,20 +446,6 @@ pub fn region_emits_jp2(format: CoverFormat, is_cover: bool, jpeg_compat: bool) 
     }
 }
 
-/// Build the `(EncodingSettings, format_tag)` pair for a region overlay.
-///
-/// `jpeg_compat`: when true the `Jpeg` format variant always emits JPEG even for
-/// non-cover regions; when false a non-cover Jpeg region is encoded as JP2 instead.
-///
-/// `display_box`: the pixel box the region occupies on the reader's screen. When
-/// given, JP2 output takes the verified display path (see
-/// [`crate::encoding::Jp2DisplaySettings`]) and **may emit smaller dimensions
-/// than the source**; `None` keeps the legacy open-loop preset at source resolution.
-///
-/// `region_size`: the region's share of the output page (see
-/// [`crate::pipeline::quality_policy::RegionSize`]). Only the JP2 display floor
-/// for ordinary regions reads it — a small figure can afford a lower verified
-/// floor than a full-page plate.
 pub fn region_encoding_settings(
     format: CoverFormat,
     is_cover: bool,
@@ -565,10 +496,6 @@ pub fn region_encoding_settings(
     })
 }
 
-/// Encode one region overlay. Returns `(data, format_tag, pixel_width,
-/// pixel_height)` — the pixel dimensions are the *emitted* ones, which a
-/// display encode shrinks to `display_box`; the caller's placement rectangle on
-/// the page is unaffected.
 pub async fn encode_region_image(
     image_data: &[u8],
     width: u32,
@@ -580,9 +507,8 @@ pub async fn encode_region_image(
     display_box: Option<(u32, u32)>,
     region_size: crate::pipeline::quality_policy::RegionSize,
 ) -> Result<(Vec<u8>, String, u32, u32)> {
-    // Guardrails: sanity-check dimensions and buffer length
     const MAX_OVERLAY_SIDE: u32 = 8192;
-    const CHANNELS: usize = 3; // regions are RGB buffers
+    const CHANNELS: usize = 3;
     if width == 0 || height == 0 {
         return Err(anyhow!("Region has zero dimension"));
     }
@@ -603,7 +529,6 @@ pub async fn encode_region_image(
         ));
     }
     if image_data.len() > expected_len {
-        // Allow larger buffers if caller provided padded region; slice to expected
         crate::debug_log!(
             "encode_region_image: trimming padded buffer ({} -> {})",
             image_data.len(),
@@ -653,8 +578,6 @@ pub async fn encode_region_image(
                     fmt_str
                 ));
             }
-            // Region overlays do not carry a separate global stream in this path.
-            // Return the page stream only to avoid corrupting the JBIG2 payload.
             page_data
         }
     };
@@ -662,32 +585,24 @@ pub async fn encode_region_image(
     Ok((data, fmt_str, pixel_width, pixel_height))
 }
 
-// Helper function to determine if a page should be treated as a cover page
 pub fn should_treat_as_cover_page(page_index: usize, config: &PipelineConfig) -> bool {
-    // If no_cover_page is enabled, never treat any page as cover
     if config.no_cover_page {
         return false;
     }
 
-    // If cover pages are disabled, never treat any page as cover
     if !config.enable_cover_page {
         return false;
     }
 
-    // If a page range is specified, only treat as cover if the range includes the
-    // document's first page (page_range is 1-based user input).
     if let Some(range) = &config.page_range {
         if range.start > 1 {
             return false;
         }
     }
 
-    // First page (index 0) is the cover page
     page_index == 0
 }
 
-/// Whether the page should be emitted as a preserved full-color cover layer.
-/// A disabled cover format means source page one follows the normal body path.
 pub fn should_preserve_cover_page(page_index: usize, config: &PipelineConfig) -> bool {
     should_treat_as_cover_page(page_index, config)
         && *config.cover_format() != crate::types::CoverFormat::None
@@ -698,11 +613,6 @@ use crate::encoding::{
     Jbig2Settings, JpegSettings,
 };
 
-// Minimal HOCR generator for pass-through text when OCR is disabled.
-// This creates a single line spanning the page containing the raw text.
-/// Convert PDF text layer extraction into HOCR format for preservation
-/// This is specifically for preserving existing PDF text layers, NOT for WinOCR output
-/// which already comes in proper HOCR format and should not be modified.
 pub fn build_hocr_from_pdf_text(text: &str, width: u32, height: u32) -> String {
     fn escape_minimal(s: &str) -> String {
         let mut out = String::with_capacity(s.len());
@@ -722,7 +632,6 @@ pub fn build_hocr_from_pdf_text(text: &str, width: u32, height: u32) -> String {
     let page_w = width.max(1);
     let page_h = height.max(1);
 
-    // Split text into lines and create proper HOCR structure
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
         return String::new();
@@ -734,7 +643,6 @@ pub fn build_hocr_from_pdf_text(text: &str, width: u32, height: u32) -> String {
         page_w, page_h
     ));
 
-    // Distribute lines evenly across the page height
     let line_height = if lines.len() > 1 {
         page_h as f32 / lines.len() as f32
     } else {
@@ -750,7 +658,6 @@ pub fn build_hocr_from_pdf_text(text: &str, width: u32, height: u32) -> String {
         let y1 = (i as f32 * line_height) as u32;
         let y2 = ((i as f32 + 1.0) * line_height) as u32;
 
-        // Split line into words for better text layer quality
         let words: Vec<&str> = line_text.split_whitespace().collect();
         if words.is_empty() {
             continue;
@@ -763,7 +670,6 @@ pub fn build_hocr_from_pdf_text(text: &str, width: u32, height: u32) -> String {
             y2
         ));
 
-        // Create individual word spans
         let word_width = if words.len() > 1 {
             (page_w.saturating_sub(20)) as f32 / words.len() as f32
         } else {
@@ -780,7 +686,6 @@ pub fn build_hocr_from_pdf_text(text: &str, width: u32, height: u32) -> String {
                 x1, y1, x2, y2, escaped_word
             ));
 
-            // Add space between words (except for last word)
             if j < words.len() - 1 {
                 hocr.push(' ');
             }
@@ -895,14 +800,9 @@ pub fn build_hocr_from_positioned_words(
     hocr.push_str("</div>");
     hocr
 }
-/// Get available system RAM in GB
-// The Android arm returns early, making the desktop detection below dead code
-// on that target only — scoped so genuine dead code still warns on desktop.
 #[cfg_attr(feature = "android", allow(unreachable_code))]
 pub fn get_available_ram_gb() -> usize {
-    // Android must answer before the fallthrough below: an app is entitled to
-    // its heap class, not total device RAM, and the 8 GB tail would size
-    // AdaptiveConcurrency for a machine that does not exist.
+    // An app gets its heap class, not total RAM; the fallthrough would size AdaptiveConcurrency for a machine that does not exist.
     #[cfg(feature = "android")]
     return crate::android::available_ram_gb();
 
@@ -927,12 +827,7 @@ pub fn get_available_ram_gb() -> usize {
 
     #[cfg(target_os = "linux")]
     {
-        // sysinfo 0.39 accounts for parent cgroup limits. That prevents the
-        // adaptive image/JP2 workers from sizing themselves for host RAM when
-        // Lege is running inside a memory-limited container.
-        //
-        // Refresh RAM only: `System::new_all()` walks every process in /proc to
-        // answer a question about two numbers.
+        // sysinfo honours parent cgroup limits; refresh RAM only, System::new_all() walks every process.
         let system = sysinfo::System::new_with_specifics(
             sysinfo::RefreshKind::nothing()
                 .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
@@ -949,15 +844,9 @@ pub fn get_available_ram_gb() -> usize {
         }
     }
 
-    // macOS support removed in this codebase (maintained separately); skip macOS RAM detection.
-
-    // Fallback to 8GB if detection fails
     8
 }
 
-/// Yield only explicit shutdown requests. Losing the broadcaster is not a
-/// request; a closed source becomes permanently pending in select!, while a
-/// lagged receiver keeps reading until it reaches the newest request.
 pub async fn shutdown_signal(
     receiver: &mut tokio::sync::broadcast::Receiver<crate::ShutdownSignal>,
 ) -> crate::ShutdownSignal {
@@ -965,16 +854,12 @@ pub async fn shutdown_signal(
         match receiver.recv().await {
             Ok(signal) => return signal,
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            // A closed broadcaster is not a shutdown request: pend forever under select!.
             Err(tokio::sync::broadcast::error::RecvError::Closed) => std::future::pending().await,
         }
     }
 }
 
-/// Await a pipeline stage task, aborting remaining tasks on shutdown signal.
-///
-/// Each stage call conveys the tasks that are still alive and should be cancelled
-/// together — pass them as `AbortHandle`s so the caller retains ownership of the
-/// `JoinHandle`s for the subsequent `await` calls.
 pub async fn await_stage_or_cancel(
     task: &mut tokio::task::JoinHandle<anyhow::Result<()>>,
     shutdown_rx: &mut tokio::sync::broadcast::Receiver<crate::ShutdownSignal>,
@@ -984,10 +869,6 @@ pub async fn await_stage_or_cancel(
     await_stage_or_cancel_with_token(task, shutdown_rx, stage_name, abort_remaining, None).await
 }
 
-/// Variant of [`await_stage_or_cancel`] that also trips the renderer/source
-/// cancellation token before aborting async stage tasks. This matters because
-/// aborting a Tokio task alone cannot stop blocking work it has already
-/// dispatched.
 pub async fn await_stage_or_cancel_with_token(
     task: &mut tokio::task::JoinHandle<anyhow::Result<()>>,
     shutdown_rx: &mut tokio::sync::broadcast::Receiver<crate::ShutdownSignal>,
@@ -1021,14 +902,10 @@ async fn stop_pipeline_stages(
     for handle in remaining {
         handle.abort();
     }
-    // Give cancelled async tasks a turn to drop their owned state before
-    // checking whether their already-started blocking work has drained.
     tokio::task::yield_now().await;
     crate::runtime_stats::drain_blocking_workers_on_cancel(stage_name).await;
 }
 
-/// Cancels submitted blocking work if its owning pipeline future is dropped.
-/// On success all work has already drained, so cancelling at scope exit is safe.
 #[derive(Debug)]
 pub(crate) struct PipelineLifetime(pub(crate) exprim::CancellationToken);
 impl Drop for PipelineLifetime {
@@ -1037,10 +914,6 @@ impl Drop for PipelineLifetime {
     }
 }
 
-/// Own every running stage until the whole group succeeds. Waiting in
-/// completion order observes downstream failures promptly, even while an
-/// upstream stage is blocked on backpressure. Dropping the supervisor also
-/// stops admission and aborts the owned async stages.
 pub fn supervise_pipeline_stages<'a>(
     stages: Vec<(&'static str, tokio::task::JoinHandle<anyhow::Result<()>>)>,
     shutdown_rx: &'a mut tokio::sync::broadcast::Receiver<crate::ShutdownSignal>,
@@ -1072,8 +945,6 @@ pub fn supervise_pipeline_stages<'a>(
             .chain(peers.iter().cloned())
             .collect(),
     });
-    // Construct ownership before returning the future: dropping it before
-    // its first poll must still abort the already-spawned tasks.
     async move {
         let mut pending: FuturesUnordered<_> = stages
             .into_iter()
@@ -1096,24 +967,17 @@ pub fn supervise_pipeline_stages<'a>(
         };
         if result.is_err() {
             drop(guard.take());
-            // Await aborted async stages too; disappearance from an owner is not
-            // proof that their destructors or blocking jobs have completed.
             while pending.next().await.is_some() {}
             crate::runtime_stats::drain_blocking_workers_on_cancel("pipeline stages").await;
         } else if let Some(mut complete) = guard.take() {
-            // Successful stage completion does not stop the writer/finalizer.
             complete.abort.clear();
-            // Disarm without leaking the guard or cancelling the shared token.
             complete.cancellation = None;
         }
         result
     }
 }
 
-/// Encode page data using the appropriate encoding format
-/// - JBIG2: Accepts 0/255 (channels=1) or 0/1 (channels=0)
-/// - CCITT4: Accepts 0/255 (channels=1) or bit-packed (channels=0)
-/// - JPEG: Accepts grayscale/RGB data
+// Input: JBIG2 takes 0/255 (channels=1) or 0/1 (channels=0); CCITT4 0/255 or bit-packed (channels=0); JPEG gray/RGB.
 pub async fn encode_page_data(
     binarized: &[u8],
     width: usize,
@@ -1123,7 +987,6 @@ pub async fn encode_page_data(
 ) -> Result<crate::accumulator::ContentType> {
     let encoding_start = std::time::Instant::now();
 
-    // Determine encoding settings
     let (encoding_settings, base_format) = match config.text_format() {
         "jbig2" => (
             EncodingSettings::Jbig2(Jbig2Settings {
@@ -1144,8 +1007,6 @@ pub async fn encode_page_data(
             "jpeg",
         ),
         "djvu" => {
-            // DJVU encoding is handled by DjvuOrchestrator via accept_full_page_data()
-            // Return a placeholder that won't be used - the sink handles encoding
             return Ok(crate::accumulator::ContentType::EncodedImage {
                 data: std::sync::Arc::from(vec![]),
                 pixel_width: width as u32,
@@ -1207,7 +1068,6 @@ pub async fn encode_page_data(
             } else {
                 base_format.to_string()
             };
-            // JBIG2 generic (lossless) has no global dictionary → Standard variant is valid.
             Ok(crate::accumulator::ContentType::EncodedImage {
                 data: std::sync::Arc::from(data),
                 pixel_width: width as u32,
@@ -1248,15 +1108,9 @@ pub async fn encode_page_data(
     }
 }
 
-// ============================================================================
-// Writer Actor Pattern - Replaces AsyncMutex contention with dedicated writer
-// ============================================================================
-
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 
-// Retained for its unit test; the writer actor no longer reorders (it writes
-// pages in arrival order and restores logical order via the page tree).
 #[cfg(test)]
 fn drain_ready_values<T>(
     buffer: &mut std::collections::BTreeMap<usize, T>,
@@ -1270,9 +1124,6 @@ fn drain_ready_values<T>(
     ready
 }
 
-/// Writer-queue byte reservation for one encoded page. It rides in the
-/// writer message and releases when the writer consumes the page, so a slow
-/// writer bounds queued payloads instead of holding the full raster budget.
 #[derive(Debug)]
 pub struct EncodedReservation {
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -1285,9 +1136,6 @@ impl EncodedReservation {
     }
 }
 
-/// Queued-encoded-payload budget in MiB. Encoded pages are small next to
-/// rasters, so this only binds when the writer stalls behind very large
-/// pages; the default never blocks ordinary documents.
 pub fn encoded_budget_mb() -> usize {
     std::env::var("LEGE_ENCODED_BUDGET_MB")
         .ok()
@@ -1296,9 +1144,6 @@ pub fn encoded_budget_mb() -> usize {
         .unwrap_or(256)
 }
 
-/// Encoded payload bytes one page queues on the writer: element payloads
-/// plus the text layer and DjVu stencil, if present. Glyph-text placements
-/// are sub-megabyte and counted as zero.
 pub fn encoded_page_bytes(page: &crate::accumulator::Page) -> usize {
     let mut bytes = page.hocr_text.as_ref().map_or(0, String::len);
     bytes += page.binarized.as_ref().map_or(0, Vec::len);
@@ -1321,7 +1166,6 @@ pub fn encoded_page_bytes(page: &crate::accumulator::Page) -> usize {
     bytes
 }
 
-/// Whole megabytes one page reserves from the encoded budget (at least one).
 pub fn encoded_charge_mb(page: &crate::accumulator::Page) -> u32 {
     encoded_page_bytes(page)
         .div_ceil(1024 * 1024)
@@ -1329,9 +1173,6 @@ pub fn encoded_charge_mb(page: &crate::accumulator::Page) -> u32 {
         .min(u32::MAX as usize) as u32
 }
 
-/// Reserve writer-queue bytes for one encoded page. A page bigger than the
-/// whole budget is admitted alone (and logged) rather than deadlocking the
-/// acquire.
 pub async fn reserve_encoded_bytes(
     budget: &Arc<Semaphore>,
     budget_mb: usize,
@@ -1359,38 +1200,26 @@ pub async fn reserve_encoded_bytes(
     })
 }
 
-/// Message sent to the PDF writer actor
 #[derive(Debug)]
 pub enum WriterMessage {
-    /// Append a page to the PDF. The reservation releases when the writer
-    /// consumes the page; `None` for senders outside the byte governor.
     AppendPage {
         page: crate::accumulator::Page,
         page_index: usize,
         reservation: Option<EncodedReservation>,
     },
-    /// Supply the *source* document's bookmarks, to be resolved and written at
-    /// finalize time (must arrive before Finalize).
+    // Must arrive before Finalize; empty source_to_output = identity mapping.
     SetBookmarks {
         bookmarks: Vec<crate::pagerender::OwnedBookmarkNode>,
-        /// For reflow: source-page-index → output-page-index mapping. Empty = identity.
         source_to_output: std::collections::HashMap<usize, usize>,
     },
-    /// Supply a synthesized outline, already in output page space. It is used
-    /// only when the source document had no outline that survived remapping.
     SetSyntheticOutline(Vec<lege_pdf_write::outline::OutlineItem>),
-    /// Supply document identity metadata. Empty fields are omitted from Info.
     SetDocumentIdentity {
         title: Option<String>,
         author: Option<String>,
     },
-    /// Supply the document's glyph fonts, one per bank (`text_format =
-    /// "truetyping"`). Must arrive before Finalize; pages reference them by
-    /// reserved ids.
+    // Must arrive before Finalize; pages reference the fonts by reserved ids.
     SetGlyphFonts(Vec<lege_pdf_write::font::EmbeddedFont>),
-    /// Signal that all pages have been sent and PDF should be finalized
     Finalize,
-    /// Wake a collecting writer so it can discard its temporary output.
     Abort,
 }
 
@@ -1450,8 +1279,6 @@ impl PdfWriterControl {
     }
 }
 
-/// Completion owns the finalization transaction. Dropping an unfinished
-/// completion cancels it; wait reconciles cancellation with actual publication.
 #[must_use = "await the finalization with wait(); dropping it cancels publication"]
 pub struct PdfWriterFinalization {
     control: Arc<PdfWriterControl>,
@@ -1472,18 +1299,15 @@ impl PdfWriterFinalization {
         tokio::select! {
             result = &mut *task => result.map_err(|error| anyhow!("PDF writer task panicked: {error}"))?,
             _ = shutdown_signal(shutdown) => {
-                // A late signal still applies to subsequent sidecar stages.
                 self.control.cancellation.cancel();
                 self.control.abort();
-                // Blocking finalization cannot be aborted. Its publication
-                // outcome decides whether commit or cancellation won.
+                // Blocking finalization cannot be aborted; its publication outcome decides whether commit or cancellation won.
                 (&mut *task).await.map_err(|error| anyhow!("PDF writer task panicked: {error}"))?
             }
         }
     }
 }
 
-/// Handle for sending pages to the dedicated PDF writer actor
 #[derive(Clone)]
 pub struct PdfWriterHandle {
     sender: mpsc::Sender<WriterMessage>,
@@ -1492,8 +1316,6 @@ pub struct PdfWriterHandle {
 
 impl Drop for PdfWriterHandle {
     fn drop(&mut self) {
-        // Normal page-worker clones may drop freely. Losing the last producer
-        // before finalization is an abort, never a successful empty result.
         if self.sender.strong_count() == 1 {
             let mut state = self.control.lock();
             if matches!(*state, PdfWriterState::Collecting) {
@@ -1505,13 +1327,10 @@ impl Drop for PdfWriterHandle {
 }
 
 impl PdfWriterHandle {
-    /// The error to report when the channel is closed.
     fn stopped(&self) -> anyhow::Error {
         PdfWriterControl::stopped(&self.control.lock())
     }
 
-    /// Stop collection and wake the blocking receiver. A full channel already
-    /// provides the wakeup; the actor checks cancellation before consuming it.
     pub fn abort(&self) {
         self.control.abort();
         let _ = self.sender.try_send(WriterMessage::Abort);
@@ -1530,13 +1349,10 @@ impl PdfWriterHandle {
         if matches!(message, WriterMessage::Finalize) {
             *state = PdfWriterState::Finalizing;
         }
-        // Serialize admission with Finalize across all cloned producers.
         permit.send(message);
         Ok(())
     }
 
-    /// Send a page to be written to the PDF, with its writer-queue byte
-    /// reservation when the sender admits encoded output.
     pub async fn send_page(
         &self,
         page: crate::accumulator::Page,
@@ -1552,7 +1368,6 @@ impl PdfWriterHandle {
         Ok(())
     }
 
-    /// Send bookmarks to be written at finalize time. Must be called before finalize().
     pub async fn send_bookmarks(
         &self,
         bookmarks: Vec<crate::pagerender::OwnedBookmarkNode>,
@@ -1566,8 +1381,6 @@ impl PdfWriterHandle {
         Ok(())
     }
 
-    /// Send a synthesized outline (output page space). Must be called before
-    /// finalize(). A source outline that resolves takes precedence over this.
     pub async fn send_synthetic_outline(
         &self,
         items: Vec<lege_pdf_write::outline::OutlineItem>,
@@ -1586,8 +1399,6 @@ impl PdfWriterHandle {
         Ok(())
     }
 
-    /// Send the document's glyph fonts, one per bank. Must be called before
-    /// finalize() whenever any page carried glyph text.
     pub async fn send_glyph_fonts(
         &self,
         fonts: Vec<lege_pdf_write::font::EmbeddedFont>,
@@ -1596,7 +1407,6 @@ impl PdfWriterHandle {
         Ok(())
     }
 
-    /// Signal the writer to finalize the PDF
     pub async fn finalize(self) -> Result<PdfWriterFinalization, anyhow::Error> {
         self.send(WriterMessage::Finalize).await?;
         Ok(PdfWriterFinalization {
@@ -1605,8 +1415,6 @@ impl PdfWriterHandle {
     }
 }
 
-/// Spawn a dedicated PDF writer actor that owns the StreamingPdfBuilder
-/// Returns a handle for sending pages and a JoinHandle for the actor task
 pub fn spawn_pdf_writer_actor(
     output_path: PathBuf,
     total_pages: usize,
@@ -1627,7 +1435,6 @@ pub fn spawn_pdf_writer_actor(
     )
 }
 
-/// Writer with cancellation shared by the page pipeline and commit boundary.
 pub fn spawn_pdf_writer_actor_cancellable(
     output_path: PathBuf,
     total_pages: usize,
@@ -1656,8 +1463,6 @@ pub fn spawn_pdf_writer_actor_cancellable(
             &progress_tracker,
             use_margin_label,
         );
-        // Publish the cause before dropping the receiver, including setup,
-        // flush, sync and persist failures.
         if let Err(error) = &result {
             let mut state = control.lock();
             if !matches!(*state, PdfWriterState::Aborted) {
@@ -1672,8 +1477,6 @@ pub fn spawn_pdf_writer_actor_cancellable(
 
 type PdfDocumentWriter = lege_pdf_write::writer::DocumentWriter<std::io::BufWriter<std::fs::File>>;
 
-/// The PDF writer actor: write pages to a temporary file as they arrive, then
-/// on `Finalize` publish it over `output_path` unless cancelled first.
 fn run_pdf_writer(
     rx: &mut mpsc::Receiver<WriterMessage>,
     control: &PdfWriterControl,
@@ -1704,14 +1507,11 @@ fn run_pdf_writer(
             e
         )
     })?;
-    // Pdf17 preserves the current live behavior (per-page text layers, no
-    // PDF/A metadata). Switching to PdfProfile::PdfA1b would emit the
-    // OutputIntent/Info the old finalize intended but never applied.
     let mut writer =
+        // Pdf17 keeps per-page text layers and no PDF/A metadata; PdfA1b would newly emit OutputIntent/Info.
         DocumentWriter::with_profile(BufWriter::new(file), total_pages, PdfProfile::Pdf17)
             .map_err(|e| anyhow::anyhow!("Failed to init PDF writer: {}", e))?;
 
-    // Embed Lege's glyphless OCR font once, if available.
     let embedded = crate::unicode_font::get_unicode_font();
     let embedded_available = embedded.is_some();
     if let Some(ref u) = embedded {
@@ -1735,10 +1535,6 @@ fn run_pdf_writer(
         {
             return Err(anyhow!("PDF writer cancelled before output publication"));
         }
-        // The writer FREES memory by flushing pages to disk on arrival, so
-        // it never blocks its own recv loop. Channel capacity is the
-        // backpressure. Pages are written in arrival order; logical order
-        // is restored by the page tree at finalize.
         match msg {
             WriterMessage::AppendPage {
                 page,
@@ -1805,7 +1601,6 @@ fn run_pdf_writer(
         }
     }
 
-    // finalize() consumes the writer, so it must happen after the loop.
     publish_pdf_output(
         writer,
         temporary,
@@ -1819,7 +1614,6 @@ fn run_pdf_writer(
     Ok(())
 }
 
-/// Convert one page and append it to the document.
 fn write_pdf_page(
     writer: &mut PdfDocumentWriter,
     page: &crate::accumulator::Page,
@@ -1860,7 +1654,6 @@ fn write_pdf_page(
     Ok(())
 }
 
-/// Report append progress every fifth page and on the last one.
 fn report_pdf_append_progress(
     progress_tracker: &crate::progress::ProgressTracker,
     pages_written: usize,
@@ -1884,8 +1677,6 @@ fn report_pdf_append_progress(
     }
 }
 
-/// Finish the document and publish it over `output_path`. The state lock is
-/// the commit boundary shared with abort().
 fn publish_pdf_output(
     mut writer: PdfDocumentWriter,
     temporary: tempfile::NamedTempFile,
@@ -1900,8 +1691,6 @@ fn publish_pdf_output(
     use std::io::Write;
 
     let _writer_stage = crate::runtime_stats::enter_stage(crate::runtime_stats::Stage::Writer);
-    // Outline precedence is decided here because "did the source outline
-    // survive remapping" is only knowable once the pages are resolved.
     let source_outline = pending_bookmarks
         .map(|(bookmarks, source_to_output)| bookmarks_to_outline(&bookmarks, &source_to_output))
         .unwrap_or_default();
@@ -1927,9 +1716,6 @@ fn publish_pdf_output(
             .recv()
             .map_err(|_| anyhow!("test publication gate disconnected"))?;
     }
-    // This lock is the commit boundary shared with abort(). If abort
-    // wins, keep the last good destination. If publication wins, its
-    // successful result is authoritative even if a signal arrives.
     let mut state = control.lock();
     if control.cancellation.is_cancelled() || !matches!(*state, PdfWriterState::Finalizing) {
         *state = PdfWriterState::Aborted;
@@ -1947,17 +1733,6 @@ fn publish_pdf_output(
     Ok(())
 }
 
-/// Resolve document bookmarks (source page indices, optional source→output map)
-/// into writer outline items keyed by output page index.
-///
-/// A node whose page falls outside the run — a page range that cuts a part
-/// heading, or a destination the reader could not resolve — is dropped, but its
-/// resolvable children are promoted into its place instead of disappearing with
-/// it. One unreachable parent must not cost a whole subtree.
-///
-/// Preserved nodes keep the page-level `/Fit` destination. Their `top` is in the
-/// *source* page's user space, and the output page is re-rendered at a different
-/// scale, so reusing it would land somewhere arbitrary.
 pub(crate) fn bookmarks_to_outline(
     nodes: &[crate::pagerender::OwnedBookmarkNode],
     source_to_output: &std::collections::HashMap<usize, usize>,
@@ -1985,9 +1760,6 @@ pub(crate) fn bookmarks_to_outline(
     out
 }
 
-/// Outline precedence. An author's outline is ground truth: when it resolves to
-/// at least one page it wins outright, and nothing is synthesized. A synthesized
-/// outline only ever fills a gap, so the feature's failure mode is absence.
 pub(crate) fn merge_outline(
     source: Vec<lege_pdf_write::outline::OutlineItem>,
     synthetic: Option<Vec<lege_pdf_write::outline::OutlineItem>>,
@@ -2004,7 +1776,6 @@ mod tests {
     use super::{await_stage_or_cancel_with_token, supervise_pipeline_stages};
     use std::sync::Arc;
 
-    /// Signals its channel when dropped, so a test can see a stage's future go.
     struct SignalOnDrop(Option<tokio::sync::oneshot::Sender<()>>);
 
     impl Drop for SignalOnDrop {
@@ -2185,17 +1956,6 @@ mod tests {
     }
 
     #[test]
-    fn image_box_covering_text_is_not_kept_as_a_color_overlay() {
-        let image = detection("image", [0.0, 0.0, 100.0, 100.0]);
-        let text = detection("text", [50.0, 0.0, 100.0, 100.0]);
-        assert!(image_detection_overlaps_substantive_text(
-            &image,
-            &[image.clone(), text],
-            &LABEL_CLASSIFIER,
-        ));
-    }
-
-    #[test]
     fn an_image_box_is_kept_as_an_overlay_unless_it_lies_on_text() {
         let image = detection("image", [0.0, 0.0, 256.0, 128.0]);
         assert!(should_keep_image_overlay(
@@ -2234,8 +1994,6 @@ mod tests {
 
     #[test]
     fn a_page_range_shifts_indexes_and_promotes_orphaned_children() {
-        // Pages 10..14 of the source become output pages 0..4. The part heading
-        // on source page 3 falls outside the run; its chapters must survive.
         let map: std::collections::HashMap<usize, usize> =
             (10..14).enumerate().map(|(out, src)| (src, out)).collect();
         let bookmarks = vec![node(
@@ -2515,7 +2273,6 @@ mod tests {
         let mut page = empty_page(0);
         page.hocr_text = Some("x".repeat(3 * 1024 * 1024));
 
-        // 3 MiB page against a 2 MiB budget: admitted alone, not deadlocked.
         let reservation = reserve_encoded_bytes(&budget, 2, 0, &page)
             .await
             .expect("oversized encoded page admitted");

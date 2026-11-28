@@ -88,9 +88,6 @@ impl DeviceHealth {
 
 #[derive(Clone)]
 pub(crate) struct GpuContext {
-    // Only read by `presentation.rs`, which reuses the shared compute
-    // Instance/Adapter for window surfaces when they support presenting one
-    // (surfaces are instance-scoped on some backends).
     #[cfg(feature = "presentation")]
     pub(crate) instance: Arc<crate::vision::wgpu::Instance>,
     #[cfg(feature = "presentation")]
@@ -99,9 +96,6 @@ pub(crate) struct GpuContext {
     pub(crate) queue: Arc<crate::vision::wgpu::Queue>,
     pub(crate) is_cpu_adapter: bool,
     pub(crate) supports_timestamps: bool,
-    /// Tensor-core GEMM available (Vulkan cooperative matrix, f16 x f16 -> f32
-    /// 16x16x16, 32-lane subgroups); MatMul/Gemm steps then use
-    /// `ops::gemm_gen::coop_gemm_wgsl`. `LEGE_GEMM_COOP=0` turns it off.
     pub(crate) supports_coop_gemm: bool,
     pub(crate) adapter_name: Arc<str>,
     pub(crate) adapter_backend: crate::vision::wgpu::Backend,
@@ -111,8 +105,6 @@ pub(crate) struct GpuContext {
 }
 
 impl GpuContext {
-    /// Marker embedded in errors when every adapter fails `request_device`.
-    /// Used by the pipeline to distinguish GPU-unavailable from model errors.
     pub(crate) fn gpu_device_unavailable_marker() -> &'static str {
         "wgpu GPU device unavailable"
     }
@@ -136,11 +128,7 @@ impl GpuContext {
             );
         }
 
-        // Build an ordered candidate list: the explicit WGPU_ADAPTER_NAME filter
-        // selects a single candidate; otherwise enumerate and explicitly order
-        // by device type (Discrete → Integrated → Other → Virtual → Cpu).
-        // PowerPreference::HighPerformance is only a hint and has returned the
-        // integrated GPU first on Linux hybrid-graphics systems.
+        // Explicit order, not PowerPreference::HighPerformance: that hint returned the iGPU on Linux hybrid graphics.
         let candidates: Vec<crate::vision::wgpu::Adapter> =
             if let Some(filter) = adapter_name_filter.as_deref() {
                 let matched = enumerated
@@ -202,10 +190,9 @@ impl GpuContext {
             let experimental_features = if supports_coop_gemm {
                 required_features |= COOP_GEMM_FEATURES;
                 // SAFETY: the only experimental feature requested is the
-                // cooperative-matrix GEMM, used solely by
-                // `ops::gemm_gen::coop_gemm_wgsl` with a configuration the
-                // adapter reported (16x16x16, f16 operands, f32 accumulator,
-                // 32-lane subgroups) and checked against the CPU reference.
+                // cooperative-matrix GEMM, used solely by `ops::gemm_gen::coop_gemm_wgsl` in a config the
+                // adapter reported (16x16x16, f16 operands, f32 accumulator, 32-lane subgroups) and checked
+                // against the CPU reference.
                 unsafe { crate::vision::wgpu::ExperimentalFeatures::enabled() }
             } else {
                 crate::vision::wgpu::ExperimentalFeatures::disabled()
@@ -292,9 +279,7 @@ impl GpuContext {
             return Ok(ctx);
         }
 
-        // Concurrent first callers or recovery callers must not each create a
-        // device. Hold a narrow async lock, but never a synchronous slot lock
-        // across adapter/device discovery.
+        // One device for concurrent first/recovery callers; never hold a sync slot lock across adapter discovery.
         let _initializing = INITIALIZING.lock().await;
         if let Some(ctx) = shared
             .lock()
@@ -315,8 +300,6 @@ impl GpuContext {
         self.poller.wait()
     }
 
-    /// Wait for one caller's submission without also waiting for unrelated
-    /// work that another shared-device client queued afterward.
     pub(crate) fn wait_for_submission(
         &self,
         submission: crate::vision::wgpu::SubmissionIndex,
@@ -337,13 +320,7 @@ impl GpuContext {
     }
 }
 
-// ── Core GPU dispatch ─────────────────────────────────────────────────────────
-//
-// Binding layout:
-//   0..N-1   : read-only storage (inputs)
-//   N        : read_write storage (output)
-//   N+1      : read-only storage (params)
-
+// Bindings: 0..N-1 inputs, N output, N+1 params (as in compiled.rs build_pipeline_for_shader).
 #[cfg(test)]
 pub(crate) async fn dispatch_compute(
     ctx: &GpuContext,
@@ -358,8 +335,8 @@ pub(crate) async fn dispatch_compute(
 
     let n_inputs = inputs.len();
     let mut read_flags = vec![true; n_inputs];
-    read_flags.push(false); // output
-    read_flags.push(true); // params
+    read_flags.push(false);
+    read_flags.push(true);
 
     let bgl =
         ctx.device
@@ -474,7 +451,6 @@ const COOP_GEMM_FEATURES: crate::vision::wgpu::Features =
     crate::vision::wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX
         .union(crate::vision::wgpu::Features::SHADER_F16);
 
-/// Whether the adapter can run the tensor-core GEMM (see `supports_coop_gemm`).
 fn coop_gemm_supported(
     adapter: &crate::vision::wgpu::Adapter,
     info: &crate::vision::wgpu::AdapterInfo,
@@ -517,9 +493,6 @@ pub(crate) fn storage_bgl_entries(
         .collect()
 }
 
-// Callers: the `#[cfg(test)]` GPU-vs-CPU op verification harness in
-// `ops/{conv,winograd}.rs` (via `dispatch_compute` above), and the
-// layout-detection profiling path in `runtime/compiled.rs`.
 #[cfg(any(test, feature = "layout-detection"))]
 pub(crate) async fn map_readback(
     ctx: &GpuContext,

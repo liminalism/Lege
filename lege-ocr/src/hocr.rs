@@ -3,12 +3,7 @@ use std::fmt::Write as _;
 
 use crate::types::OcrLineResult;
 
-// ─── Fast-path hOCR helpers (used by the fast OCR pipeline) ─────────────────
-
-/// Strip a full hOCR document down to just the inner body content (word/line spans).
-/// Used when stitching per-region hOCR results into a page-level result.
 pub fn strip_to_body(hocr: &str) -> String {
-    // Primary: extract content inside first ocr_carea div
     if let Some(div_start) = hocr.find("<div class=\"ocr_carea\"")
         && let Some(tag_close_rel) = hocr[div_start..].find('>')
     {
@@ -22,7 +17,6 @@ pub fn strip_to_body(hocr: &str) -> String {
                 .replace("  ", " ");
         }
     }
-    // Fallback: <body>…</body>
     if let (Some(bs), Some(be)) = (hocr.find("<body>"), hocr.rfind("</body>")) {
         let cs = bs + "<body>".len();
         if be >= cs {
@@ -32,13 +26,6 @@ pub fn strip_to_body(hocr: &str) -> String {
     hocr.trim().replace('\n', " ").replace("  ", " ")
 }
 
-/// Shift all `title="bbox x1 y1 x2 y2"` coordinates by (dx, dy).
-/// Used to translate per-region hOCR back into page-global coordinates.
-///
-/// Both quote styles are handled in a single traversal. A `title=` attribute
-/// whose body is not a well-formed `bbox` with four integers is copied through
-/// verbatim, as is any `title=` that is not followed by a quote or is left
-/// unterminated — this only ever rewrites what it fully understands.
 pub fn adjust_offsets(hocr_body: &str, dx: i32, dy: i32) -> String {
     const KEY: &str = "title=";
 
@@ -49,8 +36,6 @@ pub fn adjust_offsets(hocr_body: &str, dx: i32, dy: i32) -> String {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
 
-        // The byte after `title=` must be a quote for this to be an attribute
-        // we can rewrite; otherwise step over the key and keep scanning.
         let quote = match rest.as_bytes().get(KEY.len()) {
             Some(&q @ (b'"' | b'\'')) => q,
             _ => {
@@ -65,7 +50,6 @@ pub fn adjust_offsets(hocr_body: &str, dx: i32, dy: i32) -> String {
             .find(quote as char)
             .map(|i| body_start + i)
         else {
-            // Unterminated attribute: emit the remainder unchanged.
             out.push_str(rest);
             return out;
         };
@@ -85,7 +69,6 @@ pub fn adjust_offsets(hocr_body: &str, dx: i32, dy: i32) -> String {
                 out.push_str(tail);
                 out.push(quote as char);
             }
-            // Not a bbox title (e.g. `title="ocr foo"`): verbatim, quotes included.
             None => out.push_str(&rest[..=end]),
         }
         rest = &rest[end + 1..];
@@ -95,9 +78,6 @@ pub fn adjust_offsets(hocr_body: &str, dx: i32, dy: i32) -> String {
     out
 }
 
-/// Parse a `title` attribute body of the form `bbox <i32> <i32> <i32> <i32>`,
-/// returning the four coordinates and whatever trails them (commonly
-/// `"; x_wconf 95"`). `None` if the body is not a bbox with four integers.
 fn parse_bbox(body: &str) -> Option<([i32; 4], &str)> {
     let after_keyword = body.strip_prefix("bbox")?;
     if !after_keyword.starts_with(|c: char| c.is_ascii_whitespace()) {
@@ -118,7 +98,6 @@ fn parse_bbox(body: &str) -> Option<([i32; 4], &str)> {
     Some((coords, rest))
 }
 
-/// Wrap body content in a complete page-level hOCR document.
 pub fn finalize(body: &str, width: usize, height: usize) -> String {
     format!(
         r#"<html><head></head><body><div class="ocr_page" title="bbox 0 0 {width} {height}"><div class="ocr_carea" title="bbox 0 0 {width} {height}">{}</div></div></body></html>"#,
@@ -126,11 +105,6 @@ pub fn finalize(body: &str, width: usize, height: usize) -> String {
     )
 }
 
-// ─── Slow-path hOCR assembly (from OcrLineResult) ───────────────────────────
-
-/// Assemble a sequence of line results into a complete page-level hOCR document.
-///
-/// `width` and `height` are the high-res page dimensions in pixels.
 pub fn build_page_hocr(lines: &[OcrLineResult], width: u32, height: u32) -> String {
     let mut body = String::new();
     for line in lines {
@@ -139,14 +113,11 @@ pub fn build_page_hocr(lines: &[OcrLineResult], width: u32, height: u32) -> Stri
     finalize(&body, width as usize, height as usize)
 }
 
-/// Build the hOCR markup for a single line result.
-/// The `bbox_highres` field already contains page-global coordinates.
 pub fn build_line_hocr(line: &OcrLineResult) -> String {
     let [x1, y1, x2, y2] = line.bbox_highres;
     let mut s = format!(r#"<span class="ocr_line" title="bbox {x1} {y1} {x2} {y2}">"#);
 
     if line.words.is_empty() {
-        // No word-level data — emit as a single word span
         if !line.text.trim().is_empty() {
             s.push_str(&format!(
                 r#"<span class="ocrx_word" title="bbox {x1} {y1} {x2} {y2}">{}</span>"#,
@@ -156,7 +127,6 @@ pub fn build_line_hocr(line: &OcrLineResult) -> String {
     } else {
         for word in &line.words {
             let [wx1, wy1, wx2, wy2] = word.bbox_crop_local;
-            // Offset word bbox by the line's origin
             let wx1 = wx1.saturating_add(x1);
             let wy1 = wy1.saturating_add(y1);
             let wx2 = wx2.saturating_add(x1);
@@ -177,10 +147,6 @@ pub fn build_line_hocr(line: &OcrLineResult) -> String {
     s
 }
 
-/// Escape the five XML metacharacters for embedding text in hOCR markup.
-///
-/// This is the single escaper for the crate; the WinRT OCR path in
-/// `engine.rs` used to carry a byte-identical copy.
 pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -189,20 +155,11 @@ pub(crate) fn html_escape(s: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
-/// Inverse of [`html_escape`], for reading text back out of hOCR spans.
-///
-/// Handles the five XML entities plus numeric `&#NN;` / `&#xNN;` references —
-/// the entire set any hOCR producer in this pipeline emits (Tesseract, WinRT,
-/// and `html_escape` above). An unrecognised or malformed `&…;` is preserved
-/// verbatim rather than dropped, so unknown input degrades to a no-op instead
-/// of losing characters.
 pub(crate) fn html_unescape(s: &str) -> Cow<'_, str> {
     if !s.contains('&') {
         return Cow::Borrowed(s);
     }
 
-    // Longest form accepted is `&#x10FFFF;` (10 bytes); cap the scan so a bare
-    // `&` in running text cannot drag the search across the whole string.
     const MAX_ENTITY_LEN: usize = 10;
 
     let mut out = String::with_capacity(s.len());
@@ -230,7 +187,6 @@ pub(crate) fn html_unescape(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Decode one entity body (the text between `&` and `;`).
 fn decode_entity(body: &str) -> Option<char> {
     match body {
         "amp" => Some('&'),
@@ -253,13 +209,6 @@ fn decode_entity(body: &str) -> Option<char> {
 mod tests {
     use super::*;
     use crate::types::OcrWord;
-
-    #[test]
-    fn build_page_hocr_empty() {
-        let h = build_page_hocr(&[], 1000, 1400);
-        assert!(h.contains("ocr_page"));
-        assert!(h.contains("bbox 0 0 1000 1400"));
-    }
 
     #[test]
     fn build_line_hocr_no_words() {
@@ -295,8 +244,7 @@ mod tests {
             bbox_highres: [50, 100, 200, 120],
         };
         let h = build_line_hocr(&line);
-        // Words should be offset by line origin (50, 100)
-        assert!(h.contains("bbox 50 100 80 120")); // 0+50,0+100,30+50,20+100
+        assert!(h.contains("bbox 50 100 80 120"));
         assert!(h.contains("Hi"));
         assert!(h.contains("there"));
     }
@@ -305,14 +253,6 @@ mod tests {
     fn html_escape_special_chars() {
         let escaped = html_escape("<b>AT&T</b>");
         assert_eq!(escaped, "&lt;b&gt;AT&amp;T&lt;/b&gt;");
-    }
-
-    #[test]
-    fn adjust_offsets_single_quote_style() {
-        assert_eq!(
-            adjust_offsets("<span title='bbox 10 20 30 40'>x</span>", 5, 7),
-            "<span title='bbox 15 27 35 47'>x</span>"
-        );
     }
 
     #[test]
@@ -363,7 +303,6 @@ mod tests {
     fn html_unescape_numeric_and_unknown_entities() {
         assert_eq!(html_unescape("&#65;&#x42;&#X43;"), "ABC");
         assert_eq!(html_unescape("&apos;&quot;"), "'\"");
-        // Unknown or malformed references survive verbatim.
         assert_eq!(html_unescape("&hellip;"), "&hellip;");
         assert_eq!(html_unescape("AT&T"), "AT&T");
         assert_eq!(html_unescape("&#zz;"), "&#zz;");

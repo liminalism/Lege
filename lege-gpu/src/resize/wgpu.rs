@@ -429,10 +429,6 @@ impl WgpuResizer {
         Ok(resizer)
     }
 
-    /// Create an independently usable resize session on the same device,
-    /// sharing immutable compiled pipelines while owning separate scratch and
-    /// readback buffers. This is the resize counterpart of layout inference's
-    /// sibling sessions.
     pub fn build_sibling(&self) -> Self {
         Self {
             ctx: self.ctx.clone(),
@@ -736,7 +732,7 @@ impl WgpuResizer {
             return Ok(());
         }
 
-        // Release old bind groups and buffers first so reallocation doesn't spike peak VRAM.
+        // Release old bind groups and buffers first so reallocation does not spike peak VRAM.
         self.resize_bind_groups.clear();
         self.resize_buffers = None;
         let _ = self.ctx.device.poll(wgpu::PollType::Poll);

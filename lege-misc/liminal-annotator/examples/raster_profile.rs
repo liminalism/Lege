@@ -9,13 +9,12 @@ use liminal_annotator::image_io::decode::{PageImage, decode_page, synthetic_page
 
 const ITERS: usize = 200;
 
-/// Render `ITERS` times into one raster and return the times in ms, sorted.
 fn time_renders(img: &PageImage, view: ViewTransform, w: u32, h: u32, threads: usize) -> Vec<f64> {
     let mut r = PageRaster::default();
     let mut times = Vec::new();
     for i in 0..ITERS {
         let mut v = view;
-        v.origin.x += (i % 2) as f64; // defeat nothing: every call renders
+        v.origin.x += (i % 2) as f64;
         let t = Instant::now();
         render_page(&mut r, img, &v, 0, 40, w, h, threads);
         times.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -44,7 +43,6 @@ fn main() {
             view.zoom_at(Point::new(w as f64 / 2.0, h as f64 / 2.0), zoom);
             cases.push(("", view));
         }
-        // Exactly 100% on whole pixels: the straight-copy path.
         cases.push((
             "100% exact",
             ViewTransform {
@@ -65,9 +63,7 @@ fn main() {
         }
     }
 
-    // Strips: what a pan or a partial update draws, by thread count.
     let w = 1920u32;
-    // The page's top-left sits at the strip's, so every strip row is on the page.
     let view = ViewTransform {
         origin: Point::new(0.37, 40.25),
         scale: 1.2,

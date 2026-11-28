@@ -8,7 +8,6 @@ use crate::vision::onnx::attrs::shape_i64_to_usize;
 use crate::vision::onnx::graph::PreparedGraph;
 use crate::vision::onnx::types::{PlannedOp, PlannedOpKind, UnaryKind};
 
-/// Resolves a buffer name to its canonical (alias-target) name.
 pub(crate) fn resolve_alias(name: &str, aliases: &HashMap<String, String>) -> String {
     let mut cur = name.to_owned();
     while let Some(next) = aliases.get(&cur) {
@@ -20,9 +19,7 @@ pub(crate) fn resolve_alias(name: &str, aliases: &HashMap<String, String>) -> St
     cur
 }
 
-/// Builds the zero-cost alias map: Identity/Reshape/Unsqueeze/Squeeze outputs
-/// share their input's buffer. Resident buffer planning and the compiled
-/// executor must agree on this map so liveness covers every aliased consumer.
+// The planner and compiled.rs must use this same map, or liveness misses aliased consumers.
 pub(crate) fn build_alias_map(ops: &[PlannedOp]) -> HashMap<String, String> {
     let mut aliases: HashMap<String, String> = HashMap::new();
     for op in ops {
@@ -56,8 +53,6 @@ pub(crate) struct BufferPlanEntry {
     pub(crate) name: String,
     pub(crate) role: BufferRole,
     pub(crate) reuse_slot: Option<usize>,
-    // Only `print` (debug-logging) reads these; `bytes` is the derived value
-    // the resident allocator actually needs.
     #[cfg(feature = "debug-logging")]
     pub(crate) shape: Vec<usize>,
     #[cfg(feature = "debug-logging")]
@@ -70,8 +65,6 @@ pub(crate) struct BufferPlanEntry {
 #[derive(Debug)]
 pub(crate) struct ResidentMemoryPlan {
     entries: Vec<BufferPlanEntry>,
-    // Only `print` (debug-logging) reads these; keep the fields off the
-    // struct otherwise so nothing pays to carry them.
     #[cfg(feature = "debug-logging")]
     total_bytes: u64,
     #[cfg(feature = "debug-logging")]
@@ -91,10 +84,6 @@ pub(crate) struct ResidentMemoryPlan {
 
 impl ResidentMemoryPlan {
     pub(crate) fn from_graph(graph: &PreparedGraph) -> Result<Self> {
-        // Alias-aware planning: zero-cost ops (Identity/Reshape/Unsqueeze/Squeeze)
-        // make their output share the input's buffer. We resolve every name to its
-        // canonical buffer so a buffer's liveness covers all aliased consumers and
-        // aliased outputs never claim a separate (prematurely freed) slot.
         let aliases = build_alias_map(&graph.planned_ops);
         let canon = |name: &str| resolve_alias(name, &aliases);
 
@@ -223,8 +212,6 @@ impl ResidentMemoryPlan {
                 };
         }
 
-        // O(steps × buffers): only worth paying for when the debug-logging
-        // report below will actually print it.
         #[cfg(feature = "debug-logging")]
         let peak_live_bytes = peak_live_bytes(&entries, graph.planned_ops.len());
         let reuse_slots = assign_reuse_slots(&mut entries);
@@ -344,7 +331,6 @@ impl ResidentMemoryPlan {
         self.entries.iter()
     }
 
-    // Only `print` (debug-logging) reads these.
     #[cfg(feature = "debug-logging")]
     pub(crate) fn input_entries(&self) -> impl Iterator<Item = &BufferPlanEntry> {
         self.entries
@@ -418,14 +404,9 @@ fn assign_reuse_slots(entries: &mut [BufferPlanEntry]) -> Vec<ReuseSlot> {
         let last_use = entry.last_use.unwrap_or(first_use);
         let bytes = entry.bytes;
 
-        // Any expired slot is a candidate: a smaller one can be grown, since
-        // physical buffers are sized to the max of their slot's tenants.
-        // Prefer the slot needing the least growth, then the tightest fit.
         let best_slot = slots
             .iter()
             .enumerate()
-            // Lifetimes are inclusive, so a slot whose final use is step N can
-            // be reused by a tensor whose first use is step N + 1.
             .filter(|(_, slot)| slot.last_use < first_use)
             .min_by_key(|(_, slot)| {
                 let growth = bytes.saturating_sub(slot.bytes);

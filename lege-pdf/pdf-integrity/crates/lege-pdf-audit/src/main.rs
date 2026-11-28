@@ -9,8 +9,6 @@ fn main() -> ExitCode {
         Ok(lege_pdf_audit::Action::Help) => {
             let stdout = std::io::stdout();
             let mut locked = stdout.lock();
-            // Help goes to stdout; if it cannot be written there is nothing
-            // left to report it with.
             let _ = writeln!(locked, "{}", lege_pdf_audit::USAGE);
             ExitCode::SUCCESS
         }

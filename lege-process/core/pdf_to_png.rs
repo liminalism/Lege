@@ -4,7 +4,6 @@ use anyhow::{Context, Result, anyhow};
 use image::RgbImage;
 use std::sync::Arc;
 
-/// Render PDF pages to PNG files at specified height
 pub fn run_pdf_to_png_mode(
     pdf_path: std::path::PathBuf,
     page_range: Option<String>,
@@ -14,11 +13,8 @@ pub fn run_pdf_to_png_mode(
     png_colors: u16,
     output_dir: Option<std::path::PathBuf>,
 ) -> Result<()> {
-    // Simple prints for progress in this utility mode
     use std::fs;
 
-    // Honor an explicit --output directory; otherwise default to `<pdf>_png_output/`
-    // next to the input PDF.
     let output_dir = output_dir.unwrap_or_else(|| {
         pdf_path
             .parent()
@@ -36,7 +32,6 @@ pub fn run_pdf_to_png_mode(
     info_println!("Output folder: {}", output_dir.display());
     info_println!("Target height: {}px", target_height);
 
-    // Read PDF bytes and initialize renderer
     let pdf_bytes_vec = fs::read(&pdf_path)
         .with_context(|| format!("Failed to read PDF: {}", pdf_path.display()))?;
     let pdf_bytes: Arc<[u8]> = Arc::from(pdf_bytes_vec.into_boxed_slice());
@@ -45,7 +40,6 @@ pub fn run_pdf_to_png_mode(
     let renderer = PdfRenderer::new_from_bytes(pdf_bytes, raster_cfg)?;
     let total_pages = renderer.page_count() as usize;
 
-    // Parse page range or use all pages
     let pages_to_render = if let Some(range_str) = page_range {
         parse_page_range(&range_str, total_pages as usize)?
     } else {
@@ -60,7 +54,6 @@ pub fn run_pdf_to_png_mode(
     let overall_start = std::time::Instant::now();
     println!("Rendering {} pages...", pages_to_render.len());
 
-    // Render each page
     for page_num in pages_to_render.iter() {
         crate::progress::cancellation_checkpoint("before PDF-to-PNG page")?;
         let page_start = std::time::Instant::now();
@@ -107,7 +100,6 @@ pub fn run_pdf_to_png_mode(
     Ok(())
 }
 
-/// Render a single PDF page to PNG at the specified height.
 fn render_pdf_page_to_png(
     renderer: &PdfRenderer,
     page_index: u32,
@@ -138,7 +130,6 @@ fn render_pdf_page_to_png(
         img.height()
     );
 
-    // Save as PNG
     let output_filename = format!("page_{:04}.png", page_index as usize + 1);
     let output_path = output_dir.join(output_filename);
 
@@ -158,14 +149,12 @@ fn render_pdf_page_to_png(
     Ok(output_path)
 }
 
-/// Parse page range string into vector of page numbers
 fn parse_page_range(range_str: &str, total_pages: usize) -> Result<Vec<usize>> {
     let mut pages = Vec::new();
 
     for part in range_str.split(',') {
         let part = part.trim();
         if part.contains('-') {
-            // Range like "1-5"
             let range_parts: Vec<&str> = part.split('-').collect();
             if range_parts.len() != 2 {
                 return Err(anyhow!("Invalid page range format: {}", part));
@@ -202,7 +191,6 @@ fn parse_page_range(range_str: &str, total_pages: usize) -> Result<Vec<usize>> {
                 pages.push(page_num);
             }
         } else {
-            // Single page like "3"
             let page_num: usize = part
                 .parse()
                 .map_err(|_| anyhow!("Invalid page number: {}", part))?;
@@ -223,27 +211,12 @@ fn parse_page_range(range_str: &str, total_pages: usize) -> Result<Vec<usize>> {
         }
     }
 
-    // Remove duplicates and sort
     pages.sort_unstable();
     pages.dedup();
 
     Ok(pages)
 }
 
-/// Render PDF pages and encode each as JP2 twice — the legacy open-loop preset
-/// and the verified display floor it maps to — logging bytes, encode time and
-/// the reader-visible SSIMULACRA2 score of both.
-///
-/// Usage: `lege <file.pdf> [page-range] --jp2-debug HEIGHT`
-///
-/// `HEIGHT` is the *source* render height. The display box is the saved
-/// resolution preset, or 1200px tall when none is saved, so rendering above it
-/// exercises the pre-resize (the emitted JP2 then carries the box dimensions).
-///
-/// Outputs per page, for tiers (preset 80 → floor 75), (62 → 70), (42 → 65):
-/// - `page_NNNN_q{80,62,42}.jp2`      — legacy RGB preset
-/// - `page_NNNN_f{75,70,65}.jp2`      — verified RGB display floor
-/// - `page_NNNN_gray_q80.jp2` / `_gray_f75.jp2`
 pub fn run_pdf_to_jp2_debug_mode(
     pdf_path: std::path::PathBuf,
     page_range: Option<String>,
@@ -284,8 +257,6 @@ pub fn run_pdf_to_jp2_debug_mode(
         (1..=(total_pages)).collect()
     };
 
-    // Where the reader actually sees the page. The saved device preset when
-    // there is one, else a 1200px-tall e-reader panel.
     let (box_h, box_w_fixed) = match crate::resolution_preset::load().ok().flatten() {
         Some(preset) => (preset.height.max(1), preset.width),
         None => (1200, None),
@@ -325,7 +296,6 @@ pub fn run_pdf_to_jp2_debug_mode(
         let box_w = box_w_fixed
             .unwrap_or_else(|| ((w as f64 * box_h as f64 / h as f64).round() as u32).max(1));
 
-        // Build grayscale
         let gray_data: Vec<u8> = rgb_data
             .chunks_exact(3)
             .map(|px| {
@@ -357,7 +327,6 @@ pub fn run_pdf_to_jp2_debug_mode(
         };
 
         let stem = format!("page_{:04}", page_num);
-        // (channels, source, legacy preset, display floor)
         let tiers: [(u8, &[u8], u8, u8); 4] = [
             (3, &rgb_data, 80, 75),
             (3, &rgb_data, 62, 70),
@@ -420,14 +389,10 @@ pub fn run_pdf_to_jp2_debug_mode(
     Ok(())
 }
 
-/// Pixel dimensions of an emitted JP2, falling back to the source size.
 fn display_dimensions(data: &[u8], width: u32, height: u32) -> (u32, u32) {
     crate::encoding::jp2::jp2_dimensions(data).unwrap_or((width, height))
 }
 
-/// SSIMULACRA2 of both streams measured where the reader sees them: source and
-/// candidate downscaled into the display box (grayscale sources folded to e-ink
-/// luminance). Returns `("n/a", ..)` if the metric cannot run.
 #[cfg(feature = "jp2-lam")]
 fn display_scores(
     source: &[u8],

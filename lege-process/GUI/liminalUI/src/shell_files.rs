@@ -1,24 +1,11 @@
-//! What the desktop shell knows about a file: its icon, and dragging it out.
-//!
-//! On Windows the icon is the one Explorer shows for that file — the PDF
-//! reader's icon for a `.pdf`, the folder icon for a folder — rendered by the
-//! shell at exactly the size asked for, so a tile's icon is drawn one shell
-//! pixel per screen pixel at any display scale. Dragging hands the shell's own
-//! data object for the files to `SHDoDragDrop`, which supplies the drag image
-//! and speaks every format a drop target can ask for (file list, shell items,
-//! file contents), so the files can be dropped on Explorer, the desktop, a
-//! mail or chat window, or any other application.
-//!
-//! Elsewhere there is no icon (the tile draws a generic page or folder) and no
-//! drag-out.
+//! Shell icons and drag-out. On Windows the icon is Explorer's, rendered at exactly
+//! the requested size, and a drag hands the shell's own data object to
+//! `SHDoDragDrop`. Elsewhere there is no icon and no drag-out.
 
 use std::path::{Path, PathBuf};
 
 use liminalkit_raster::Bitmap;
 
-/// The shell's icon for `path`, `size × size` physical pixels, straight
-/// alpha (as `PreparedImage::from_bitmap` wants it). `None` when the shell
-/// has none, or on platforms without one.
 pub fn file_icon(path: &Path, size: u32) -> Option<Bitmap> {
     #[cfg(windows)]
     {
@@ -31,26 +18,13 @@ pub fn file_icon(path: &Path, size: u32) -> Option<Bitmap> {
     }
 }
 
-/// How a drag out of the window ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragOutcome {
-    /// A target accepted the files: copied, moved or linked, as the target
-    /// and the modifier keys decided.
     Dropped,
-    /// Released over nothing that takes files, or cancelled with Escape.
     Cancelled,
-    /// Not available on this platform, or the shell refused.
     Unavailable,
 }
 
-/// Drag `paths` out of the window `hwnd` together, offering a copy, a
-/// shortcut and, with `allow_move`, a move. Which one happens is the drop
-/// target's choice by the standard rules: in Explorer a drop on the same
-/// drive moves and on another drive copies, Ctrl copies, Shift moves, and Alt
-/// (or Ctrl+Shift) makes a shortcut. A move is carried out by the target, so
-/// the caller checks afterwards which files are still there. Blocks in the
-/// shell's modal drag loop until the button is released; window messages keep
-/// being pumped meanwhile, so the window stays responsive.
 pub fn drag_out(hwnd: isize, paths: &[PathBuf], allow_move: bool) -> DragOutcome {
     #[cfg(windows)]
     {
@@ -85,11 +59,7 @@ mod windows_impl {
 
     use super::DragOutcome;
 
-    /// The shell objects need COM on the calling thread. winit has already
-    /// initialised OLE on the UI thread, which makes this a cheap `S_FALSE`;
-    /// on any other thread (a test, say) it sets up an apartment. A thread
-    /// already in the multithreaded apartment answers `RPC_E_CHANGED_MODE`,
-    /// which is fine too: the shell objects work there.
+    // winit already initialised OLE on the UI thread (S_FALSE); RPC_E_CHANGED_MODE on an MTA thread is fine too.
     fn ensure_com() {
         thread_local! {
             static INITIALISED: () = {
@@ -101,8 +71,7 @@ mod windows_impl {
         INITIALISED.with(|_| {});
     }
 
-    /// The shell's parsing name for `path`: no `\\?\` verbatim prefix, which
-    /// `SHCreateItemFromParsingName` does not accept.
+    // Strip the \\?\ verbatim prefix: SHCreateItemFromParsingName rejects it.
     fn wide(path: &Path) -> Vec<u16> {
         let text = path.as_os_str().to_string_lossy();
         let plain = text
@@ -126,8 +95,6 @@ mod windows_impl {
         let item = shell_item(path).ok()?;
         let factory: IShellItemImageFactory = windows::core::Interface::cast(&item).ok()?;
         let side = i32::try_from(size.clamp(1, 1024)).ok()?;
-        // The file type's icon, never a thumbnail of the content: the tile
-        // shows what kind of file this is, the way Explorer's icon view does.
         // SAFETY: plain COM call on a live interface.
         let bitmap = unsafe {
             factory.GetImage(
@@ -150,7 +117,6 @@ mod windows_impl {
         })
     }
 
-    /// The bitmap's pixels as `0xAARRGGBB` words, top row first.
     fn read_bitmap(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u32>)> {
         let mut info = BITMAP::default();
         // SAFETY: `info` is a BITMAP and the size passed is its own.
@@ -169,7 +135,6 @@ mod windows_impl {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width,
-                // Negative: top-down rows, the order a raster wants.
                 biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
@@ -195,19 +160,10 @@ mod windows_impl {
             let _ = DeleteDC(dc);
             lines
         };
-        // Little-endian BGRA bytes are already `0xAARRGGBB` words.
         (lines == height).then_some((width as u32, height as u32, pixels))
     }
 
-    /// Bring the shell's pixels to the straight alpha `PreparedImage`
-    /// resamples from. The shell answers in either form: a thumbnail-style
-    /// bitmap is premultiplied, but an icon is often returned with straight
-    /// alpha (measured: a PDF handler's icon at 56, 84 and 112 px has hundreds
-    /// of pixels whose colour exceeds their alpha). A channel above its alpha
-    /// cannot occur premultiplied, so its presence marks straight data, which
-    /// is left alone; dividing it again would whiten the icon's faint edge
-    /// pixels into a visible plate. An icon without an alpha channel (every
-    /// alpha zero, from an old-style icon) is opaque.
+    // The shell returns straight or premultiplied alpha (PDF handler icons are straight); a channel above its alpha proves straight.
     fn straighten(pixels: &mut [u32]) {
         if pixels.iter().all(|p| p >> 24 == 0) {
             for p in pixels.iter_mut() {
@@ -234,9 +190,6 @@ mod windows_impl {
         }
     }
 
-    /// The shell's data object for `paths`, all in one: CF_HDROP listing
-    /// every file, the shell ID lists and the files' contents, whatever a
-    /// drop target asks for. The files may sit in different folders.
     fn data_object(paths: &[PathBuf]) -> Option<IDataObject> {
         ensure_com();
         let mut ids = Vec::with_capacity(paths.len());
@@ -271,9 +224,6 @@ mod windows_impl {
             return DragOutcome::Unavailable;
         };
         let window = HWND(hwnd as *mut core::ffi::c_void);
-        // Copy and shortcut always; move unless the caller still needs the
-        // files where they are. A null drop source makes the shell supply
-        // its own, and the drag image with it.
         let effects = if allow_move {
             DROPEFFECT_COPY | DROPEFFECT_LINK | DROPEFFECT_MOVE
         } else {
@@ -326,7 +276,6 @@ mod windows_impl {
             use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
             let pdf = temp("drag test.pdf");
             std::fs::write(&pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
-            // A second file in another folder: a group's files need not share one.
             let other_dir = pdf.parent().unwrap().join("elsewhere");
             std::fs::create_dir_all(&other_dir).unwrap();
             let zip = other_dir.join("pages.zip");
@@ -340,7 +289,6 @@ mod windows_impl {
             };
             for paths in [vec![pdf.clone()], vec![pdf.clone(), zip.clone()]] {
                 let data = data_object(&paths).expect("a data object");
-                // S_OK: a drop target asking for a file list gets one.
                 assert!(unsafe { data.QueryGetData(&format) }.is_ok());
                 let mut medium = unsafe { data.GetData(&format) }.unwrap();
                 let drop = HDROP(unsafe { medium.u.hGlobal.0 });
@@ -366,8 +314,6 @@ mod windows_impl {
             assert_eq!(pixels[0], 0x8080_4020);
             assert_eq!(pixels[1], 0xFF11_2233);
             assert_eq!(pixels[2], 0);
-            // A white pixel at alpha 2 is only possible with straight alpha:
-            // the whole bitmap is then left as it came.
             let mut pixels = [0x02FF_FFFF, 0x8040_2010];
             straighten(&mut pixels);
             assert_eq!(pixels, [0x02FF_FFFF, 0x8040_2010]);

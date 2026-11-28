@@ -1,11 +1,3 @@
-// params (30 x u32):
-//   [0] total_out [1] out_rank [2] lhs_rank [3] rhs_rank
-//   [4] batch_rank [5] m [6] k [7] n
-//   [8..13]  out_strides[0..5]
-//   [14..19] lhs_batch_strides[0..5] (0 for broadcast)
-//   [20] lhs_row_stride [21] lhs_k_stride
-//   [22..27] rhs_batch_strides[0..5] (0 for broadcast)
-//   [28] rhs_k_stride [29] rhs_col_stride
 pub(crate) const MATMUL_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       lhs    : array<f32>;
 @group(0) @binding(1) var<storage, read>       rhs    : array<f32>;

@@ -194,7 +194,6 @@ fn draw_char(
     }
 }
 
-/// Fills the `size`×`size` square whose top-left corner is `(x, y)`.
 fn fill_square(
     image: &mut ImageBuffer<Rgba<u8>, Vec<u8>>,
     x: u32,

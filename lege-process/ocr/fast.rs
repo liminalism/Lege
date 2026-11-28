@@ -1,8 +1,3 @@
-/// Fast OCR path: async async orchestration (semaphore, region fan-out, tiling).
-///
-/// The synchronous OCR work delegates to `lege_ocr::engine` (run_image) and
-/// the hOCR helpers in `lege_ocr::hocr`. This module owns the tokio semaphore
-/// and the async wrapper/fan-out logic.
 use anyhow::{Context, Result};
 use image::{GrayImage, RgbImage};
 use std::sync::LazyLock;
@@ -17,9 +12,7 @@ use crate::reflow::ReflowPage;
 #[cfg(not(lege_paddle_ocr))]
 use crate::reflow::{PlacedKind, PxRect};
 
-/// Limit concurrent OCR operations. Paddle shares one GPU engine, so two jobs
-/// allow CPU cleaning to overlap inference without queueing many full-page
-/// tensors in memory. Legacy Linux Tesseract can still scale with CPU cores.
+// Paddle shares one GPU engine: 2 jobs overlap CPU cleaning with inference without queueing page tensors.
 pub static OCR_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| {
     #[cfg(all(target_os = "linux", not(feature = "paddle-ocr")))]
     let cores = std::thread::available_parallelism()
@@ -44,20 +37,7 @@ pub fn should_use_region_ocr(
     ocr_fast::should_use_region_ocr(enable_layout_detection, text_count)
 }
 
-/// Run OCR on a full-color/grayscale page image; returns the hOCR string.
-///
-/// Used by the PP-OCR (paddle) backend, whose DBNet detector needs natural
-/// grayscale — it fails on the hard 1bpp binarized mask the tesseract path uses.
-/// The page is run through Lege's grayscale cleaner to suppress show-through/
-/// bleed (which DBNet would otherwise pick up as text) while keeping the
-/// antialiasing the model relies on. Callers that already cleaned the page may
-/// pass that buffer to avoid doing the work twice. The engine performs its own
-/// text-line detection, so no layout regions or tiling are needed; the returned
-/// hOCR is already in page-global coordinates.
-///
-/// `frame` says how the page's text sits; a page that is sideways, upside
-/// down or at an angle is turned upright for the recognizer and the
-/// returned boxes are mapped back onto the page (see [`orient`](super::orient)).
+// DBNet needs natural grayscale (fails on the 1bpp mask): clean show-through, keep antialiasing.
 pub async fn perform_page_rgb_ocr(
     page_rgb: &RgbImage,
     cleaned_gray: Option<&[u8]>,
@@ -75,8 +55,6 @@ pub async fn perform_page_rgb_ocr(
     let expected = width
         .checked_mul(height)
         .context("OCR page dimensions overflow")?;
-    // Grayscale/MRC pages have already paid for the tuned cleaner; reuse that
-    // exact result. Other modes use the same luma transform and clean here.
     let (luma, needs_cleaning) = match cleaned_gray {
         Some(gray) if gray.len() == expected => (gray.to_vec(), false),
         Some(gray) => anyhow::bail!(
@@ -103,10 +81,6 @@ pub async fn perform_page_rgb_ocr(
     .await
 }
 
-/// Run OCR on an already-cleaned grayscale page without a full-page RGB
-/// raster. Callers that only have gray (the planned gray path) use this
-/// instead of expanding to RGB for [`perform_page_rgb_ocr`], which would
-/// triple the page allocation purely to satisfy the signature.
 pub async fn perform_page_gray_ocr(
     cleaned_gray: &[u8],
     width: usize,
@@ -155,9 +129,7 @@ async fn run_gray_ocr_job(
     let result = crate::runtime_stats::spawn_blocking_stage(
         crate::runtime_stats::Stage::Ocr,
         move || -> Result<String> {
-            // Suppress show-through while preserving antialiasing. Keep this as one
-            // grayscale byte per pixel: Paddle expands it only once at the detector
-            // boundary, avoiding two redundant full-page RGB allocations/copies.
+            // One gray byte per pixel: Paddle expands to RGB once, at the detector.
             let cleaned = if needs_cleaning {
                 let opts =
                     crate::clean_gray::CleanOptions::production_for_height(height, invert_input);
@@ -168,8 +140,6 @@ async fn run_gray_ocr_job(
             } else {
                 luma
             };
-            // A perfectly flat page has no ink for the detector to find; skip
-            // the engine and return an empty text layer.
             if cleaned
                 .first()
                 .is_none_or(|first| cleaned.iter().all(|value| value == first))
@@ -180,7 +150,6 @@ async fn run_gray_ocr_job(
                     height as u32,
                 ));
             }
-            // Recognize the page upright; the boxes come back onto the page.
             let upright = frame.and_then(|f| Upright::of(&f, width as u32, height as u32));
             let gray = match &upright {
                 Some(up) => {
@@ -208,13 +177,8 @@ async fn run_gray_ocr_job(
     Ok(result)
 }
 
-/// One in-flight OCR job: the hOCR it produced (`None` on failure) and the
-/// page-space bbox its coordinates are relative to.
 type OcrTask = tokio::task::JoinHandle<(Option<String>, [f32; 4])>;
 
-/// Await a batch of per-area OCR jobs and stitch their hOCR bodies into a
-/// single page-level body, translating each area's coordinates back to
-/// page-global by its bbox origin. `area` names the unit in warnings.
 async fn stitch_ocr_tasks(tasks: Vec<OcrTask>, area: &str) -> String {
     let mut stitched = String::new();
     for res in futures_util::future::join_all(tasks).await {
@@ -237,8 +201,6 @@ async fn stitch_ocr_tasks(tasks: Vec<OcrTask>, area: &str) -> String {
     stitched
 }
 
-/// Last resort when per-area OCR found nothing: recognize the whole page in one
-/// pass and wrap the result as a page-level document.
 async fn whole_page_hocr(
     binarized: &[u8],
     page_width: usize,
@@ -251,7 +213,6 @@ async fn whole_page_hocr(
     Some(finalize(&strip_to_body(&hocr), page_width, page_height))
 }
 
-/// Run OCR on a binarized page image; returns the hOCR string.
 pub async fn perform_ocr_on_binarized(
     binarized: Vec<u8>,
     width: usize,
@@ -270,7 +231,6 @@ pub async fn perform_ocr_on_binarized(
     Ok(result.map(|r| r.hocr).unwrap_or_default())
 }
 
-/// Fan out over layout-detected text regions, OCR each, and stitch results.
 pub async fn perform_region_based_ocr(
     binarized: &[u8],
     page_width: usize,
@@ -278,10 +238,6 @@ pub async fn perform_region_based_ocr(
     detections: &[crate::engine::Detection],
     language: &str,
 ) -> Result<String> {
-    // Fail fast if the OCR engine itself is unavailable, rather than letting every
-    // region task return an empty result and silently producing a textless page.
-    // Only the legacy Tesseract backend needs this data check; the embedded
-    // PP-OCR backend is always available.
     #[cfg(all(
         any(target_os = "linux", target_os = "macos"),
         feature = "tesseract-ocr",
@@ -313,8 +269,6 @@ pub async fn perform_region_based_ocr(
     let stitched = stitch_ocr_tasks(tasks, "region").await;
 
     if stitched.trim().is_empty() {
-        // Layout gave us nothing usable — retry blind, first by tiling and then
-        // over the whole page.
         if let Ok(hocr) =
             perform_tiling_based_ocr(binarized, page_width, page_height, language).await
             && !strip_to_body(&hocr).trim().is_empty()
@@ -329,7 +283,6 @@ pub async fn perform_region_based_ocr(
     Ok(finalize(&stitched, page_width, page_height))
 }
 
-/// Slice the page into overlapping horizontal tiles and OCR each tile.
 pub async fn perform_tiling_based_ocr(
     binarized: &[u8],
     page_width: usize,
@@ -367,34 +320,11 @@ pub async fn perform_tiling_based_ocr(
     Ok(finalize(&stitched, page_width, page_height))
 }
 
-//==============================================================================
-// Reflow ↔ fast-OCR integration
-//==============================================================================
-//
-// The fast path is the direct analog of slow-OCR's reflow integration. Instead
-// of recognizing source crops and re-projecting them, it OCRs the *composed
-// reflow raster* — the final page image, with text already at its reflowed
-// output positions — and reuses reflow's layout to decide where to look. The
-// reflowed placements are grouped into vertically-contiguous text blocks (the
-// same notion of "region" the streaming fast path gets from layout detection),
-// each block is OCR'd out of the binarized composed page, and its hOCR is
-// stitched back at the block's output position. Because every block is a rigid
-// rectangle on the composed page, a single offset re-projects recognition
-// exactly onto the reflowed text — no per-word matching needed.
-
-/// Build a page-level hOCR text layer for a *reflowed* output page with the fast
-/// OCR engine. `composed` is the final reflowed page raster (output-pixel
-/// space); the returned hOCR is expressed in those same coordinates so the
-/// invisible text overlays the reflowed bitmaps. Returns `None` when the page
-/// has no recognizable text.
 pub async fn perform_reflow_page_fast_ocr(
     page: &ReflowPage,
     composed: &RgbImage,
     language: &str,
 ) -> Result<Option<String>> {
-    // Fail fast if the engine is unavailable, so reflow pages aren't silently
-    // emitted without the text layer the user asked for. Only Tesseract needs a
-    // data-file check; the embedded PP-OCR backend is always available.
     #[cfg(all(
         any(target_os = "linux", target_os = "macos"),
         feature = "tesseract-ocr",
@@ -403,8 +333,6 @@ pub async fn perform_reflow_page_fast_ocr(
     crate::ocr::check_tesseract_availability_for_language(language)
         .map_err(|e| anyhow::anyhow!("OCR engine unavailable: {e}"))?;
 
-    // PP-OCR (paddle) runs on the composed raster directly — DBNet does its own
-    // line detection and needs grayscale, not the binarized composite.
     #[cfg(lege_paddle_ocr)]
     {
         let _ = page;
@@ -464,8 +392,6 @@ pub async fn perform_reflow_page_fast_ocr(
     }
 }
 
-/// Binarize a composed reflow raster (black text on white) into the 1bpp buffer
-/// the fast engine expects: `0` = ink, `255` = background.
 #[cfg(not(lege_paddle_ocr))]
 fn binarize_composed(img: &RgbImage) -> Vec<u8> {
     img.pixels()
@@ -476,11 +402,6 @@ fn binarize_composed(img: &RgbImage) -> Vec<u8> {
         .collect()
 }
 
-/// Group a reflowed page's text placements into vertically-contiguous blocks in
-/// output-page coordinates. Words sharing an output row first merge into lines
-/// (by vertical-band overlap); lines separated by no more than a body line's
-/// height then merge into a block, so paragraph spacers and figures — which
-/// reflow renders as larger vertical gaps — naturally split blocks apart.
 #[cfg(not(lege_paddle_ocr))]
 fn reflow_output_text_blocks(page: &ReflowPage) -> Vec<PxRect> {
     let mut rects: Vec<PxRect> = page
@@ -495,7 +416,6 @@ fn reflow_output_text_blocks(page: &ReflowPage) -> Vec<PxRect> {
     }
     rects.sort_by_key(|r| (r.y, r.x));
 
-    // Merge placements that share an output row into line rectangles.
     let mut lines: Vec<PxRect> = Vec::new();
     for r in rects {
         if let Some(last) = lines.last_mut() {
@@ -512,7 +432,6 @@ fn reflow_output_text_blocks(page: &ReflowPage) -> Vec<PxRect> {
         lines.push(r);
     }
 
-    // Median line height sets the gap threshold for merging lines into blocks.
     let mut heights: Vec<u32> = lines.iter().map(|l| l.h).collect();
     heights.sort_unstable();
     let median_h = heights[heights.len() / 2].max(1);
@@ -572,8 +491,6 @@ mod reflow_fast_tests {
 
     #[test]
     fn merges_words_into_lines_then_paragraph_blocks() {
-        // Two words on row 1, two on row 2 (tight leading) -> one block.
-        // A third row after a large spacer -> a separate block.
         let page = page_with(vec![
             word_item(0, 0, 40, 20),
             word_item(50, 0, 40, 20),
@@ -583,9 +500,7 @@ mod reflow_fast_tests {
         ]);
         let blocks = reflow_output_text_blocks(&page);
         assert_eq!(blocks.len(), 2);
-        // First block spans both tight rows and the full word width.
         assert_eq!(blocks[0], PxRect::new(0, 0, 90, 46));
-        // Second block is the isolated row after the spacer.
         assert_eq!(blocks[1], PxRect::new(0, 200, 40, 20));
     }
 

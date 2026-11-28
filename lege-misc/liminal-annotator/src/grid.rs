@@ -1,13 +1,5 @@
-//! The six-page view (G): six pages of the queue at once, three across and
-//! two down, each fitted into its cell with its boxes, for queues whose boxes
-//! are almost always right and only need a look (large pictures above all).
-//!
-//! Pages come in aligned groups of six: the group of queue position `p`
-//! starts at `p / 6 * 6`, so a page opened from the view and left returns to
-//! the same six. The window is all pages: a slim header line, then a margin
-//! around the window's edge and around every page, so a box lying exactly on
-//! a page edge (a whole-page figure) is drawn in the gap, never under a
-//! neighbour or the window border.
+//! The six-page view (G). Groups are aligned (`p / 6 * 6`) so a page opened from the view returns to
+//! the same six; margins around every page keep boxes on a page edge visible in the gap.
 
 use std::sync::Arc;
 
@@ -27,44 +19,33 @@ use crate::ui::{self, ACCENT, BAD, GOOD, HUD_BG, HUD_DIM, HUD_EDGE, HUD_TEXT, WA
 
 pub const COLS: usize = 3;
 pub const ROWS: usize = 2;
-/// Pages shown at once.
 pub const PER_VIEW: usize = COLS * ROWS;
 
-/// Window background around the cells: darker than a cell, so the margins
-/// and the gaps between pages read as such.
 const WINDOW_BG: u32 = 0x000e_1012;
 
-/// Logical pixels.
+// Logical pixels (HEADER, OUTER_MARGIN, GAP, PAGE_PAD).
 const HEADER: i32 = 30;
 const OUTER_MARGIN: i32 = 16;
 const GAP: i32 = 14;
-/// Space between a cell's edge and its page (a box on the page edge is
-/// drawn into it).
 const PAGE_PAD: i32 = 8;
 
-/// First queue position of the group holding `pos`.
 pub fn group_start(pos: usize) -> usize {
     pos / PER_VIEW * PER_VIEW
 }
 
-/// Where everything goes for a window of `w × h` physical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub header: Rect,
-    /// [`PER_VIEW`] cells, row by row.
     pub cells: Vec<Rect>,
-    /// Height of the label line at the top of each cell.
     pub label_h: i32,
     pub pad: i32,
 }
 
 impl Layout {
-    /// The cell under `(x, y)`, if any (the margins and gaps are no cell).
     pub fn cell_at(&self, x: i32, y: i32) -> Option<usize> {
         self.cells.iter().position(|r| r.contains(x, y))
     }
 
-    /// The area cell `i`'s page is fitted into.
     pub fn page_area(&self, i: usize) -> Rect {
         let c = self.cells[i];
         Rect::new(
@@ -76,8 +57,7 @@ impl Layout {
     }
 }
 
-/// The view's layout. `label_h` is the label line's height (text height
-/// plus a little), measured by the caller.
+// w, h in physical px.
 pub fn layout(w: i32, h: i32, s: Scale, label_h: i32) -> Layout {
     let header_h = s.px(HEADER);
     let m = s.px(OUTER_MARGIN);
@@ -98,21 +78,15 @@ pub fn layout(w: i32, h: i32, s: Scale, label_h: i32) -> Layout {
     }
 }
 
-/// One page of the group, as the view shows it.
 #[derive(Clone, Debug)]
 pub struct Cell {
     pub key: String,
     pub book: String,
-    /// The image file's name, without folders.
     pub file: String,
     pub width: u32,
     pub height: u32,
     pub status: ReviewStatus,
-    /// The editable layer: the in-memory document when there is one (it may
-    /// hold edits not yet written), else the database's.
     pub annotations: Vec<Annotation>,
-    /// Opened in the editor from this view and left without accepting:
-    /// Right in the view does not accept it.
     pub held: bool,
 }
 
@@ -128,7 +102,6 @@ impl Cell {
             .count()
     }
 
-    /// The largest figure box as a share of the page.
     pub fn figure_share(&self) -> f64 {
         let page = self.width as f64 * self.height as f64;
         if page <= 0.0 {
@@ -142,7 +115,6 @@ impl Cell {
             / page
     }
 
-    /// What the label says about the page's status, and in which colour.
     fn status_label(&self) -> (&'static str, u32) {
         match self.status {
             _ if self.held && self.todo() => ("opened, not accepted", ACCENT),
@@ -154,7 +126,6 @@ impl Cell {
     }
 }
 
-/// A cell's image.
 #[derive(Clone)]
 pub enum CellImage {
     Ready(Arc<PageImage>),
@@ -162,28 +133,19 @@ pub enum CellImage {
     Failed(String),
 }
 
-/// The view's state while it shows.
 pub struct GridView {
-    /// Queue position of the first page shown.
     pub start: usize,
     pub cells: Vec<Cell>,
-    /// From the last frame drawn (for the pointer).
     pub layout: Option<Layout>,
-    /// The cell under the pointer.
     pub hover: Option<usize>,
-    /// The cell a left press went down in (a click opens it on release).
     pub pressed: Option<usize>,
-    /// The group whose Right was refused because pages to do there have
-    /// `abandon` boxes: a second Right accepts the others.
     pub abandon_warned: Option<usize>,
     rasters: Vec<PageRaster>,
 }
 
-/// What the header line says.
 pub struct Header<'a> {
     pub left: &'a str,
     pub right: &'a str,
-    /// A transient message replaces `right` (true: an error).
     pub message: Option<(&'a str, bool)>,
 }
 
@@ -200,7 +162,6 @@ impl GridView {
         }
     }
 
-    /// Draw the whole window. `images` has one entry per cell.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -217,7 +178,6 @@ impl GridView {
         let label_h = text.line_height(label_st) + s.px(8);
         let l = layout(bw, bh, s, label_h);
 
-        // Pages first: the rasters go straight into the buffer.
         {
             let mut p = Painter::new(buffer);
             p.fill_rect(Rect::new(0, 0, bw, bh), WINDOW_BG);
@@ -278,7 +238,6 @@ impl GridView {
         }
 
         let mut p = Painter::new(buffer);
-        // Header.
         p.fill_rect(l.header, HUD_BG);
         p.fill_rect(Rect::new(0, l.header.bottom() - 1, l.header.w, 1), HUD_EDGE);
         let hs = ui::style(s, 12.5);
@@ -313,7 +272,6 @@ impl GridView {
             let c = l.cells[i];
             let area = l.page_area(i);
             p.push_clip(c);
-            // Label: key number, book, file, status, largest figure.
             let ty = c.y + (label_h - text.line_height(label_st)) / 2;
             let num = format!("{}", i + 1);
             let nw = text.measure(&num, label_st) + s.px(10);
@@ -357,7 +315,6 @@ impl GridView {
                 (Some(CellImage::Ready(_)), Some(view)) => {
                     draw_boxes(&mut p, &cell.annotations, &view, colors, s);
                     if cell.status == ReviewStatus::Excluded {
-                        // Dim the page: it will not be exported.
                         let page = pixel_rect(view.box_to_screen(Box2::new(
                             0.0,
                             0.0,
@@ -395,8 +352,6 @@ impl GridView {
                 }
             }
             p.pop_clip();
-            // The cell edge: the status colour once the page is decided,
-            // the accent under the pointer.
             let edge = match (self.hover == Some(i), cell.status) {
                 (true, _) => Some(ACCENT),
                 (_, ReviewStatus::Reviewed) => Some(GOOD),
@@ -413,10 +368,6 @@ impl GridView {
     }
 }
 
-/// A page's boxes as the editor draws them, larger first so nested ones sit
-/// on top. Figures, the point of the view, get a light fill and a thick
-/// outline set half outside the box, so one on the page edge shows in the
-/// margin around the page.
 fn draw_boxes(
     p: &mut Painter<'_>,
     anns: &[Annotation],
@@ -467,11 +418,9 @@ mod tests {
             assert!(c.x >= OUTER_MARGIN && c.y >= HEADER + OUTER_MARGIN, "{c:?}");
             assert!(c.right() <= 1600 - OUTER_MARGIN && c.bottom() <= 1000 - OUTER_MARGIN);
         }
-        // Three across, two down, a gap between neighbours.
         assert_eq!(l.cells[1].x - l.cells[0].right(), GAP);
         assert_eq!(l.cells[3].y - l.cells[0].bottom(), GAP);
         assert_eq!(l.cells[3].x, l.cells[0].x);
-        // A page area stays inside its cell with room on every side.
         for i in 0..PER_VIEW {
             let (a, c) = (l.page_area(i), l.cells[i]);
             assert!(a.x - c.x >= PAGE_PAD && c.right() - a.right() >= PAGE_PAD);

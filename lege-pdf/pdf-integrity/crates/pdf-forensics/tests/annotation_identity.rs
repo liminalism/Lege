@@ -4,8 +4,6 @@
 
 use pdf_forensics::audit_bytes;
 
-/// The annotation-heavy fixture audits to counts plus a per-annotation
-/// identity list — and `annotation_identity` is no longer a pending gap.
 #[test]
 fn annotation_identity_reaches_the_report() {
     let report = audit_bytes(&exprim::test_support::builder::annotated(), None);

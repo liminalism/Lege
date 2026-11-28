@@ -1,11 +1,5 @@
-//! Outline (bookmark) tree: First/Last/Prev/Next/Parent/Count linking,
-//! GoTo destinations resolved from WrittenPageSlots.
-//!
-//! Input items carry an *output* page index (Lege resolves any reflow
-//! source→output mapping before handing them over). An item whose page has not
-//! been written is skipped along with its subtree, matching the current
-//! writer's behavior. Titles are emitted as PDF text strings (UTF-16BE with a
-//! BOM when non-ASCII).
+//! Items carry output page indices (Lege resolves reflow mappings first). An item whose page was not
+//! written is skipped with its subtree, as the old writer did.
 
 use std::io::Write;
 
@@ -14,19 +8,14 @@ use crate::serialize::{write_i64, write_name, write_real, write_ref, write_text_
 use crate::sink::PdfSink;
 use crate::types::{ObjectId, Result};
 
-/// A bookmark node from Lege. `page_index` is the 0-based output page index.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutlineItem {
     pub title: String,
     pub page_index: u32,
-    /// Destination Y in PDF user space. With a value the node gets
-    /// `/XYZ null top null`, so a tap lands at the title rather than at the top
-    /// of the page. Without one it falls back to page-level `/Fit`.
     pub top: Option<f32>,
     pub children: Vec<OutlineItem>,
 }
 
-/// A resolved node with its allocated object id.
 struct Node {
     id: ObjectId,
     title: String,
@@ -35,9 +24,6 @@ struct Node {
     children: Vec<Node>,
 }
 
-/// Write the whole outline tree and return the `/Outlines` root id, or `None`
-/// if nothing resolved (no `/Outlines` entry should then be added to the
-/// catalog).
 pub fn write_outline<W: Write>(
     sink: &mut PdfSink<W>,
     slots: &WrittenPageSlots,
@@ -46,7 +32,6 @@ pub fn write_outline<W: Write>(
     let root_id = sink.alloc_id();
     let nodes = build_nodes(sink, slots, items);
     if nodes.is_empty() {
-        // Nothing to link; do not emit an empty, dangling Outlines object.
         return Ok(None);
     }
 
@@ -69,8 +54,6 @@ pub fn write_outline<W: Write>(
     Ok(Some(root_id))
 }
 
-/// Resolve pages and allocate ids DFS. Unresolvable nodes (and their subtrees)
-/// are dropped.
 fn build_nodes<W: Write>(
     sink: &mut PdfSink<W>,
     slots: &WrittenPageSlots,
@@ -121,8 +104,6 @@ fn write_nodes<W: Write>(sink: &mut PdfSink<W>, nodes: &[Node], parent: ObjectId
             key(&mut d, b"Count");
             write_i64(&mut d, descendants(node));
         }
-        // Destination: [page /XYZ null top null] when a title position is
-        // known, else page-level [page /Fit].
         key(&mut d, b"Dest");
         d.push(b'[');
         write_ref(&mut d, node.page);
@@ -142,7 +123,6 @@ fn write_nodes<W: Write>(sink: &mut PdfSink<W>, nodes: &[Node], parent: ObjectId
     Ok(())
 }
 
-/// Total number of descendants (open tree), used for `/Count`.
 fn descendants(node: &Node) -> i64 {
     node.children.iter().map(|c| 1 + descendants(c)).sum()
 }
@@ -159,7 +139,6 @@ mod tests {
     fn slots_with(n: usize) -> WrittenPageSlots {
         let mut s = WrittenPageSlots::new(n);
         for i in 0..n {
-            // Page object ids 100.. so they are distinguishable in output.
             s.set(i as u32, ObjectId::new(100 + i as u32)).unwrap();
         }
         s
@@ -171,7 +150,6 @@ mod tests {
         let slots = slots_with(1);
         assert!(write_outline(&mut sink, &slots, &[]).unwrap().is_none());
 
-        // page_index out of range -> dropped -> None
         let items = vec![OutlineItem {
             title: "x".into(),
             page_index: 9,
@@ -208,7 +186,6 @@ mod tests {
         let t = String::from_utf8_lossy(&sink.finish().unwrap()).into_owned();
 
         assert!(t.contains("/Type /Outlines"));
-        // Root count = 3 items total (2 chapters + 1 section).
         assert!(t.contains("/Count 3"), "{t}");
         assert!(t.contains("(Chapter 1)"));
         assert!(t.contains("(Section 1.1)"));
@@ -218,7 +195,6 @@ mod tests {
             t.contains("/Dest [102 0 R /XYZ null 742.5 null]"),
             "a node with a title position gets an /XYZ destination: {t}"
         );
-        // Chapter 1 has a child count of 1.
         assert!(t.contains("/Count 1"), "{t}");
         assert!(root.num >= 1);
     }
@@ -235,7 +211,6 @@ mod tests {
         }];
         write_outline(&mut sink, &slots, &items).unwrap();
         let t = String::from_utf8_lossy(&sink.finish().unwrap()).into_owned();
-        // "Café" => FEFF 0043 0061 0066 00E9
         assert!(t.contains("<FEFF00430061006600E9>"), "{t}");
     }
 }

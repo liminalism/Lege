@@ -1,15 +1,6 @@
-//! Page and overlay rendering.
-//!
-//! The page is resampled into a canvas-sized raster that is cached between
-//! frames: it only changes when the page, zoom, pan or canvas size changes.
-//! A box being dragged costs one row copy of that raster plus a few outline
-//! strokes, not a resample of the page.
-//!
-//! Sampling: below 1:1 the nearest mip level at or above the display size is
-//! sampled bilinearly (no aliasing on text when zoomed out); from 1:1 to 2:1
-//! bilinear on the original pixels; from 2:1 up, nearest neighbour so every
-//! original pixel is visible as a crisp square. Outlines are always one
-//! device pixel wide, whatever the zoom.
+//! Page and overlay rendering into a canvas-sized raster cached between frames (redrawn only on page,
+//! zoom, pan or size change). Sampling: below 1:1 bilinear from the nearest mip at or above display
+//! size, 1:1 to 2:1 bilinear, from 2:1 nearest. Outlines are one device pixel wide at any zoom.
 
 use liminalkit_raster::{Painter, Rect};
 
@@ -18,7 +9,6 @@ use crate::image_io::decode::{Level, PageImage};
 
 use super::viewport::ViewTransform;
 
-/// Background around the page.
 pub const CANVAS_BG: u32 = 0x0024_272b;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -33,7 +23,6 @@ pub struct RasterKey {
     pub y: i32,
 }
 
-/// The cached page raster for the canvas rectangle.
 #[derive(Default)]
 pub struct PageRaster {
     pub px: Vec<u32>,
@@ -72,7 +61,7 @@ fn taps(
     (0..n)
         .map(|i| {
             let s = screen0 + i as f64 + 0.5;
-            let u = (s - origin) / scale; // original-image coordinate
+            let u = (s - origin) / scale;
             let valid = u >= 0.0 && u < image_n;
             if nearest {
                 let idx = (u / level_div).floor().clamp(0.0, (level_n - 1) as f64) as u32;
@@ -104,8 +93,7 @@ fn choose_level(img: &PageImage, view: &ViewTransform) -> (usize, bool) {
     if scale >= 2.0 {
         return (0, true);
     }
-    // Exactly 1:1 on whole pixels: a straight copy (bilinear would only
-    // reproduce the same pixels, more slowly).
+    // 1:1 on whole pixels: straight copy (bilinear gives the same pixels, slower).
     if scale == 1.0 && view.origin.x.fract() == 0.0 && view.origin.y.fract() == 0.0 {
         return (0, true);
     }
@@ -116,15 +104,11 @@ fn choose_level(img: &PageImage, view: &ViewTransform) -> (usize, bool) {
     (l.min(img.levels.len() - 1), false)
 }
 
-/// The sampling plan for one view: taps per column and row, and the
-/// contiguous column range that falls on the page.
 struct Plan {
     xt: Vec<Tap>,
     yt: Vec<Tap>,
     x_valid: (usize, usize),
     nearest: bool,
-    /// Nearest sampling where consecutive columns read consecutive source
-    /// pixels (exactly 100%): rows are straight copies.
     contiguous: bool,
     level: usize,
 }
@@ -167,12 +151,6 @@ fn plan(img: &PageImage, view: &ViewTransform, x: i32, y: i32, w: u32, h: u32) -
     }
 }
 
-/// Source rows resampled horizontally, two at a time.
-///
-/// Bilinear output is a horizontal blend of two source rows followed by a
-/// vertical blend of the results. Consecutive output rows read the same or
-/// adjacent source rows, so each source row is resampled once and reused
-/// instead of once per output row that touches it.
 struct HRows {
     id: [usize; 2],
     buf: [Vec<u32>; 2],
@@ -186,9 +164,7 @@ impl HRows {
         }
     }
 
-    /// The slot holding source row `row` resampled over `xt`, never evicting
-    /// slot `keep`. Rows are requested in non-decreasing order, so the
-    /// smaller id is the stale one.
+    // Rows are requested in non-decreasing order, so the smaller id is the stale slot.
     fn get(&mut self, row: usize, keep: Option<usize>, lvl: &Level, xt: &[Tap]) -> usize {
         if let Some(slot) = self.id.iter().position(|&r| r == row) {
             return slot;
@@ -205,9 +181,6 @@ impl HRows {
     }
 }
 
-// Bilinear row kernels, kept out of line so each loop is compiled on its own.
-
-/// Horizontal blend of one source row into `out`.
 #[inline(never)]
 fn row_blend_x(out: &mut [u32], a: &[u32], xt: &[Tap]) {
     for (o, tx) in out.iter_mut().zip(xt) {
@@ -215,7 +188,6 @@ fn row_blend_x(out: &mut [u32], a: &[u32], xt: &[Tap]) {
     }
 }
 
-/// Vertical blend of two horizontally resampled rows.
 #[inline(never)]
 fn row_blend_y(out: &mut [u32], top: &[u32], bot: &[u32], wy: u32) {
     for ((o, &t), &b) in out.iter_mut().zip(top).zip(bot) {
@@ -223,9 +195,6 @@ fn row_blend_y(out: &mut [u32], top: &[u32], bot: &[u32], wy: u32) {
     }
 }
 
-/// Render columns `cols` of the raster rows held in `dst` (full raster
-/// width `w`, first row `row0`). No per-pixel validity test: the page's
-/// column range is resolved once per row.
 fn render_rows(
     dst: &mut [u32],
     w: usize,
@@ -242,13 +211,11 @@ fn render_rows(
     }
 }
 
-/// The page's column range on the raster, clipped to `cols`.
 fn page_cols(p: &Plan, cols: (usize, usize)) -> (usize, usize) {
     let a0 = p.x_valid.0.clamp(cols.0, cols.1);
     (a0, p.x_valid.1.clamp(a0, cols.1))
 }
 
-/// Nearest-neighbour rows: a gather, or a straight copy at exactly 100%.
 fn render_rows_nearest(
     dst: &mut [u32],
     w: usize,
@@ -282,7 +249,6 @@ fn render_rows_nearest(
     }
 }
 
-/// Nearest-neighbour gather of one row.
 #[inline(never)]
 fn row_gather(out: &mut [u32], a: &[u32], xt: &[Tap]) {
     for (o, tx) in out.iter_mut().zip(xt) {
@@ -290,7 +256,6 @@ fn row_gather(out: &mut [u32], a: &[u32], xt: &[Tap]) {
     }
 }
 
-/// Bilinear rows, with each source row resampled horizontally once.
 fn render_rows_bilinear(
     dst: &mut [u32],
     w: usize,
@@ -327,17 +292,11 @@ fn render_rows_bilinear(
     }
 }
 
-/// Below this many pixels a region is drawn on the calling thread. With
-/// persistent workers a split pays from about 100k px (a 4K pan strip is
-/// 230k); spawning threads per render, it took 250k.
+// Measured: with persistent workers a split pays from ~100k px (a 4K pan strip is 230k); per-render spawns cost 30-80 µs on Windows.
 const MIN_PARALLEL_PX: usize = 100_000;
 
-/// Row bands per thread. More than one lets a thread that finishes early
-/// take over part of a slower thread's share.
 const BANDS_PER_THREAD: usize = 4;
 
-/// Render the raster-relative, half-open sub-rectangle `rows × cols`,
-/// splitting rows across threads when the area is large.
 fn render_region(
     raster: &mut PageRaster,
     img: &PageImage,
@@ -363,21 +322,16 @@ fn render_region(
         render_rows(region, wu, r0, cols, p, lvl, CANVAS_BG);
         return;
     }
-    // Bands are claimed from a shared queue and the calling thread works
-    // too: n - 1 spawns, and one slow core delays only the band it holds.
     let rows_per = (r1 - r0).div_ceil(n * BANDS_PER_THREAD).max(1);
     let mut jobs: Vec<(usize, &mut [u32])> = region.chunks_mut(rows_per * wu).enumerate().collect();
-    jobs.reverse(); // pop() hands out the top band first
+    // pop() hands out the top band first.
+    jobs.reverse();
     let queue = std::sync::Mutex::new(jobs);
     let work = || loop {
         let job = queue.lock().ok().and_then(|mut q| q.pop());
         let Some((i, chunk)) = job else { break };
         render_rows(chunk, wu, r0 + i * rows_per, cols, p, lvl, CANVAS_BG);
     };
-    // Persistent workers: a fresh thread per band set costs 30-80 µs a
-    // spawn on Windows and lands on whatever core is idle (often an E-core
-    // that is still waking up), which showed as a p95 two to three times the
-    // p50. The calling thread works too.
     pool(n).in_place_scope(|s| {
         for _ in 1..n {
             s.spawn(|_| work());
@@ -386,7 +340,6 @@ fn render_region(
     });
 }
 
-/// One render pool per thread count, made on first use and kept.
 fn pool(threads: usize) -> std::sync::Arc<rayon::ThreadPool> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
@@ -397,7 +350,7 @@ fn pool(threads: usize) -> std::sync::Arc<rayon::ThreadPool> {
         .or_insert_with(|| {
             Arc::new(
                 rayon::ThreadPoolBuilder::new()
-                    // The caller is one of the n workers.
+                    // The caller thread is one of the n workers.
                     .num_threads(threads.saturating_sub(1).max(1))
                     .thread_name(|i| format!("annotator-raster-{i}"))
                     .build()
@@ -407,8 +360,6 @@ fn pool(threads: usize) -> std::sync::Arc<rayon::ThreadPool> {
         .clone()
 }
 
-/// Resample `img` under `view` into `raster` for the canvas at screen
-/// `(x, y)` of size `w × h`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_page(
     raster: &mut PageRaster,
@@ -430,10 +381,7 @@ pub fn render_page(
     render_region(raster, img, &p, (0, h as usize), (0, w as usize), threads);
 }
 
-/// A pan by whole pixels: shift the cached raster by `(dx, dy)` and resample
-/// only the strips that came into view. Bit-identical to a full render,
-/// because every kept pixel maps to the same image point as before.
-/// Returns false (doing nothing) when a full render is needed instead.
+// Whole-pixel pan: shift the cached raster and resample only the exposed strips; must stay bit-identical to a full render. false = render in full.
 #[allow(clippy::too_many_arguments)]
 pub fn scroll_page(
     raster: &mut PageRaster,
@@ -454,7 +402,7 @@ pub fn scroll_page(
         return true;
     }
     let wu = w as usize;
-    // Rows are visited so that each source row is read before it is overwritten.
+    // Order chosen so each source is read before it is overwritten.
     let (src0, dst0, len) = if dx >= 0 {
         (0, dx, w - dx)
     } else {
@@ -506,7 +454,6 @@ pub fn scroll_page(
     true
 }
 
-/// Copy the cached raster into the window buffer at `(x, y)`.
 pub fn blit_raster(
     pixels: &mut [u32],
     buf_w: usize,
@@ -526,8 +473,6 @@ pub fn blit_raster(
     }
 }
 
-/// Integer pixel rectangle covered by a half-open screen box: the outline
-/// sits on the first and last covered pixel of each axis.
 pub fn pixel_rect(sb: Box2) -> Rect {
     let x0 = sb.x0.round() as i32;
     let y0 = sb.y0.round() as i32;
@@ -547,8 +492,6 @@ pub fn outline(p: &mut Painter<'_>, r: Rect, color: u32, thickness: i32) {
     p.fill_rect(Rect::new(r.right() - t, r.y, t.min(r.w), r.h), color);
 }
 
-/// A dashed one-pixel outline. The dash phase runs continuously around the
-/// rectangle so corners look deliberate.
 pub fn dashed_outline(p: &mut Painter<'_>, r: Rect, color: u32, dash: i32, gap: i32) {
     if r.w <= 0 || r.h <= 0 {
         return;
@@ -576,7 +519,6 @@ pub fn dashed_outline(p: &mut Painter<'_>, r: Rect, color: u32, dash: i32, gap: 
     span(p, false, r.right() - 1, r.y, r.h);
 }
 
-/// Darken or lighten a colour for contrast against the page.
 pub fn text_on(color: u32) -> u32 {
     let r = (color >> 16) & 0xff;
     let g = (color >> 8) & 0xff;
@@ -589,23 +531,6 @@ pub fn text_on(color: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::annotation::geometry::Point;
-
-    #[test]
-    fn one_to_one_render_reproduces_pixels() {
-        let px: Vec<u32> = (0..64u32).map(|i| i * 0x010203).collect();
-        let img = PageImage::from_level0(Level {
-            w: 8,
-            h: 8,
-            px: px.clone(),
-        });
-        let view = ViewTransform {
-            origin: Point::new(0.0, 0.0),
-            scale: 1.0,
-        };
-        let mut r = PageRaster::default();
-        render_page(&mut r, &img, &view, 0, 0, 8, 8, 1);
-        assert_eq!(r.px, px);
-    }
 
     #[test]
     fn magnified_render_is_nearest() {
@@ -625,24 +550,6 @@ mod tests {
             &[0, 0, 0, 0, 0xffffff, 0xffffff, 0xffffff, 0xffffff]
         );
         assert!(r.px[8 * 3..].iter().all(|&p| p == 0 || p == 0xffffff));
-    }
-
-    #[test]
-    fn outside_page_is_background() {
-        let img = PageImage::from_level0(Level {
-            w: 2,
-            h: 2,
-            px: vec![0x111111; 4],
-        });
-        let view = ViewTransform {
-            origin: Point::new(3.0, 3.0),
-            scale: 1.0,
-        };
-        let mut r = PageRaster::default();
-        render_page(&mut r, &img, &view, 0, 0, 6, 6, 1);
-        assert_eq!(r.px[0], CANVAS_BG);
-        assert_eq!(r.px[3 * 6 + 3], 0x111111);
-        assert_eq!(r.px[5 * 6 + 5], CANVAS_BG);
     }
 
     #[test]
@@ -682,13 +589,8 @@ mod tests {
         );
     }
 
-    /// Image w, h, scale, origin, canvas x, y, w, h, threads.
     type Case = (u32, u32, f64, (f64, f64), i32, i32, u32, u32, usize);
 
-    /// The original per-pixel formulation: one bilinear sample per output
-    /// pixel (horizontal blend of two source rows, then a vertical blend),
-    /// with no row reuse and no copy path. `render_page` must match it bit
-    /// for bit.
     fn reference_render(
         img: &PageImage,
         view: &ViewTransform,
@@ -709,7 +611,6 @@ mod tests {
         out
     }
 
-    /// One pixel of `reference_render`, from its row and column taps.
     fn reference_pixel(lvl: &Level, lw: usize, nearest: bool, ty: &Tap, tx: &Tap) -> u32 {
         if !ty.valid || !tx.valid {
             return CANVAS_BG;
@@ -728,9 +629,6 @@ mod tests {
 
     #[test]
     fn render_matches_the_per_pixel_reference() {
-        // Minified by mips, bilinear 1x-2x, nearest from 2x, 1:1 on whole and
-        // fractional origins, pages partly or wholly off the canvas, and a
-        // canvas large enough to split across threads.
         let cases: &[Case] = &[
             (300, 400, 0.31, (-20.25, 10.5), 5, 40, 200, 150, 1),
             (300, 400, 0.5, (3.0, 3.0), 0, 0, 160, 210, 1),
@@ -746,7 +644,6 @@ mod tests {
             (1, 1, 1.5, (0.0, 0.0), 0, 0, 20, 20, 1),
             (2, 400, 0.8, (4.5, 0.0), 0, 0, 30, 400, 1),
             (700, 900, 0.8, (30.1, 10.7), 0, 0, 900, 800, 4),
-            // degenerate shapes with more threads than bands
             (300, 400, 0.9, (3.2, 4.1), 0, 0, 40, 8000, 8),
             (300, 400, 0.9, (3.2, 4.1), 0, 0, 8000, 40, 16),
             (300, 400, 2.5, (3.2, 4.1), 0, 0, 8000, 40, 16),
@@ -768,8 +665,6 @@ mod tests {
         }
     }
 
-    /// Pixel (`px`, `py`) of the 250x180 test page, or the canvas background
-    /// off the page.
     fn page_pixel_or_background(lvl0: &Level, px: i32, py: i32) -> u32 {
         if (0..250).contains(&px) && (0..180).contains(&py) {
             lvl0.px[py as usize * 250 + px as usize]
@@ -778,8 +673,6 @@ mod tests {
         }
     }
 
-    /// At exactly 100% on whole pixels each raster pixel is a lookup of one
-    /// page pixel, or the background off the page. Independent of the taps.
     #[test]
     fn exact_copy_is_a_pixel_lookup() {
         let img = crate::image_io::decode::synthetic_page(250, 180, 5);

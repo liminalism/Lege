@@ -24,9 +24,6 @@ use rusqlite::Connection;
 const W: u32 = 200;
 const H: u32 = 300;
 
-/// `book-q`, five pages: plain text; a picture both teachers see; a
-/// picture only PP sees; nothing at all; and a YOLO abandon box PP has
-/// nothing for.
 fn pool(dir: &Path) {
     let d = dir.join("images").join("book-q");
     std::fs::create_dir_all(&d).unwrap();
@@ -113,7 +110,6 @@ fn queues_put_picture_pages_first_and_sample_the_text() {
         (5, 2, 2, 1)
     );
 
-    // Drawing the figure PP saw takes the page out of "only the model sees".
     let mut anns = database::annotations(&conn, "book-q_p0002").unwrap();
     anns.push(Annotation {
         id: "drawn".into(),
@@ -186,12 +182,11 @@ fn the_q_picker_opens_a_queue_and_a_click_adopts_the_models_picture() {
     screen.frame(&mut app);
 
     plain(&mut app, 'q', "KeyQ");
-    screen.frame(&mut app); // the picker draws
+    screen.frame(&mut app);
     plain(&mut app, '2', "Digit2");
     assert_eq!(app.filter.queue, Some(Queue::Pictures));
     assert_eq!(app.keys, ["book-q_p0001", "book-q_p0002"]);
 
-    // "Only the model sees" shows the model's boxes, ready to click.
     plain(&mut app, 'q', "KeyQ");
     plain(&mut app, '4', "Digit4");
     assert_eq!(app.keys, ["book-q_p0002"]);
@@ -219,13 +214,11 @@ fn the_q_picker_opens_a_queue_and_a_click_adopts_the_models_picture() {
             .contains("adopted")
     );
 
-    // A second click on it selects it: nothing more is added.
     app.on_mouse(MouseButton::Left, true);
     app.on_mouse(MouseButton::Left, false);
     screen.frame(&mut app);
     assert_eq!(app.doc.as_ref().unwrap().annotations.len(), n + 1);
 
-    // One undo step.
     key(
         &mut app,
         KeyInput::Character('z'),
@@ -237,7 +230,6 @@ fn the_q_picker_opens_a_queue_and_a_click_adopts_the_models_picture() {
     );
     assert_eq!(app.doc.as_ref().unwrap().annotations.len(), n);
 
-    // A drag inside a model box still draws a box of the active class.
     let a = app.view.image_to_screen(Point::new(60.0, 170.0));
     let b = app.view.image_to_screen(Point::new(120.0, 230.0));
     app.on_cursor(a.x as f32, a.y as f32);
@@ -269,7 +261,6 @@ fn right_keeps_a_page_with_abandon_left_to_do_and_x_restores_reviewed() {
     screen.frame(&mut app);
     assert_eq!(app.current_key(), Some("book-q_p0000"));
 
-    // A plain page: Right accepts it.
     key(
         &mut app,
         KeyInput::Right,
@@ -277,14 +268,12 @@ fn right_keeps_a_page_with_abandon_left_to_do_and_x_restores_reviewed() {
         Modifiers::default(),
     );
     assert_eq!(app.current_key(), Some("book-q_p0001"));
-    // Back on it, X excludes and X again restores *reviewed*, not "opened".
     key(&mut app, KeyInput::Left, "ArrowLeft", Modifiers::default());
     assert!(app.wait_for_image(Duration::from_secs(10)));
     plain(&mut app, 'x', "KeyX");
     assert_eq!(app.doc.as_ref().unwrap().status, ReviewStatus::Excluded);
     plain(&mut app, 'x', "KeyX");
     assert_eq!(app.doc.as_ref().unwrap().status, ReviewStatus::Reviewed);
-    // N on a page never reviewed restores "opened".
     key(
         &mut app,
         KeyInput::Right,
@@ -295,7 +284,6 @@ fn right_keeps_a_page_with_abandon_left_to_do_and_x_restores_reviewed() {
     plain(&mut app, 'n', "KeyN");
     assert_eq!(app.doc.as_ref().unwrap().status, ReviewStatus::Opened);
 
-    // The page with an abandon box: the first Right stays and says why.
     let pos = app.keys.iter().position(|k| k == "book-q_p0004").unwrap();
     app.navigate(pos, false);
     assert!(app.wait_for_image(Duration::from_secs(10)));
@@ -315,7 +303,6 @@ fn right_keeps_a_page_with_abandon_left_to_do_and_x_restores_reviewed() {
     );
     assert_eq!(app.current_key(), Some("book-q_p0004"), "Right refused");
     assert_eq!(app.doc.as_ref().unwrap().status, ReviewStatus::Opened);
-    // Going back and coming again, Right still refuses once more.
     key(&mut app, KeyInput::Left, "ArrowLeft", Modifiers::default());
     key(
         &mut app,
@@ -331,7 +318,6 @@ fn right_keeps_a_page_with_abandon_left_to_do_and_x_restores_reviewed() {
         Modifiers::default(),
     );
     assert_eq!(app.current_key(), Some("book-q_p0004"));
-    // Labelling the box (A selects it, 1 makes it text) lets Right accept.
     plain(&mut app, 'a', "KeyA");
     plain(&mut app, '1', "Digit1");
     key(
@@ -356,7 +342,6 @@ fn a_second_right_moves_on_without_accepting() {
     app.navigate(pos - 1, false);
     app.navigate(pos, false);
     assert!(app.wait_for_image(Duration::from_secs(10)));
-    // The last page: a refused Right stays, a second one does not accept.
     key(
         &mut app,
         KeyInput::Right,
@@ -378,7 +363,6 @@ fn a_second_right_moves_on_without_accepting() {
 fn new_books_get_whole_book_splits_by_a_stable_hash() {
     let dir = tempfile::tempdir().unwrap();
     let (_, mut conn) = create(dir.path());
-    // Stable across runs and machines.
     assert_eq!(book_fraction("book-q"), book_fraction("book-q"));
     assert!((0.0..1.0).contains(&book_fraction("x")));
     let spread: Vec<f64> = (0..1000)
@@ -421,9 +405,7 @@ fn pace_counts_work_not_breaks() {
     for i in 1..=3 {
         p.accepted(t + Duration::from_secs(30 * i));
     }
-    // A long break, then two more pages 30 s apart.
     p.accepted(t + Duration::from_secs(3600));
     p.accepted(t + Duration::from_secs(3630));
-    // Four 30 s steps: 120 pages an hour.
     assert_eq!(p.per_hour().map(|r| r.round()), Some(120.0));
 }

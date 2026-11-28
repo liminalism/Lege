@@ -1,5 +1,3 @@
-// Processing log GUI facade. The persistent log is owned by `lege_ipc::processing_log`.
-
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -25,7 +23,6 @@ pub fn clear_log_entries() -> Result<()> {
     shared_log::save_log_entries(&[])
 }
 
-/// Full per-run worker log file for a history entry, if one was written.
 pub fn run_log_path(entry: &LogEntry) -> Option<PathBuf> {
     let path = shared_log::run_log_path_for_output(&entry.output_path);
     path.is_file().then_some(path)

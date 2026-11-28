@@ -1,10 +1,6 @@
-//! lege-pdf-write: a typed, append-only, image-oriented PDF emitter.
-//!
-//! Not a general PDF library. It accepts `PdfPageArtifact`s in arbitrary
-//! completion order, writes their objects immediately (arrival-order object
-//! IDs), and at finalization writes the page tree, outlines, metadata, xref,
-//! and trailer. No parser, no editing, no encryption, no incremental update,
-//! no linearization. See ../../../dev-notes/lege-pdf/write-PLAN.md for the module contract.
+//! Typed, append-only, image-oriented PDF emitter: pages arrive in any order and are written at once
+//! (arrival-order object ids). No parser, editing, encryption, incremental update or linearization.
+//! Module contract: dev-notes/lege-pdf/write-PLAN.md.
 
 pub mod artifact;
 pub mod catalog;

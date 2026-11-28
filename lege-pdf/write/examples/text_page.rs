@@ -1,7 +1,5 @@
-//! M2 text-layer smoke driver: emit a one-page PDF with an invisible text
-//! layer over a blank page, using the Helvetica fallback font (no embedded
-//! program needed), so `pdftotext` can confirm the text extracts.
-//! Usage: `text_page OUT.pdf WORD1 WORD2 ...`.
+//! Usage: `text_page OUT.pdf WORD1 WORD2 ...`: one page with an invisible Helvetica text layer,
+//! for checking extraction with `pdftotext`.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -21,7 +19,6 @@ fn main() {
     const W: f64 = 612.0;
     const H: f64 = 792.0;
 
-    // Lay the words out on one baseline near the top of the page.
     let mut runs = Vec::new();
     let mut x = 72.0;
     let y = H - 72.0;

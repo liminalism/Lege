@@ -1,22 +1,7 @@
-//! Pure-Rust DBNet post-processing for PP-OCR text detection.
-//!
-//! DBNet emits a per-pixel text-probability map `[1,1,H,W]`. Turning that into
-//! text-line boxes is: threshold to a bitmap, group connected foreground pixels
-//! into regions, keep regions whose mean probability clears `box_thresh`, and
-//! "unclip" each region's box outward (the shrunk-region training makes the raw
-//! box tighter than the true text). Pages reaching OCR are already deskewed
-//! upstream, so axis-aligned boxes are sufficient — we skip the rotated
-//! min-area-rectangle fit that opencv-based pipelines use.
+//! DBNet post-processing for PP-OCR detection. Boxes are axis-aligned: pages are deskewed upstream,
+//! so the min-area-rectangle fit is skipped.
 
-/// Which PP-OCR generation a detection model comes from.
-///
-/// The thresholds below are published per generation and are not
-/// interchangeable: v6 detects on a lower probability floor and unclips less,
-/// so running v6 weights on v5's numbers under-detects faint lines and
-/// over-expands the boxes that do survive.
-/// Defaults to V5 so existing callers — notably v5 model packs loaded through
-/// `lege-document-ocr` — keep the behaviour they were tuned against. The
-/// embedded assets select their generation explicitly.
+// Default stays V5 so v5 packs loaded via lege-document-ocr keep their tuned thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PpOcrGeneration {
     #[default]
@@ -24,24 +9,16 @@ pub enum PpOcrGeneration {
     V6,
 }
 
-/// DB post-processing thresholds (PP-OCR defaults).
 #[derive(Debug, Clone)]
 pub(crate) struct DbConfig {
-    /// Probability above which a pixel is text (bitmap threshold).
     pub(crate) thresh: f32,
-    /// Minimum mean region probability to keep a box.
     pub(crate) box_thresh: f32,
-    /// Outward expansion ratio (area·ratio / perimeter pixels each side).
     pub(crate) unclip_ratio: f32,
-    /// Discard regions smaller than this pixel area.
     pub(crate) min_area: usize,
-    /// Discard boxes whose shorter side is below this many pixels.
     pub(crate) min_side: f32,
 }
 
 impl DbConfig {
-    /// Published post-processing thresholds for one PP-OCR generation. The
-    /// size filters are ours, not PaddleOCR's, and are generation-independent.
     pub(crate) fn for_generation(generation: PpOcrGeneration) -> Self {
         let (thresh, box_thresh, unclip_ratio) = match generation {
             PpOcrGeneration::V5 => (0.3, 0.6, 1.5),
@@ -63,7 +40,6 @@ impl Default for DbConfig {
     }
 }
 
-/// An axis-aligned text box in probability-map pixel coordinates.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DbBox {
     pub(crate) x0: f32,
@@ -73,11 +49,6 @@ pub(crate) struct DbBox {
     pub(crate) score: f32,
 }
 
-/// Extract text boxes from a probability map (`prob.len() == w*h`, row-major).
-///
-/// Boxes are in prob-map coordinates; the caller scales them to the original
-/// image. Regions are found by 4-connected flood fill over the thresholded
-/// bitmap — a single pass with an explicit stack, no recursion.
 #[allow(
     clippy::excessive_nesting,
     reason = "4-connected flood fill: the neighbour visit sits inside the component's stack loop"
@@ -89,14 +60,12 @@ pub(crate) fn boxes_from_prob(prob: &[f32], w: usize, h: usize, cfg: &DbConfig) 
     if pixel_count == 0 || prob.len() != pixel_count {
         return Vec::new();
     }
-    // Only visited/unvisited state is needed; retaining a u32 component label
-    // consumed an avoidable ~4 MiB for a 960x960 detector map.
     let mut visited = vec![false; pixel_count];
     let mut stack: Vec<usize> = Vec::new();
     let mut boxes = Vec::new();
 
     for start in 0..pixel_count {
-        // Written this way so NaN probabilities are treated as background.
+        // !(a > b) so NaN counts as background.
         if !(prob[start] > cfg.thresh) || visited[start] {
             continue;
         }
@@ -116,7 +85,6 @@ pub(crate) fn boxes_from_prob(prob: &[f32], w: usize, h: usize, cfg: &DbConfig) 
             maxx = maxx.max(x);
             miny = miny.min(y);
             maxy = maxy.max(y);
-            // 4-neighbourhood
             let visit = |nx: usize, ny: usize, stack: &mut Vec<usize>, visited: &mut [bool]| {
                 let nidx = ny * w + nx;
                 if prob[nidx] > cfg.thresh && !visited[nidx] {
@@ -147,7 +115,6 @@ pub(crate) fn boxes_from_prob(prob: &[f32], w: usize, h: usize, cfg: &DbConfig) 
         if score < cfg.box_thresh {
             continue;
         }
-        // Unclip: offset every side outward by area·ratio / perimeter.
         let peri = 2 * (bw + bh);
         let d = pcnt as f32 * cfg.unclip_ratio / peri.max(1) as f32;
         let x0 = minx as f32 - d;
@@ -215,8 +182,6 @@ mod tests {
             min_side: 1.0,
             ..DbConfig::default()
         };
-        // The connected L has only 9 foreground pixels but a 25-pixel
-        // bounding box. The configured minimum refers to component area.
         assert!(boxes_from_prob(&prob, 5, 5, &cfg).is_empty());
     }
 }

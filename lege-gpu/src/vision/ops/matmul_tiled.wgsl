@@ -13,8 +13,7 @@ var<workgroup> Bs: array<f32, 1024>; // Bs[k*BN + n]
 @group(0) @binding(4) var<storage, read_write> out    : array<f32>;
 @group(0) @binding(5) var<storage, read>       params : array<u32>;
 
-// Epilogue activation; `reference::activation` mirrors it term for term
-// (erf is Abramowitz & Stegun 7.1.26, as ERF_WGSL).
+// Epilogue must match `reference::activation` term for term (erf: Abramowitz & Stegun 7.1.26).
 fn erf_as(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.3275911 * abs(x));
     let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
@@ -44,7 +43,6 @@ fn main(
     let alpha = bitcast<f32>(params[21]);
     let beta  = bitcast<f32>(params[22]);
 
-    // Decompose the batch index (row-major over the output batch dims).
     let z = wg.z;
     var rem = z;
     var lhs_off = 0u;

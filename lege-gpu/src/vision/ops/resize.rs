@@ -1,6 +1,3 @@
-// params (8 x u32):
-//   [0] num_out  [1] N*C planes  [2] hin  [3] win  [4] hout  [5] wout
-//   [6] scale_h f32 bits  [7] scale_w f32 bits
 pub(crate) const RESIZE_NEAREST_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;

@@ -1,16 +1,7 @@
-//! Analysis preprocessing: ink masks and projection profiles.
-//!
-//! This stage turns a rendered grayscale page (or sub-region) into the geometric
-//! primitives the rest of the reflow pipeline reasons about: a 1-bit [`InkMask`]
-//! and horizontal / vertical [`ProjectionProfile`]s. It contains no semantic
-//! understanding — only pixels, thresholds, and whitespace.
-
 use super::config::RasterReflowConfig;
 use super::types::{InkMask, ProjectionAxis, ProjectionProfile, PxRect};
 use image::GrayImage;
 
-/// A contiguous run of non-blank buckets in a projection profile, expressed in
-/// source-page coordinates along the profile's axis as `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Band {
     pub start: u32,
@@ -27,8 +18,6 @@ impl Band {
     }
 }
 
-/// Compute an Otsu threshold (0..=255) over a region of a grayscale image.
-/// Pixels at or below the returned value are considered ink.
 pub fn otsu_threshold(gray: &GrayImage, region: PxRect) -> u8 {
     let (img_w, img_h) = gray.dimensions();
     let x0 = region.x.min(img_w);
@@ -83,8 +72,6 @@ pub fn otsu_threshold(gray: &GrayImage, region: PxRect) -> u8 {
     threshold as u8
 }
 
-/// Build an [`InkMask`] for a region of a grayscale page using the configured
-/// thresholding policy, then optionally despeckle it.
 pub fn build_ink_mask(gray: &GrayImage, region: PxRect, cfg: &RasterReflowConfig) -> InkMask {
     let (img_w, img_h) = gray.dimensions();
     let x0 = region.x.min(img_w);
@@ -99,19 +86,13 @@ pub fn build_ink_mask(gray: &GrayImage, region: PxRect, cfg: &RasterReflowConfig
         return mask;
     }
 
-    // Clamp Otsu to `ink_threshold`: real ink is genuinely dark, so a valid text
-    // threshold is below it. On a blank / faint page Otsu maximizes between-class
-    // variance even with no real contrast and returns a high (~bright) threshold
-    // that splits scanner texture ~50/50 into false ink; clamping makes such a
-    // page read as ~empty instead.
+    // Clamp Otsu to ink_threshold: on faint pages Otsu turns scanner texture into false ink.
     let thr = if cfg.adaptive_threshold {
         otsu_threshold(gray, PxRect::from_xyxy(x0, y0, x1, y1)).min(cfg.ink_threshold)
     } else {
         cfg.ink_threshold
     };
 
-    // Threshold row-by-row from the raw buffer: contiguous slice access avoids
-    // the bounds-checked `get_pixel`/`set` calls in this per-pixel hot loop.
     let stride = img_w as usize;
     let raw = gray.as_raw();
     let w = w as usize;
@@ -129,22 +110,14 @@ pub fn build_ink_mask(gray: &GrayImage, region: PxRect, cfg: &RasterReflowConfig
     mask
 }
 
-/// True when `region` carries too little ink to be worth preserving — an empty
-/// or scanner-textured area an ONNX detection may have mislabelled as a figure.
-/// A region is blank when its ink fraction falls below `cfg.min_region_ink_frac`.
+// Scanner texture or a mislabelled figure must read as blank, else Otsu turns it into a black page.
 pub fn is_blank_region(gray: &GrayImage, region: PxRect, cfg: &RasterReflowConfig) -> bool {
     let mask = build_ink_mask(gray, region, cfg);
     let area = (mask.width as u64) * (mask.height as u64);
     area == 0 || (mask.ink_count() as f32) < (area as f32) * cfg.min_region_ink_frac
 }
 
-/// Remove isolated ink pixels: any ink pixel with fewer than `min_neighbours`
-/// 8-connected ink neighbours is cleared. Single pass; conservative by design.
-///
-/// Reads happen against the original mask and clears are collected and applied
-/// afterwards — this gives the same result as scanning a full-buffer snapshot
-/// (a clear can never change a not-yet-visited pixel's neighbour count, since
-/// it only ever turns ink *off*) without paying for an `O(width*height)` clone.
+// Clears only turn ink off, so in-place equals a snapshot scan without the O(w*h) clone.
 pub fn despeckle(mask: &mut InkMask, min_neighbours: u8) {
     if mask.width == 0 || mask.height == 0 {
         return;
@@ -168,7 +141,6 @@ pub fn despeckle(mask: &mut InkMask, min_neighbours: u8) {
     }
 }
 
-/// Whether `(x, y)` lies on the `w × h` mask and is ink.
 fn ink_at(bits: &[bool], (w, h): (i64, i64), x: i64, y: i64) -> bool {
     if x < 0 || y < 0 || x >= w || y >= h {
         false
@@ -177,7 +149,6 @@ fn ink_at(bits: &[bool], (w, h): (i64, i64), x: i64, y: i64) -> bool {
     }
 }
 
-/// How many of the eight neighbours of `(x, y)` on the `w × h` mask are ink.
 fn ink_neighbours(bits: &[bool], (w, h): (i64, i64), x: i64, y: i64) -> u8 {
     let mut n = 0u8;
     for dy in -1..=1 {
@@ -193,8 +164,6 @@ fn ink_neighbours(bits: &[bool], (w, h): (i64, i64), x: i64, y: i64) -> u8 {
     n
 }
 
-/// Horizontal projection: ink count per row (Y bucket). Length == mask height.
-/// Buckets are reported with `offset` set to the mask's page-Y origin.
 pub fn horizontal_projection(mask: &InkMask) -> ProjectionProfile {
     let mut values = vec![0u32; mask.height as usize];
     for y in 0..mask.height {
@@ -214,8 +183,6 @@ pub fn horizontal_projection(mask: &InkMask) -> ProjectionProfile {
     }
 }
 
-/// Vertical projection: ink count per column (X bucket). Length == mask width.
-/// Buckets are reported with `offset` set to the mask's page-X origin.
 pub fn vertical_projection(mask: &InkMask) -> ProjectionProfile {
     let mut values = vec![0u32; mask.width as usize];
     for y in 0..mask.height {
@@ -233,8 +200,6 @@ pub fn vertical_projection(mask: &InkMask) -> ProjectionProfile {
     }
 }
 
-/// Box-smooth a profile in place with a window of `radius` (0 = no-op). Useful
-/// to bridge faint-scan dropouts before band detection.
 pub fn smooth_profile(profile: &mut ProjectionProfile, radius: usize) {
     if radius == 0 || profile.values.len() < 2 {
         return;
@@ -249,13 +214,6 @@ pub fn smooth_profile(profile: &mut ProjectionProfile, radius: usize) {
     }
 }
 
-/// Find bands (contiguous non-blank bucket runs) in a profile.
-///
-/// A bucket is "blank" when its value `<= blank_threshold`. Adjacent non-blank
-/// buckets are merged; gaps shorter than `min_gap` between two bands are bridged
-/// so that intra-line dropouts don't fragment a row. Bands shorter than
-/// `min_len` are discarded. Returned coordinates are absolute (profile.offset
-/// applied) along the profile axis.
 pub fn find_bands(
     profile: &ProjectionProfile,
     blank_threshold: u32,
@@ -281,7 +239,6 @@ pub fn find_bands(
         });
     }
 
-    // Bridge small gaps.
     let mut merged: Vec<Band> = Vec::new();
     for b in raw {
         match merged.last_mut() {
@@ -292,7 +249,6 @@ pub fn find_bands(
         }
     }
 
-    // Apply offset and length filter.
     merged
         .into_iter()
         .filter(|b| b.len() >= min_len)
@@ -303,7 +259,6 @@ pub fn find_bands(
         .collect()
 }
 
-/// Compute a blank threshold from a profile and the configured blank fraction.
 pub fn blank_threshold(profile: &ProjectionProfile, blank_ink_frac: f32) -> u32 {
     ((profile.max() as f32) * blank_ink_frac).floor() as u32
 }
@@ -313,7 +268,6 @@ mod tests {
     use super::*;
     use image::{GrayImage, Luma};
 
-    /// Build a white page with black horizontal bars to simulate text rows.
     fn page_with_rows(w: u32, h: u32, rows: &[(u32, u32)]) -> GrayImage {
         let mut img = GrayImage::from_pixel(w, h, Luma([255]));
         for &(y0, y1) in rows {
@@ -335,10 +289,6 @@ mod tests {
             }
         }
         let t = otsu_threshold(&img, PxRect::new(0, 0, 10, 10));
-        // Otsu picks the lowest threshold achieving max between-class variance,
-        // so a clean bimodal histogram at {10, 240} yields exactly 10 — and
-        // `build_ink_mask` classifies ink as `v <= thr`, so 10 still separates
-        // the modes correctly.
         assert!(t >= 10 && t < 240, "threshold {t} should split the modes");
     }
 
@@ -360,13 +310,13 @@ mod tests {
     #[test]
     fn despeckle_removes_isolated_pixels() {
         let mut mask = InkMask::new(5, 5, (0, 0));
-        mask.set(2, 2, true); // lone pixel
+        mask.set(2, 2, true);
         despeckle(&mut mask, 1);
         assert_eq!(mask.ink_count(), 0);
 
         let mut mask2 = InkMask::new(5, 5, (0, 0));
         mask2.set(2, 2, true);
-        mask2.set(2, 3, true); // each has one neighbour
+        mask2.set(2, 3, true);
         despeckle(&mut mask2, 1);
         assert_eq!(mask2.ink_count(), 2);
     }
@@ -390,7 +340,6 @@ mod tests {
 
     #[test]
     fn find_bands_detects_two_rows_with_offset() {
-        // profile: blanks, band 3..5, blank, band 7..9
         let profile = ProjectionProfile {
             axis: ProjectionAxis::Horizontal,
             values: vec![0, 0, 0, 10, 10, 0, 0, 9, 9, 0],
@@ -419,7 +368,6 @@ mod tests {
             values: vec![5, 5, 0, 5, 5],
             offset: 0,
         };
-        // min_gap = 1 bridges the single blank bucket into one band 0..5
         let bands = find_bands(&profile, 0, 1, 1);
         assert_eq!(bands, vec![Band { start: 0, end: 5 }]);
     }
@@ -443,7 +391,6 @@ mod tests {
             offset: 0,
         };
         smooth_profile(&mut profile, 1);
-        // center spreads to neighbours
         assert_eq!(profile.values[1], 3);
         assert_eq!(profile.values[2], 3);
         assert_eq!(profile.values[3], 3);

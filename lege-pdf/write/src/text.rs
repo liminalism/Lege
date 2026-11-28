@@ -1,24 +1,17 @@
-//! Invisible OCR text layer: consumes PreparedTextLayer (PDF-space runs),
-//! emits BT/Tr 3/Tf/Tm/Tj into the page ContentWriter. No hOCR/XML here —
-//! parsing and positioning stay in Lege.
-//!
-//! Runs arrive already positioned in PDF user space (bottom-left origin); this
-//! module only encodes and emits. The text render mode is 3 (invisible), the
-//! font is selected at size 1.0, and each run's own `size` drives the text
-//! matrix scale — matching the current writer's `emit_invisible_text`.
+//! Runs arrive positioned in PDF user space; the font is selected at size 1.0 and each run's `size`
+//! scales the text matrix, as the old writer's `emit_invisible_text` did.
 
 use crate::artifact::{PreparedGlyphLayer, PreparedTextLayer, TextFont, glyph_font_resource};
 use crate::content::ContentWriter;
 use crate::types::Affine;
 
-/// Emit the whole text layer into `content`. A no-op if there are no runs.
 pub fn emit_text_layer(content: &mut ContentWriter, layer: &PreparedTextLayer) {
     if layer.runs.is_empty() {
         return;
     }
 
     content.begin_text();
-    content.set_text_render_mode(3); // invisible
+    content.set_text_render_mode(3);
     content.set_char_spacing(0.0);
     content.set_word_spacing(0.0);
     content.set_horizontal_scale(100.0);
@@ -36,16 +29,13 @@ pub fn emit_text_layer(content: &mut ContentWriter, layer: &PreparedTextLayer) {
     content.end_text();
 }
 
-/// Emit the visible glyph layer into `content`: one text object drawn with
-/// the document-wide glyph font (`/F2`) at size 1, one `Tm` per line, and a
-/// `TJ` array per run of glyphs sharing a text rise. A no-op without lines.
 pub fn emit_glyph_layer(content: &mut ContentWriter, layer: &PreparedGlyphLayer) {
     if layer.lines.iter().all(|l| l.items.is_empty()) {
         return;
     }
 
     content.begin_text();
-    content.set_text_render_mode(0); // fill
+    content.set_text_render_mode(0);
     content.set_char_spacing(0.0);
     content.set_word_spacing(0.0);
     content.set_horizontal_scale(100.0);
@@ -83,9 +73,6 @@ pub fn emit_glyph_layer(content: &mut ContentWriter, layer: &PreparedGlyphLayer)
     content.end_text();
 }
 
-/// Encode run text for the layer's font. The embedded Type0/Identity-H font
-/// takes UTF-16BE code units (CID = code unit); the Helvetica fallback takes a
-/// single-byte encoding.
 fn encode(text: &str, font: TextFont) -> Vec<u8> {
     match font {
         TextFont::Embedded => {
@@ -95,18 +82,13 @@ fn encode(text: &str, font: TextFont) -> Vec<u8> {
             }
             bytes
         }
-        TextFont::HelveticaFallback => {
-            // WINDOWS-1252 is Latin-1 for the printable range Lege actually
-            // emits on this near-dead path; codepoints above U+00FF become '?'.
-            // (The glyphless embedded font is always available in Lege, so this
-            // branch is effectively unused; exact 0x80–0x9F parity is deferred.)
-            text.chars()
-                .map(|c| {
-                    let v = c as u32;
-                    if v <= 0xFF { v as u8 } else { b'?' }
-                })
-                .collect()
-        }
+        TextFont::HelveticaFallback => text
+            .chars()
+            .map(|c| {
+                let v = c as u32;
+                if v <= 0xFF { v as u8 } else { b'?' }
+            })
+            .collect(),
     }
 }
 
@@ -156,7 +138,6 @@ mod tests {
 
     #[test]
     fn non_bmp_encodes_as_surrogate_pair() {
-        // U+1F600 GRINNING FACE => surrogate pair D83D DE00.
         let mut c = ContentWriter::new();
         emit_text_layer(
             &mut c,
@@ -243,7 +224,6 @@ mod tests {
             ),
         );
         let t = String::from_utf8_lossy(c.as_slice()).into_owned();
-        // 'A' = 0x41, 'é' = 0xE9
         assert!(t.contains("/F1 1 Tf\n"), "{t}");
         assert!(t.contains("<41E9> Tj\n"), "{t}");
     }

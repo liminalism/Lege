@@ -1,9 +1,5 @@
-//! Persistent native TensorRT PP-OCRv6 worker.
-//!
-//! The C++ worker owns CUDA/TensorRT state for the lifetime of an OCR job. A
-//! successful constructor means both model engines completed a real inference
-//! preflight. Later worker failures are returned to the caller and never cause
-//! an in-job backend switch.
+//! Persistent native TensorRT worker. A successful constructor means both engines passed a real
+//! inference preflight; later worker failures are returned and never switch backends mid-job.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -34,10 +30,6 @@ pub struct TensorRtPaddleConfig {
     pub dll_directories: Vec<PathBuf>,
 }
 
-/// Evidence TensorRT broker bridge configuration.
-///
-/// The bridge preserves Lege's persistent page-worker boundary while the
-/// model itself is owned and supervised by the Evidence broker.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct BrokeredTensorRtConfig {
     pub executable: PathBuf,
@@ -68,7 +60,6 @@ impl BrokeredTensorRtConfig {
 }
 
 impl TensorRtPaddleConfig {
-    /// Resolve the development or packaged runtime layout rooted at `root`.
     pub fn from_root(root: &Path, recognition_batch: usize) -> Result<Self> {
         let executable_name = if cfg!(windows) {
             "turboocr-text.exe"
@@ -124,13 +115,10 @@ impl TensorRtPaddleConfig {
         Ok(config)
     }
 
-    /// Find a packaged runtime next to the CLI or this workspace's development
-    /// build. Explicit `LEGE_TENSORRT_OCR_ROOT` takes precedence.
     pub fn discover(recognition_batch: usize) -> Option<Self> {
         Self::discover_result(recognition_batch).ok().flatten()
     }
 
-    /// Discover the runtime while preserving an invalid explicit-root error.
     pub fn discover_result(recognition_batch: usize) -> Result<Option<Self>> {
         if let Some(root) = std::env::var_os("LEGE_TENSORRT_OCR_ROOT") {
             return Self::from_root(Path::new(&root), recognition_batch)
@@ -190,11 +178,7 @@ impl TensorRtPaddleConfig {
     }
 }
 
-/// Return whether the host has an NVIDIA GPU or driver footprint. Auto routing
-/// uses this as a fail-closed boundary when a TensorRT worker is present:
-/// NVIDIA hardware makes TensorRT mandatory even when its driver installation
-/// is currently broken. Linux does not ship the worker, so a missing runtime
-/// still falls back to Paddle/WGPU.
+// Fail-closed: NVIDIA hardware makes TensorRT mandatory even with a broken driver.
 pub fn nvidia_hardware_present() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -270,8 +254,6 @@ impl std::fmt::Debug for TensorRtPaddleEngine {
 }
 
 impl TensorRtPaddleEngine {
-    /// Start the persistent worker and require a real detector + recognizer
-    /// CUDA inference preflight before returning.
     pub fn start(config: &TensorRtPaddleConfig) -> Result<Self> {
         config.validate()?;
         let worker = TensorRtWorker::start(config)?;
@@ -283,8 +265,6 @@ impl TensorRtPaddleEngine {
         })
     }
 
-    /// Start the Evidence broker bridge and require its real broker/model
-    /// preflight before accepting any page.
     pub fn start_brokered(config: &BrokeredTensorRtConfig) -> Result<Self> {
         config.validate()?;
         let worker = TensorRtWorker::start_brokered(config)?;
@@ -409,9 +389,7 @@ impl TensorRtWorker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        // The Windows laptop deployment target is VRAM-constrained. Keep the
-        // measured batch-8 profile unless the operator explicitly opts into
-        // graph engines or a more expensive tactic search.
+        // VRAM-constrained laptop target: keep the measured batch-8 profile unless opted in.
         if std::env::var_os("TURBO_OCR_CUDA_GRAPHS").is_none() {
             command.env("TURBO_OCR_CUDA_GRAPHS", "0");
         }

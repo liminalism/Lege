@@ -13,7 +13,6 @@ use crate::settings::Resolved;
 pub enum Action {
     PrevPage,
     AcceptAndNext,
-    /// Skip forward without marking reviewed.
     NextPage,
     Class(u8),
     Fit,
@@ -30,16 +29,11 @@ pub enum Action {
     ToggleTags,
     ToggleHud,
     CycleCompare,
-    /// The queue picker.
     Queues,
     Cancel,
     NextBox,
     PrevBox,
-    Nudge {
-        dx: i8,
-        dy: i8,
-        resize: bool,
-    },
+    Nudge { dx: i8, dy: i8, resize: bool },
     FirstUnreviewed,
     FirstPage,
     LastPage,
@@ -50,17 +44,11 @@ pub enum Action {
     PerfOverlay,
     SaveNotice,
     RevertPage,
-    /// The book manager.
     Books,
-    /// Select the next `abandon` box on the page.
     NextAbandon,
-    /// The bulk-convert dialog for `abandon` boxes.
     ConvertAbandon,
-    /// Open a dataset folder (the shell shows the folder dialog).
     OpenFolder,
-    /// Relabel every box of the book in the selected box's place.
     MatchSimilar,
-    /// The six-page view, or back from it.
     Grid,
     SpaceDown,
     SpaceUp,
@@ -80,7 +68,6 @@ fn letter(ev: &KeyEvent) -> Option<char> {
             return Some(c.to_ascii_lowercase());
         }
     }
-    // Ctrl+letter may arrive as a control character; fall back to physical.
     ev.physical
         .strip_prefix("Key")
         .and_then(|s| s.chars().next())
@@ -88,8 +75,6 @@ fn letter(ev: &KeyEvent) -> Option<char> {
         .map(|c| c.to_ascii_lowercase())
 }
 
-/// Map a key event to an action. Returns `None` for keys the annotator does
-/// not use (and for releases other than Space).
 pub fn map_key(ev: &KeyEvent, settings: &Resolved) -> Option<Action> {
     let m = ev.modifiers;
     if ev.physical == "Space" {
@@ -107,7 +92,6 @@ pub fn map_key(ev: &KeyEvent, settings: &Resolved) -> Option<Action> {
     }
     let ctrl = m.control || m.logo;
 
-    // Digits by physical position.
     if let Some(n) = digit_of(&ev.physical) {
         let numpad = ev.physical.starts_with("Numpad");
         if ctrl && !m.shift && n == 1 && !numpad {
@@ -243,7 +227,6 @@ mod tests {
             shift: true,
             ..Modifiers::default()
         };
-        // US layout: Shift+1 produces '!'.
         assert_eq!(
             map_key(&ev(KeyInput::Character('!'), "Digit1", shift), &r),
             Some(Action::Class(3))
@@ -263,7 +246,6 @@ mod tests {
             map_key(&ev(KeyInput::Character('1'), "Digit1", ctrl), &r),
             Some(Action::Actual)
         );
-        // AZERTY: unshifted top-row key 2 produces 'é' but is still class 2.
         assert_eq!(
             map_key(
                 &ev(KeyInput::Character('é'), "Digit2", Modifiers::default()),
@@ -280,7 +262,6 @@ mod tests {
             control: true,
             ..Modifiers::default()
         };
-        // QWERTZ: the key printed Z sits at physical KeyY.
         assert_eq!(
             map_key(&ev(KeyInput::Character('z'), "KeyY", ctrl), &r),
             Some(Action::Undo)

@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 static WGPU_RESIZER_POOL: OnceLock<WgpuResizerPool> = OnceLock::new();
 static WGPU_RESIZE_COUNT: AtomicUsize = AtomicUsize::new(0);
-static RESIZE_BACKEND_PREFERENCE: AtomicU8 = AtomicU8::new(0); // 0=auto, 1=fast_cpu
+// 0 = auto, 1 = fast_cpu.
+static RESIZE_BACKEND_PREFERENCE: AtomicU8 = AtomicU8::new(0);
 
-/// Per-job gate for the GPU resize backend. Default: enabled.
 static GPU_RESIZE_GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub fn set_gpu_resize_enabled(enabled: bool) {
@@ -26,14 +26,7 @@ pub fn gpu_resize_enabled() -> bool {
     GPU_RESIZE_GATE.load(AtomicOrdering::Relaxed)
 }
 
-/// Pool of `WgpuResizer` instances so page workers can resize concurrently.
-///
-/// A single resizer owns its GPU scratch/readback buffers and must be used by
-/// one thread at a time, so the old design serialized every resize behind one
-/// `Mutex<WgpuResizer>`. The renderer and inference paths are now multithreaded,
-/// so this pool hands each caller its own resizer (checked out from a free list
-/// or created on demand) and retains up to `max_idle` for reuse. The shared
-/// wgpu device/queue underneath is `Sync`, so concurrent submits are safe.
+// A resizer owns GPU buffers and is single-threaded; one Mutex'd resizer serialized every resize.
 struct WgpuResizerPool {
     prototype: Mutex<WgpuResizer>,
     free: Mutex<Vec<WgpuResizer>>,
@@ -57,11 +50,12 @@ impl WgpuResizerPool {
     }
 
     fn checkout(&self) -> Result<PooledResizer<'_>, ResizeError> {
-        let resizer = self.free.lock().unwrap().pop().unwrap_or_else(|| {
-            // Sibling creation only clones the already compiled pipeline
-            // handles and allocates scratch lazily on first use.
-            self.prototype.lock().unwrap().build_sibling()
-        });
+        let resizer = self
+            .free
+            .lock()
+            .unwrap()
+            .pop()
+            .unwrap_or_else(|| self.prototype.lock().unwrap().build_sibling());
         let active = self.active.fetch_add(1, Ordering::Relaxed) + 1;
         let _previous_peak = self.peak_active.fetch_max(active, Ordering::Relaxed);
         #[cfg(feature = "debug-logging")]
@@ -79,13 +73,9 @@ impl WgpuResizerPool {
         if free.len() < self.max_idle {
             free.push(resizer);
         }
-        // Otherwise drop it: a transient burst allocated more resizers than the
-        // steady-state pool needs to retain.
     }
 }
 
-/// RAII handle that returns its resizer to the pool on drop, even on the error
-/// paths of `resize_bytes`, so a failed resize never leaks a pool slot.
 struct PooledResizer<'a> {
     pool: &'a WgpuResizerPool,
     resizer: Option<WgpuResizer>,
@@ -209,13 +199,7 @@ fn bell_filter_type() -> FirFilterType {
     FirFilterType::Custom(Filter::new("Bell", bell_filter, 1.5).expect("valid Bell filter"))
 }
 
-/// Fallible one-time init of the GPU resizer pool.
-///
-/// `OnceLock` has no stable `get_or_try_init`, so this is the double-checked
-/// equivalent: an uncontended hit is a single atomic load, and the init lock
-/// guarantees at most one pool is ever built. A failed build leaves the cell
-/// empty so a later call can retry — the same semantics the previous
-/// `get_or_try_init` had.
+// A failed build leaves the cell empty so a later call retries (no stable get_or_try_init).
 fn wgpu_resizer_pool() -> Result<&'static WgpuResizerPool, ResizeError> {
     if let Some(pool) = WGPU_RESIZER_POOL.get() {
         return Ok(pool);
@@ -227,7 +211,6 @@ fn wgpu_resizer_pool() -> Result<&'static WgpuResizerPool, ResizeError> {
         Err(poisoned) => poisoned.into_inner(),
     };
 
-    // Another thread may have finished initialising while we waited.
     if let Some(pool) = WGPU_RESIZER_POOL.get() {
         return Ok(pool);
     }
@@ -244,7 +227,6 @@ fn wgpu_resizer_pool() -> Result<&'static WgpuResizerPool, ResizeError> {
     println!("WGPU resize pool configured for up to {pool_size} idle session(s)");
 
     let pool = WgpuResizerPool::new(pool_size)?;
-    // We hold the init lock and just observed the cell empty, so this sets it.
     Ok(WGPU_RESIZER_POOL.get_or_init(|| pool))
 }
 
@@ -345,23 +327,7 @@ fn image_buffer_len(width: u32, height: u32, channel_count: u32) -> Result<usize
         .ok_or(ResizeError::InvalidDimensions)
 }
 
-// ---------------------------------------------------------------------------
-// Typed CPU entry points
-// ---------------------------------------------------------------------------
-//
-// These deliberately bypass `resize_bytes`' GPU dispatch and go straight to the
-// `fast_image_resize` SIMD backend. Their callers resize small intermediate
-// buffers — background-estimation downscales, per-item reflow crops (hundreds
-// per page), debug rasters — where a GPU round-trip plus resizer-pool
-// contention costs far more than the resample itself. The GPU path stays the
-// right choice for whole-page output rasters, which still call `resize_bytes`.
-//
-// Both are infallible so call sites remain expression-shaped: if the SIMD
-// backend rejects a request they fall back to `image`'s own resampler, which is
-// what every one of these call sites used before. That keeps the fallback in
-// one place instead of scattered across the pipeline.
-
-/// `ResizeParams` for a plain scale-to-size, no letterboxing or channel swap.
+// The typed CPU entry points skip the GPU on purpose: small crops cost more in a round-trip.
 fn plain_params(target_width: u32, target_height: u32, method: ResizeMethod) -> ResizeParams {
     ResizeParams {
         target_width,
@@ -373,7 +339,6 @@ fn plain_params(target_width: u32, target_height: u32, method: ResizeMethod) -> 
     }
 }
 
-/// `image` resampler matching a [`ResizeMethod`], for the fallback path.
 fn imageops_filter_from_method(method: ResizeMethod) -> image::imageops::FilterType {
     match method {
         ResizeMethod::Nearest => image::imageops::FilterType::Nearest,
@@ -384,10 +349,7 @@ fn imageops_filter_from_method(method: ResizeMethod) -> image::imageops::FilterT
     }
 }
 
-/// Resize an RGB8 image on the SIMD CPU backend.
-///
-/// `width`/`height` are clamped to at least 1, so the result always has exactly
-/// the requested dimensions.
+// Infallible: a rejected SIMD request falls back to `image`'s resampler.
 pub fn resize_rgb_cpu(src: &RgbImage, width: u32, height: u32, method: ResizeMethod) -> RgbImage {
     let (width, height) = (width.max(1), height.max(1));
     if (src.width(), src.height()) == (width, height) {
@@ -412,10 +374,6 @@ pub fn resize_rgb_cpu(src: &RgbImage, width: u32, height: u32, method: ResizeMet
     }
 }
 
-/// Resize an 8-bit grayscale image on the SIMD CPU backend.
-///
-/// `width`/`height` are clamped to at least 1, so the result always has exactly
-/// the requested dimensions.
 pub fn resize_gray_cpu(
     src: &GrayImage,
     width: u32,
@@ -445,7 +403,6 @@ pub fn resize_gray_cpu(
     }
 }
 
-/// Resize image bytes using WGPU acceleration when available, with CPU fallback.
 pub fn resize_bytes(
     src_data: &[u8],
     src_width: u32,
@@ -536,7 +493,6 @@ pub fn resize_bytes(
         }
     }
 
-    // CPU fallback
     cpu_resize_bytes(src_data, src_width, src_height, params, channel_count).map_err(|e| {
         log::error!(
             "Resize failed for {}x{} -> {}x{}: {}",
@@ -579,8 +535,8 @@ impl PixelComponent for f32 {
     fn pixel_type_of(channels: u32) -> Option<PixelType> {
         match channels {
             1 => Some(PixelType::F32),
-            3 => Some(PixelType::F32), // Use F32 for 3-channel
-            4 => Some(PixelType::F32), // Use F32 for 4-channel
+            3 => Some(PixelType::F32),
+            4 => Some(PixelType::F32),
             _ => None,
         }
     }
@@ -659,8 +615,6 @@ mod typed_cpu_resize_tests {
         GrayImage::from_pixel(width, height, image::Luma([fill]))
     }
 
-    /// These wrappers replaced `image::imageops::resize` at call sites that
-    /// depend on getting back exactly the dimensions they asked for.
     #[test]
     fn rgb_downscale_and_upscale_hit_the_requested_size() {
         let src = rgb(64, 40, [10, 20, 30]);
@@ -685,8 +639,6 @@ mod typed_cpu_resize_tests {
         assert_eq!(up.as_raw().len(), 100 * 100);
     }
 
-    /// The call sites in `reflow_pipeline` used to guard this case with an
-    /// explicit dimension check; that guard is now folded into the wrapper.
     #[test]
     fn matching_dimensions_short_circuit_to_a_copy() {
         let src = rgb(9, 7, [1, 2, 3]);
@@ -698,8 +650,6 @@ mod typed_cpu_resize_tests {
         assert_eq!(out_gray.as_raw(), src_gray.as_raw());
     }
 
-    /// Zero is clamped to 1 rather than producing an empty buffer, so callers
-    /// passing a degenerate rect still get a usable image back.
     #[test]
     fn zero_dimensions_are_clamped_to_one() {
         let src = gray(16, 16, 77);
@@ -711,8 +661,6 @@ mod typed_cpu_resize_tests {
         assert_eq!((out_rgb.width(), out_rgb.height()), (1, 4));
     }
 
-    /// A flat image must stay flat through the resampler — this is what the
-    /// background-estimation path in `clean_gray` relies on.
     #[test]
     fn flat_input_stays_flat() {
         let src = gray(50, 50, 210);

@@ -1,8 +1,3 @@
-// params layout (22 x u32):
-//   [0] num_elems  [1] rank  [2] op(0=add,1=mul,2=sub,3=div)  [3] _pad
-//   [4..9]  out_strides[0..5]
-//   [10..15] in0_broadcast_strides[0..5]
-//   [16..21] in1_broadcast_strides[0..5]
 pub(crate) const ELEMENTWISE_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       in0    : array<f32>;
 @group(0) @binding(1) var<storage, read>       in1    : array<f32>;
@@ -41,8 +36,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// Vec4 same-shape variant: both inputs have identical shape as output, no broadcasting.
-// params[0] = num_elems/4, params[1] = op_code.  Caller ensures num_elems % 4 == 0.
 pub(crate) const ELEMENTWISE_SAME_VEC4_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       in0    : array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read>       in1    : array<vec4<f32>>;

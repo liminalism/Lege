@@ -1,6 +1,3 @@
-// GUI localization loader.
-// User-facing copy lives in language_service/<locale>/gui_text.json.
-
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -94,7 +91,7 @@ pub struct GuiTooltipsText {
 pub struct GuiStatusText {
     pub ready: String,
     pub cancelling: String,
-    pub missing_dependency: String, // new: dynamic placeholder {item}
+    pub missing_dependency: String,
     pub starting: String,
     pub complete: String,
     pub no_files_in_queue: String,
@@ -158,7 +155,6 @@ pub static GUI_TEXT: LazyLock<GuiText> = LazyLock::new(|| {
     serde_json::from_str(json).expect("gui_text.json failed to parse")
 });
 
-/// Look up a liminalUI string in the selected bundled locale.
 pub fn tr(key: &'static str) -> &'static str {
     GUI_TEXT
         .interactive

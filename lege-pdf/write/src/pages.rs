@@ -1,10 +1,5 @@
-//! Page dictionary emission, WrittenPageSlots (page ObjectId by logical index),
-//! balanced page tree at finalization, catalog.
-//!
-//! For M1 the page tree is flat: a single `/Pages` root whose id is reserved up
-//! front so pages written on arrival can carry a valid `/Parent`. A balanced
-//! fan-out for very large documents is a later refinement (the reserved-root
-//! approach generalizes to a precomputed skeleton).
+//! The page tree is flat: one `/Pages` root, reserved up front so pages written on arrival can carry
+//! a valid `/Parent`.
 
 use std::io::Write;
 
@@ -13,8 +8,6 @@ use crate::serialize::{write_i64, write_name, write_real, write_ref, write_u64};
 use crate::sink::PdfSink;
 use crate::types::{ObjectId, PdfRect, Result, WriteError};
 
-/// Records the object id of each logical page as it is written. Replaces the
-/// old `Arc<Mutex<BTreeMap>>` reorder buffer.
 #[derive(Debug)]
 pub struct WrittenPageSlots {
     slots: Vec<Option<ObjectId>>,
@@ -31,8 +24,6 @@ impl WrittenPageSlots {
         self.slots.len()
     }
 
-    /// Record a page's object id. Errors on a duplicate index (the old map
-    /// silently overwrote) or an out-of-range index.
     pub fn set(&mut self, index: u32, id: ObjectId) -> Result<()> {
         let i = index as usize;
         let total = self.slots.len();
@@ -50,7 +41,6 @@ impl WrittenPageSlots {
         Ok(())
     }
 
-    /// Logical indices that have not yet been written.
     pub fn missing(&self) -> Vec<usize> {
         self.slots
             .iter()
@@ -63,7 +53,6 @@ impl WrittenPageSlots {
         self.slots.iter().all(Option::is_some)
     }
 
-    /// The object id of a logical page, if it has been written.
     pub fn page_id(&self, index: u32) -> Option<ObjectId> {
         self.slots.get(index as usize).copied().flatten()
     }
@@ -73,10 +62,7 @@ impl WrittenPageSlots {
     }
 }
 
-/// Write one page dictionary. `xobjects` maps the bare resource name (e.g.
-/// `Im1`) to its object id; `fonts` does the same for `/Font` (empty in M1).
-/// `rotation` is written as `/Rotate` on the page itself, never inherited from
-/// `/Pages`, so a book may mix orientations.
+// `/Rotate` goes on the page, never inherited from `/Pages`, so a book may mix orientations.
 pub fn write_page_dict<W: Write>(
     sink: &mut PdfSink<W>,
     page_id: ObjectId,
@@ -129,8 +115,6 @@ pub fn write_page_dict<W: Write>(
     sink.write_indirect(page_id, &d)
 }
 
-/// Write the flat `/Pages` root (its id was reserved at construction) with the
-/// ordered page ids as `/Kids`. Errors if any page is missing.
 pub fn write_pages_root<W: Write>(
     sink: &mut PdfSink<W>,
     pages_root: ObjectId,
@@ -163,23 +147,16 @@ pub fn write_pages_root<W: Write>(
     sink.write_indirect(pages_root, &d)
 }
 
-/// Optional catalog entries beyond `/Pages`.
 #[derive(Debug, Default, Clone)]
 pub struct CatalogExtras {
     pub outlines: Option<ObjectId>,
-    /// PDF/A OutputIntent object; adds `/OutputIntents [id]`.
     pub output_intent: Option<ObjectId>,
-    /// Adds `/MarkInfo << /Marked true >>`.
     pub mark_info: bool,
-    /// `/Lang`, for example `en-US`.
     pub lang: Option<String>,
-    /// `/StructTreeRoot` object.
     pub struct_tree: Option<ObjectId>,
-    /// `/PageLabels` number tree body, already the inner dictionary bytes.
     pub page_labels: Option<Vec<u8>>,
 }
 
-/// Write the document catalog and return its id.
 pub fn write_catalog<W: Write>(
     sink: &mut PdfSink<W>,
     pages_root: ObjectId,
@@ -240,7 +217,6 @@ fn kname(d: &mut Vec<u8>, k: &[u8]) {
     d.push(b' ');
 }
 
-// Kept public-in-crate for the writer's empty-content-stream length line.
 pub(crate) fn write_length_dict(d: &mut Vec<u8>, len: usize) {
     d.extend_from_slice(b"<</Length ");
     write_u64(d, len as u64);

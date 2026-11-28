@@ -1,23 +1,12 @@
-//! Route Lege's diagnostics to logcat.
-//!
-//! Two separate problems:
-//!
-//! 1. The `log` crate has no output on Android without a logger installed.
-//! 2. A large amount of pipeline and GPU diagnostics goes to stdout/stderr
-//!    directly (`lege-gpu` alone has ~34 `eprintln!` sites in
-//!    `vision/onnx/graph.rs`). Android discards a native library's stdio, so
-//!    those lines vanish. Converting them all to `log` calls would touch
-//!    hundreds of desktop lines; redirecting the file descriptors captures
-//!    them without changing shared code at all.
+//! Android discards a native library's stdio, and much of the pipeline and lege-gpu prints with
+//! `eprintln!`. Redirecting fds 1 and 2 to logcat captures it without touching shared code.
 
 use std::io::{BufRead, BufReader};
 use std::sync::Once;
 
 static INIT: Once = Once::new();
 
-/// Install the logcat logger and redirect stdout/stderr into it.
-///
-/// Idempotent — safe to call from every JNI entry point.
+// Idempotent: safe to call from every JNI entry point.
 pub fn init() {
     INIT.call_once(|| {
         android_logger::init_once(
@@ -34,7 +23,6 @@ pub fn init() {
     });
 }
 
-/// Point fds 1 and 2 at a pipe drained by a forwarding thread.
 fn redirect_stdio() -> std::io::Result<()> {
     let mut fds = [0_i32; 2];
 
@@ -54,8 +42,6 @@ fn redirect_stdio() -> std::io::Result<()> {
             libc::close(write_fd);
             return Err(error);
         }
-        // Both standard descriptors now reference the pipe; the original
-        // write end is redundant.
         libc::close(write_fd);
         read_fd
     };

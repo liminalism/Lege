@@ -22,10 +22,7 @@ fn normalize_rgb_nchw(image: &RgbImage, mean: [f32; 3], std: [f32; 3]) -> Vec<f3
     nchw
 }
 
-/// Normalize a single-channel image as replicated RGB without first allocating
-/// an RGB image. This produces the same NCHW values as `gray_to_rgb` followed by
-/// [`normalize_rgb_nchw`], but keeps full-page OCR preprocessing at one byte per
-/// source pixel.
+// Must stay value-identical to gray -> RGB then normalize_rgb_nchw.
 fn normalize_gray_as_rgb_nchw(image: &GrayImage, mean: [f32; 3], std: [f32; 3]) -> Vec<f32> {
     let plane = image.width() as usize * image.height() as usize;
     let mut nchw = vec![0.0f32; 3 * plane];
@@ -38,9 +35,6 @@ fn normalize_gray_as_rgb_nchw(image: &GrayImage, mean: [f32; 3], std: [f32; 3]) 
     nchw
 }
 
-// This trio (and PicoDet decoding, which reads `PreprocessMeta`) only has a
-// real caller under the `layout-detection` feature (`LayoutDetector` in
-// `api.rs`); the test below is gated the same way.
 #[cfg(feature = "layout-detection")]
 #[derive(Debug, Clone)]
 pub(crate) struct PreprocessMeta {
@@ -56,11 +50,6 @@ pub(crate) struct PreprocessedImage {
     pub(crate) meta: PreprocessMeta,
 }
 
-/// PP-DocLayout preprocessing: stretch-resize to `size`×`size` (no letterbox,
-/// `keep_ratio=false`), then ImageNet normalization on RGB in NCHW order —
-/// `(pixel/255 - mean) / std` with the standard ImageNet mean/std. `scale`/`pad`
-/// in the returned meta are set for a non-letterbox stretch: the decoder scales
-/// boxes back per-axis from `orig_w/size`, `orig_h/size`.
 #[cfg(feature = "layout-detection")]
 pub(crate) fn stretch_imagenet_rgb(original: &RgbImage, size: u32) -> Result<PreprocessedImage> {
     let orig_w = original.width();
@@ -72,7 +61,6 @@ pub(crate) fn stretch_imagenet_rgb(original: &RgbImage, size: u32) -> Result<Pre
         bail!("layout input size must be non-zero");
     }
 
-    // Stretch to a square; Triangle (bilinear) matches the PIL BILINEAR golden.
     let resized = imageops::resize(original, size, size, imageops::FilterType::Triangle);
 
     let nchw = normalize_rgb_nchw(&resized, IMAGENET_MEAN, IMAGENET_STD);
@@ -88,9 +76,6 @@ pub(crate) fn stretch_imagenet_rgb(original: &RgbImage, size: u32) -> Result<Pre
     })
 }
 
-/// PP-OCR recognition preprocessing: resize a text-line crop to height 48
-/// (width proportional, min 16), normalize RGB to `[-1, 1]` (`(x/255-0.5)/0.5`),
-/// NCHW. Returns the `[1,3,48,W]` tensor and the resized width `W`.
 pub(crate) fn rec_line_tensor(line: &RgbImage) -> Result<(reference::Tensor, u32)> {
     let (w, h) = line.dimensions();
     let nw = (((w as f32 * 48.0) / h.max(1) as f32).round() as u32).max(16);
@@ -100,8 +85,6 @@ pub(crate) fn rec_line_tensor(line: &RgbImage) -> Result<(reference::Tensor, u32
     Ok((tensor, nw))
 }
 
-/// Grayscale equivalent of [`rec_line_tensor`], producing the same replicated
-/// three-channel tensor without allocating an RGB line image.
 pub(crate) fn rec_line_tensor_gray(line: &GrayImage) -> Result<(reference::Tensor, u32)> {
     let (w, h) = line.dimensions();
     let nw = (((w as f32 * 48.0) / h.max(1) as f32).round() as u32).max(16);
@@ -111,8 +94,6 @@ pub(crate) fn rec_line_tensor_gray(line: &GrayImage) -> Result<(reference::Tenso
     Ok((tensor, nw))
 }
 
-/// Detection preprocessing result: the stamped input plus the per-axis scale
-/// factors to map prob-map coordinates back to the original image.
 pub(crate) struct DetInput {
     pub(crate) tensor: reference::Tensor,
     pub(crate) in_w: u32,
@@ -121,10 +102,7 @@ pub(crate) struct DetInput {
     pub(crate) scale_y: f32,
 }
 
-/// PP-OCR DBNet detection preprocessing: limit the long side to `limit` (only
-/// shrinking, never upscaling), round both sides to multiples of 32, then
-/// ImageNet-normalize RGB in NCHW. Matches PaddleOCR `DetResizeForTest`
-/// (`limit_type='max'`) followed by `NormalizeImage`.
+// PaddleOCR DetResizeForTest (limit_type 'max', only shrinks, sides multiples of 32) + NormalizeImage.
 pub(crate) fn det_input_tensor(image: &RgbImage, limit: u32) -> Result<DetInput> {
     let (w, h) = image.dimensions();
     let scale = (limit as f32 / w.max(h) as f32).min(1.0);
@@ -143,9 +121,6 @@ pub(crate) fn det_input_tensor(image: &RgbImage, limit: u32) -> Result<DetInput>
     })
 }
 
-/// Grayscale equivalent of [`det_input_tensor`]. The model still receives
-/// three ImageNet-normalized channels, generated directly from the resized
-/// luma plane to avoid a full-page RGB intermediate.
 pub(crate) fn det_input_tensor_gray(image: &GrayImage, limit: u32) -> Result<DetInput> {
     let (w, h) = image.dimensions();
     let scale = (limit as f32 / w.max(h) as f32).min(1.0);

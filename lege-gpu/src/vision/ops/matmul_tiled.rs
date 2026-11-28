@@ -1,38 +1,17 @@
-//! Register-blocked tiled GEMM shared by MatMul (batched, broadcast) and Gemm.
-//!
-//! Same blocking as `conv::CONV1X1_GEMM_S1_WGSL` (64×64 block tile, BK=16,
-//! 4×4 micro-tile per thread, 256 threads), generalised with explicit strides so
-//! one kernel covers transposed operands, broadcast batch dims and Gemm's
-//! alpha/beta/bias. The previous one-thread-per-output kernels ran
-//! transformer-sized products at about 1/13 of this kernel's throughput
-//! (measured on an RTX 4060 Laptop, 2116×384×1536).
-//!
-//! C[z, m, n] = alpha · Σ_k A[z, m, k] · B[z, k, n]  (+ beta · bias)
-//!   A element (m, k) of batch z at `lhs_off(z) + m*a_rs + k*a_ks`
-//!   B element (k, n) of batch z at `rhs_off(z) + k*b_ks + n*b_cs`
-//!   output is contiguous `[batch..., M, N]`.
-//!
-//! Dispatch: `(ceil(M/64), ceil(N/64), batch)`.
-//!
-//! params (25 × u32):
-//!   (bindings: a, b, c = bias, res = residual, out, params)
-//!   [0] M  [1] N  [2] K
-//!   [3] a_rs  [4] a_ks  [5] b_ks  [6] b_cs
-//!   [7] batch_rank (0..=4)
-//!   [8..12]  output batch dims
-//!   [12..16] lhs batch strides (elements, 0 = broadcast)
-//!   [16..20] rhs batch strides
-//!   [20] bias mode: 0 none, 1 scalar, 2 per column (len N), 3 per row (len M), 4 full M×N
-//!   [21] alpha bits  [22] beta bits
-//!   [23] activation (0 none, 1 GELU, 2 ReLU), applied after the bias
-//!   [24] residual: 1 adds `res` (same layout as the output) after the activation
+//! Tiled GEMM for MatMul (batched, broadcast) and Gemm.
+//! C[z,m,n] = alpha * sum_k A[z,m,k] * B[z,k,n] (+ beta * bias); A(m,k) at `lhs_off(z) + m*a_rs + k*a_ks`,
+//! B(k,n) at `rhs_off(z) + k*b_ks + n*b_cs`; output contiguous `[batch..., M, N]`.
+//! Dispatch: `(ceil(M/64), ceil(N/64), batch)`. Bindings: a, b, c = bias, res = residual, out, params.
+//! params (25 x u32):
+//!   [0] M  [1] N  [2] K  [3] a_rs  [4] a_ks  [5] b_ks  [6] b_cs  [7] batch_rank (0..=4)
+//!   [8..12] output batch dims  [12..16] lhs batch strides (0 = broadcast)  [16..20] rhs batch strides
+//!   [20] bias mode: 0 none, 1 scalar, 2 per column, 3 per row, 4 full MxN
+//!   [21] alpha bits  [22] beta bits  [23] activation (0 none, 1 GELU, 2 ReLU), after the bias
+//!   [24] residual: 1 adds `res` (output layout) after the activation
 pub(crate) const MATMUL_TILED_WGSL: &str = include_str!("matmul_tiled.wgsl");
 
-/// vec4 variant for contiguous, 4-aligned operands (see the shader header).
 pub(crate) const MATMUL_TILED_VEC4_WGSL: &str = include_str!("matmul_tiled_vec4.wgsl");
 
-/// Whether the vec4 kernel applies: contiguous k in A and n in B, with every
-/// stride, size and batch offset 4-aligned.
 pub(crate) fn vec4_eligible(
     k: usize,
     n: usize,
@@ -53,7 +32,6 @@ pub(crate) fn vec4_eligible(
             .all(|s| s.is_multiple_of(4))
 }
 
-/// Packs the params block for `MATMUL_TILED_WGSL`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tiled_params(
     m: usize,
@@ -92,7 +70,6 @@ pub(crate) fn tiled_params(
     p
 }
 
-/// The tiled kernel handles at most 4 batch dims and one dispatch row of batches.
 pub(crate) fn tiled_dispatch(m: usize, n: usize, batch: usize) -> Option<[u32; 3]> {
     let gx = m.div_ceil(64);
     let gy = n.div_ceil(64);
@@ -107,8 +84,6 @@ mod tests {
     use crate::vision::onnx::types::{Activation, PlannedOpKind};
     use crate::vision::ops::test_util::{assert_gpu_matches_cpu_f16, one_op_graph, values_f16};
 
-    // f16-exact data throughout, so these hold to 1e-4 on the tensor-core path
-    // (`WGPU_BACKEND=vulkan` on NVIDIA) as well as on the f32 kernels.
     fn mm(in_shape: &[usize], w: &[usize], out: &[usize]) {
         let g = one_op_graph(
             PlannedOpKind::MatMul,
@@ -188,7 +163,6 @@ mod tests {
     fn tiled_matmul_matches_reference_with_batch_broadcast() {
         mm(&[2, 3, 70, 33], &[33, 66], &[2, 3, 70, 66]);
         mm(&[2, 3, 70, 33], &[1, 3, 33, 66], &[2, 3, 70, 66]);
-        // vec4 path with a broadcast batch dim
         mm(&[2, 6, 130, 64], &[1, 6, 64, 132], &[2, 6, 130, 132]);
     }
 

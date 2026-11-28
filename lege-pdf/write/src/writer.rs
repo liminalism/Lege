@@ -1,11 +1,4 @@
-//! DocumentWriter: write-on-arrival PDF assembly.
-//!
-//! `add_page` writes each artifact's objects to the sink the instant it is
-//! submitted (any order), recording the page object id by logical index;
-//! `finalize` writes the flat page tree, catalog, outline, metadata, xref, and
-//! trailer. Object numbering is arrival-order (varies run-to-run); page order
-//! and pixels do not. The async bounded-channel actor that drives this
-//! (replacing the `spawn_pdf_writer_actor` body) arrives in M3.
+//! Object numbering is arrival order and varies run to run; page order and pixels do not.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -29,7 +22,6 @@ use crate::text::{emit_glyph_layer, emit_text_layer};
 use crate::types::{ObjectId, ResourceName, Result, WriteError};
 use crate::xref::write_xref_and_trailer;
 
-/// Write-on-arrival PDF document assembler.
 pub struct DocumentWriter<W: Write> {
     sink: PdfSink<W>,
     pages_root: ObjectId,
@@ -40,27 +32,18 @@ pub struct DocumentWriter<W: Write> {
     meta: DocumentMeta,
     metadata_explicit: bool,
     embedded_font: Option<EmbeddedFont>,
-    /// Memoized Type0 font id (written on the first text-bearing page).
     font_id: Option<ObjectId>,
-    /// Memoized Helvetica fallback id.
     helvetica_id: Option<ObjectId>,
-    /// The glyph font programs, supplied before `finalize`. A document with
-    /// more shapes than one font's 16-bit id space holds carries several.
     glyph_fonts: Vec<EmbeddedFont>,
-    /// Reserved Type0 id per glyph font bank: allocated by the first page
-    /// that draws from that bank, written at finalization.
     glyph_font_ids: Vec<Option<ObjectId>>,
     bookmarks: Vec<OutlineItem>,
     lang: Option<String>,
-    /// Structure element names (`H1`, `P`, `Note`, `Figure`) in reading order.
     structure: Vec<String>,
     page_labels: Option<Vec<u8>>,
 }
 
 impl<W: Write> std::fmt::Debug for DocumentWriter<W> {
-    // Manual: `#[derive(Debug)]` would add a `where W: Debug` bound (from the
-    // `sink: PdfSink<W>` field) that constrains every call site, even though
-    // `PdfSink`'s own manual `Debug` impl doesn't actually need it.
+    // Manual: a derive would add a `W: Debug` bound to every call site.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DocumentWriter")
             .field("sink", &self.sink)
@@ -82,14 +65,10 @@ impl<W: Write> std::fmt::Debug for DocumentWriter<W> {
 }
 
 impl<W: Write> DocumentWriter<W> {
-    /// Create a writer using the default (PDF 1.7 image-only) profile.
     pub fn new(writer: W, total_pages: usize) -> Result<Self> {
         Self::with_profile(writer, total_pages, PdfProfile::default())
     }
 
-    /// Create a writer with an explicit conformance profile. The profile fixes
-    /// the file version, so it is chosen up front (the caller knows whether OCR
-    /// is enabled for the job).
     pub fn with_profile(writer: W, total_pages: usize, profile: PdfProfile) -> Result<Self> {
         let sink = PdfSink::new(writer, profile.version())?;
         let mut w = Self {
@@ -114,67 +93,50 @@ impl<W: Write> DocumentWriter<W> {
             structure: Vec::new(),
             page_labels: None,
         };
-        // Reserve the /Pages root so pages written on arrival can carry a valid
-        // /Parent.
+        // Reserved first so pages written on arrival can carry a valid /Parent.
         w.pages_root = w.sink.alloc_id();
         Ok(w)
     }
 
-    /// Provide the embedded OCR font (Lege's glyphless program + metrics).
     pub fn set_embedded_font(&mut self, font: EmbeddedFont) {
         self.embedded_font = Some(font);
     }
 
-    /// Provide the document-wide glyph font (visible raster-text glyphs). It
-    /// may arrive at any time before `finalize`, typically after the last page,
-    /// because the glyph set is only complete once every page has been seen.
-    /// Pages carrying a glyph layer reference its reserved object id; the
-    /// program itself is written at finalization.
+    // May arrive after the last page; the program is written at finalize.
     pub fn set_glyph_font(&mut self, font: EmbeddedFont) {
         self.set_glyph_fonts(vec![font]);
     }
 
-    /// Provide the glyph fonts, bank by bank (see
-    /// [`PreparedGlyphLayer::font`](crate::artifact::PreparedGlyphLayer)).
     pub fn set_glyph_fonts(&mut self, fonts: Vec<EmbeddedFont>) {
         self.glyph_fonts = fonts;
     }
 
-    /// Provide document metadata (dates, title, …). The profile is taken from
-    /// the constructor; this preserves it.
     pub fn set_metadata(&mut self, mut meta: DocumentMeta) {
         meta.profile = self.profile;
         self.meta = meta;
         self.metadata_explicit = true;
     }
 
-    /// Provide the outline (bookmark) tree, keyed by output page index.
     pub fn set_bookmarks(&mut self, bookmarks: Vec<OutlineItem>) {
         self.bookmarks = bookmarks;
     }
 
-    /// `/Lang` on the catalog.
     pub fn set_language(&mut self, lang: impl Into<String>) {
         self.lang = Some(lang.into());
     }
 
-    /// Structure element types written as a `/StructTreeRoot`.
     pub fn set_structure(&mut self, elements: Vec<String>) {
         self.structure = elements;
     }
 
-    /// Raw `/PageLabels` number-tree dictionary, including the outer `<< >>`.
     pub fn set_page_labels(&mut self, labels: Vec<u8>) {
         self.page_labels = Some(labels);
     }
 
-    /// Register a shared resource's bytes (e.g. JBIG2 globals) before any
-    /// artifact references it.
     pub fn register_shared(&mut self, id: SharedResourceId, bytes: Arc<[u8]>) {
         self.registry.register(id, bytes);
     }
 
-    /// Write one page's objects to the sink immediately, in arrival order.
     pub fn add_page(&mut self, artifact: &PdfPageArtifact) -> Result<()> {
         let mut xobjects = Vec::with_capacity(artifact.elements.len());
         let mut content = ContentWriter::new();
@@ -201,7 +163,6 @@ impl<W: Write> DocumentWriter<W> {
             content.restore();
         }
 
-        // Text layer: emit into the same content stream and select fonts.
         let mut fonts: Vec<(ResourceName, ObjectId)> = Vec::new();
         let has_text = artifact
             .text_layer
@@ -223,15 +184,12 @@ impl<W: Write> DocumentWriter<W> {
             self.saw_text = true;
         }
 
-        // Visible glyph text: reserve the document font id on first use; the
-        // program is written at finalize.
         let has_glyphs = artifact
             .glyph_layer
             .as_ref()
             .is_some_and(|gl| gl.lines.iter().any(|l| !l.items.is_empty()));
         if has_glyphs {
             let layer = artifact.glyph_layer.as_ref().unwrap();
-            // Every bank the page draws from: the layer's and any line's own.
             let mut banks = vec![layer.font];
             for line in layer.lines.iter() {
                 if let Some(bank) = line.font
@@ -247,8 +205,6 @@ impl<W: Write> DocumentWriter<W> {
             emit_glyph_layer(&mut content, layer);
         }
 
-        // Content stream: compress when it carries text (parity with the
-        // current writer), uncompressed for pure image pages.
         let content_bytes = content.into_bytes();
         let contents_id = self.sink.alloc_id();
         if has_text || has_glyphs {
@@ -286,8 +242,6 @@ impl<W: Write> DocumentWriter<W> {
         self.saw_text
     }
 
-    /// Finish the document: page tree, outline, metadata, catalog, xref,
-    /// trailer. Errors (listing gaps) if any logical page never arrived.
     pub fn finalize(mut self) -> Result<W> {
         for (bank, id) in self.glyph_font_ids.clone().into_iter().enumerate() {
             let Some(id) = id else {
@@ -348,9 +302,6 @@ impl<W: Write> DocumentWriter<W> {
         self.sink.finish()
     }
 
-    // --- internals ------------------------------------------------------
-
-    /// The object id of glyph font `bank`, reserved on first use.
     fn reserve_glyph_font_id(&mut self, bank: u16) -> ObjectId {
         let slot = usize::from(bank);
         if self.glyph_font_ids.len() <= slot {
@@ -388,7 +339,6 @@ impl<W: Write> DocumentWriter<W> {
     }
 }
 
-/// Deflate (zlib) a content stream.
 fn write_structure_tree<W: Write>(
     sink: &mut PdfSink<W>,
     slots: &crate::pages::WrittenPageSlots,
@@ -567,7 +517,6 @@ mod tests {
         font.cid_widths = Some(Arc::from(&[0u16, 500][..]));
         w.set_glyph_fonts(vec![font]);
         let bytes = w.finalize().unwrap();
-        // The content stream is compressed when it has text: inflate them all.
         let mut content = Vec::new();
         for (index, _) in bytes
             .windows(6)

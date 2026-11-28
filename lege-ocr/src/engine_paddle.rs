@@ -1,23 +1,7 @@
-//! PP-OCRv6 OCR engine over the lege-gpu wgpu runtime.
-//!
-//! Replaces Tesseract on Linux/macOS with a pure-Rust, GPU-accelerated pipeline:
-//! DBNet text detection → per-line recognition → CTC decode. No external native
-//! library, so it cross-compiles cleanly (the reason Tesseract is being dropped)
-//! and runs on the same wgpu device the rest of Lege already uses.
-//!
-//! The recognition model is multilingual (Latin + CJK via an 18k-glyph
-//! dictionary, umlauts included), so the `lang` argument is accepted but not
-//! used to pick a model.
-//!
-//! NOTE: only English has been validated end-to-end. German (ä/ö/ü/ß) is present
-//! in the dictionary and should work, but is unverified — it was only ever a test
-//! case for the language service, not a shipping requirement.
-//!
-//! The embedded assets are the PP-OCRv6 `small` tier, prepared for lege-vision
-//! by `lege-process/scripts/prepare_ppocr_models.py`. Stock Paddle exports do
-//! not load as-is; that script is the reproducible recipe, and
-//! `tests/model_generation_probe.rs` is how a candidate generation is checked
-//! before it is embedded.
+//! PP-OCRv6 over the lege-gpu wgpu runtime: no native library, so it cross-compiles (why Tesseract
+//! was dropped). The recognizer is multilingual, so `lang` is accepted but unused; only English is
+//! validated end-to-end. Assets are prepared by `lege-process/scripts/prepare_ppocr_models.py` (stock
+//! Paddle exports do not load); check a new generation with `tests/model_generation_probe.rs`.
 
 use anyhow::{Context, Result};
 use image::{GrayImage, RgbImage};
@@ -33,17 +17,12 @@ use std::time::{Duration, Instant};
 
 use crate::types::{OcrLineResult, OcrResult, OcrWord};
 
-/// Generation of the embedded assets. Selects the DB detection thresholds,
-/// which are not interchangeable between PP-OCR generations.
+// Selects the DB detection thresholds, which differ between PP-OCR generations.
 const EMBEDDED_GENERATION: lege_gpu::vision::PpOcrGeneration =
     lege_gpu::vision::PpOcrGeneration::V6;
 
-/// Embedded fp16 PP-OCRv6 small detection model (FLOAT16 initializers; the
-/// wgpu runtime upcasts to f32 on load).
 static EMBEDDED_DET: &[u8] = include_bytes!("../assets/ppocr-det.onnx");
-/// Embedded fp16 PP-OCRv6 small recognition model.
 static EMBEDDED_REC: &[u8] = include_bytes!("../assets/ppocr-rec.onnx");
-/// Embedded PP-OCRv6 character dictionary (18708 glyphs, one per line).
 static EMBEDDED_DICT: &str = include_str!("../assets/ppocr-dict.txt");
 
 struct PaddleOcrInner {
@@ -243,8 +222,6 @@ impl PaddleSpecialists {
         Ok(regions)
     }
 
-    /// Table structure of `crop`, or `None` without a table specialist or
-    /// when its tokens do not parse as a table.
     fn read_table(&self, crop: &GrayImage) -> Result<Option<SpecialistReading>> {
         let Some(recognizer) = &self.table else {
             return Ok(None);
@@ -264,8 +241,6 @@ impl PaddleSpecialists {
         )))
     }
 
-    /// LaTeX of the formula in `crop`, or `None` without a formula specialist
-    /// or when it reads nothing.
     fn read_formula(&self, crop: &GrayImage, display: bool) -> Result<Option<SpecialistReading>> {
         let Some(recognizer) = &self.formula else {
             return Ok(None);
@@ -283,8 +258,6 @@ impl PaddleSpecialists {
     }
 }
 
-/// A specialist's reading of one region: content, model name and recognition
-/// confidence.
 type SpecialistReading = (
     crate::backend::SpecialistContent,
     Option<String>,
@@ -383,20 +356,12 @@ fn clean_formula_tokens(tokens: &[String]) -> String {
         .collect()
 }
 
-/// PP-OCRv6 detection + recognition engine.
-///
-/// Clones share the parsed models and compiled-graph caches. This is important
-/// for the page-parallel callers: rebuilding the engine for every page would
-/// repeatedly parse both embedded models and discard every compiled width/size
-/// bucket after one use.
+// Clones share parsed models and compiled-graph caches: clone per page, never rebuild.
 #[derive(Clone)]
 pub struct PaddleOcrEngine {
     inner: Arc<PaddleOcrInner>,
 }
 
-/// Versioned, checksum-pinned external Paddle model pack. Lets a different
-/// generation or script coverage be installed without recompiling the CLI; the
-/// embedded assets are the PP-OCRv6 small tier.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PaddleModelPack {
     pub schema_version: u32,
@@ -453,7 +418,6 @@ fn default_specialist_scale() -> [f32; 3] {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelPackFile {
     pub path: PathBuf,
-    /// Lowercase BLAKE3 hex, optionally prefixed with `blake3:`.
     pub blake3: String,
 }
 
@@ -461,8 +425,6 @@ static SHARED_EMBEDDED_ENGINE: LazyLock<std::result::Result<PaddleOcrEngine, Str
     LazyLock::new(|| PaddleOcrEngine::from_embedded().map_err(|err| format!("{err:#}")));
 
 impl PaddleOcrEngine {
-    /// Build from the models embedded in the binary. This is the production
-    /// constructor — no external asset files are needed.
     pub fn from_embedded() -> Result<Self> {
         Self::new(EMBEDDED_DET, EMBEDDED_REC, EMBEDDED_DICT)
     }
@@ -473,8 +435,6 @@ impl PaddleOcrEngine {
         Self::new_with_scheduler(EMBEDDED_DET, EMBEDDED_REC, EMBEDDED_DICT, scheduler)
     }
 
-    /// Load `manifest.json` and verify every model asset before GPU graph
-    /// construction.
     pub fn from_model_pack(directory: &Path) -> Result<(Self, PaddleModelPack)> {
         Self::from_model_pack_with_scheduler(
             directory,
@@ -499,8 +459,6 @@ impl PaddleOcrEngine {
         ))
     }
 
-    /// Validate manifest schema, safe relative paths, and all BLAKE3 hashes
-    /// without compiling a GPU graph.
     pub fn verify_model_pack(directory: &Path) -> Result<PaddleModelPack> {
         let manifest_path = directory.join("manifest.json");
         let manifest: PaddleModelPack = serde_json::from_slice(
@@ -549,8 +507,6 @@ impl PaddleOcrEngine {
         Ok(manifest)
     }
 
-    /// Build from prepared det/rec model bytes and dictionary text (one glyph
-    /// per line). Suitable for `include_bytes!`-embedded assets.
     pub fn new(det_bytes: &[u8], rec_bytes: &[u8], dict_text: &str) -> Result<Self> {
         Self::new_with_scheduler(
             det_bytes,
@@ -591,8 +547,6 @@ impl PaddleOcrEngine {
         })
     }
 
-    /// Return a clone of the process-wide embedded engine. Parsed models and
-    /// lazily compiled graph buckets are retained across pages and OCR modes.
     pub fn shared_embedded() -> Result<Self> {
         match &*SHARED_EMBEDDED_ENGINE {
             Ok(engine) => Ok(engine.clone()),
@@ -604,9 +558,6 @@ impl PaddleOcrEngine {
         self.inner.recognizer_classes
     }
 
-    /// Verify that both embedded models can compile and execute on the selected
-    /// wgpu adapter. Called once before an OCR job starts so GPU/model failures
-    /// are reported to the user instead of producing a document with no text.
     pub fn preflight_embedded() -> Result<()> {
         let engine = Self::shared_embedded()?;
         let probe = GrayImage::from_pixel(32, 32, image::Luma([255]));
@@ -623,15 +574,10 @@ impl PaddleOcrEngine {
         Ok(())
     }
 
-    /// Recognize an already-segmented group of grayscale lines in fixed-shape
-    /// GPU batches. Results retain crop-local word geometry.
     pub fn recognize_gray_lines_batch(&self, lines: &[GrayImage]) -> Result<Vec<OcrLineResult>> {
         self.inner.recognition.recognize(lines.to_vec())
     }
 
-    /// Run DBNet only and return page-space text-line boxes. Used by layout
-    /// correction so DocLayout can stay authoritative for vertical bands
-    /// while OCR-det supplies the horizontal extent.
     pub fn detect_gray_boxes(&self, gray: &GrayImage) -> Result<Vec<TextBox>> {
         self.inner
             .detector
@@ -639,8 +585,6 @@ impl PaddleOcrEngine {
             .context("grayscale detection failed")
     }
 
-    /// Detect text lines on `rgb`, recognize each, and return per-line results
-    /// with page-global bboxes in column-aware reading order.
     fn ocr_rgb_linked(
         &self,
         detection_image: &RgbImage,
@@ -674,9 +618,6 @@ impl PaddleOcrEngine {
         Ok(Self::assemble_lines(crops, recognized))
     }
 
-    /// Grayscale-native page path. Detection generates the model's replicated
-    /// channels directly from luma, and only small recognized line crops are
-    /// converted to RGB.
     fn ocr_gray(&self, gray: &GrayImage) -> Result<Vec<OcrLineResult>> {
         self.ocr_gray_linked(gray, gray)
     }
@@ -760,17 +701,14 @@ impl PaddleOcrEngine {
                 .iter()
                 .map(|word| OcrWord {
                     text: word.text.clone(),
-                    // Crop-local; hOCR builder offsets by the line origin. Word y
-                    // spans the full line height (rec is line-level in y).
+                    // Crop-local; the hOCR builder offsets by the line origin. Word y spans the line height.
                     bbox_crop_local: [word.x0, 0, word.x1.min(w), h],
                     confidence: Some(word.confidence),
                 })
                 .collect();
             lines.push(OcrLineResult {
                 text: rec.text,
-                // Keep recognition evidence distinct from DBNet detection
-                // confidence. The latter remains useful for routing but must
-                // not masquerade as OCR certainty in hOCR.
+                // Recognition confidence, not DBNet detection confidence, goes into hOCR.
                 confidence: rec.confidence,
                 words,
                 bbox_highres: [x, y, x1, y1],
@@ -925,7 +863,6 @@ impl super::engine::OcrEngine for PaddleOcrEngine {
         _lang: &str,
     ) -> Option<OcrResult> {
         let bpp = super::engine::raw_image_bpp(data, width, height, is_binary)?;
-        // Uniform image → nothing to OCR (but not a failure).
         if data.iter().all(|&b| b == data[0]) {
             return Some(OcrResult {
                 hocr: String::new(),
@@ -933,8 +870,6 @@ impl super::engine::OcrEngine for PaddleOcrEngine {
             });
         }
 
-        // The detector normalizes to its own model size. Avoid first cloning an
-        // arbitrarily large source raster only to resize it during preprocessing.
         const MAX_INPUT_PIXELS: usize = 4_000_000;
         let pixels = width.checked_mul(height)?;
         let resized;
@@ -985,7 +920,6 @@ impl super::engine::OcrEngine for PaddleOcrEngine {
                 bbox_highres: bbox,
             });
         }
-        // The crop is already a single line — recognize directly, no detection.
         let mut results = self.inner.recognition.recognize(vec![image.clone()])?;
         Ok(results.pop().unwrap_or(OcrLineResult {
             text: String::new(),
@@ -1139,10 +1073,7 @@ mod tests {
         assert_eq!(clean_formula_tokens(&tokens), "x^2");
     }
 
-    /// `run_image` on a downscaled grayscale page (the shape the fast pipeline
-    /// feeds after cleaning) must recover text. Regression guard for the finding
-    /// that DBNet needs natural grayscale — a hard 1bpp mask yields nothing, so
-    /// the pipeline routes cleaned grayscale here, not the binarized mask.
+    // Regression: DBNet needs natural grayscale; a hard 1bpp mask yields no text.
     #[test]
     fn paddle_engine_run_image_gray() {
         let Some(page) = gpu_test_fixture() else {
@@ -1150,7 +1081,6 @@ mod tests {
         };
         let engine = PaddleOcrEngine::shared_embedded().expect("build embedded engine");
         let gray = image::open(page).unwrap().to_luma8();
-        // Downscale to the pipeline's ~1200px height.
         let nw = (gray.width() as f32 * 1200.0 / gray.height() as f32) as u32;
         let small = image::imageops::resize(&gray, nw, 1200, image::imageops::FilterType::Triangle);
         let gray_buf: Vec<u8> = small.pixels().map(|p| p.0[0]).collect();
@@ -1165,9 +1095,6 @@ mod tests {
             "grayscale run_image recovered too few lines: {lines}"
         );
 
-        // Run the identical shape again to exercise the production graph
-        // caches. This opt-in test doubles as a useful cold-vs-warm smoke
-        // benchmark without slowing the normal test suite.
         let warm_started = std::time::Instant::now();
         let warm = engine
             .run_image(&gray_buf, nw as usize, 1200, false, "eng")
@@ -1189,9 +1116,7 @@ mod tests {
         );
     }
 
-    /// Full page through the PaddleOcrEngine: detect → recognize → assemble.
-    /// Opt-in because it requires a real GPU. The release-gate script sets the
-    /// flag and rejects CPU/software wgpu adapters.
+    // Opt-in (needs a real GPU); the release-gate script sets the flag.
     #[test]
     fn paddle_engine_reads_page() {
         let Some(page) = gpu_test_fixture() else {
@@ -1232,8 +1157,6 @@ mod tests {
         );
     }
 
-    /// Draw a word box: blue top and bottom edges, red left and right edges,
-    /// clipped to the image.
     fn outline_word_box(rgb: &mut image::RgbImage, [x0, y0, x1, y1]: [u32; 4]) {
         for x in x0..x1.min(rgb.width()) {
             if y0 < rgb.height() {

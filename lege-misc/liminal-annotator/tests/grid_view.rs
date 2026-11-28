@@ -44,7 +44,6 @@ fn save(conn: &mut Connection, key: &str, status: ReviewStatus, anns: Vec<Annota
     .unwrap();
 }
 
-/// Six 200×300 pages: the page is 60,000 px², so 40% is 24,000.
 fn figure_project(path: &Path) -> Connection {
     let mut conn = database::open(path).unwrap();
     for i in 0..6 {
@@ -56,14 +55,12 @@ fn figure_project(path: &Path) -> Connection {
         .unwrap();
     }
     let todo = ReviewStatus::Opened;
-    // Exactly 40%: 120 × 200.
     save(
         &mut conn,
         "p0",
         todo,
         vec![ann("a", FIGURE, (40.0, 50.0, 160.0, 250.0))],
     );
-    // Just under: 119 × 200; a large text box does not count.
     save(
         &mut conn,
         "p1",
@@ -73,7 +70,6 @@ fn figure_project(path: &Path) -> Connection {
             ann("c", 0, (0.0, 0.0, 200.0, 300.0)),
         ],
     );
-    // A small figure and a large one: the largest decides.
     save(
         &mut conn,
         "p2",
@@ -83,16 +79,13 @@ fn figure_project(path: &Path) -> Connection {
             ann("e", FIGURE, (0.0, 0.0, 200.0, 290.0)),
         ],
     );
-    // The whole page.
     save(
         &mut conn,
         "p3",
         todo,
         vec![ann("f", FIGURE, (0.0, 0.0, 200.0, 300.0))],
     );
-    // No boxes at all.
     save(&mut conn, "p4", todo, vec![]);
-    // Large, but already reviewed.
     save(
         &mut conn,
         "p5",
@@ -137,7 +130,6 @@ fn large_figure_filter_takes_pages_at_the_threshold_and_leaves_those_under_it() 
     assert_eq!(keys(&conn, &at(0.39)), ["p0", "p1", "p2", "p3", "p5"]);
     assert_eq!(keys(&conn, &at(1.0)), ["p3"]);
     assert_eq!(keys(&conn, &at(0.0)), ["p0", "p1", "p2", "p3", "p5"]);
-    // Combined with the other options.
     let todo_only = PageFilter {
         figure_min: Some(0.4),
         statuses: vec![ReviewStatus::Unseen, ReviewStatus::Opened],
@@ -145,7 +137,6 @@ fn large_figure_filter_takes_pages_at_the_threshold_and_leaves_those_under_it() 
     };
     assert_eq!(keys(&conn, &todo_only), ["p0", "p2", "p3"]);
 
-    // The queue is the same rule on pages to do, and its count agrees.
     assert_eq!(
         large(&conn, 0.4),
         (vec!["p0".into(), "p2".into(), "p3".into()], 3)
@@ -157,8 +148,6 @@ fn large_figure_filter_takes_pages_at_the_threshold_and_leaves_those_under_it() 
     );
     assert!(at(0.4).describe().contains("figure 40%+"));
 
-    // Saving the page keeps the area: a figure cut down leaves the queue,
-    // one drawn bigger joins it.
     save(
         &mut conn,
         "p0",
@@ -173,8 +162,6 @@ fn large_figure_filter_takes_pages_at_the_threshold_and_leaves_those_under_it() 
     );
     assert_eq!(large(&conn, 0.4).0, ["p1", "p2", "p3"]);
 
-    // A project from before the column gets it on open, and a page saved by
-    // an older build (count and area out of step) is measured again.
     conn.execute_batch(
         "ALTER TABLE pages DROP COLUMN fig_area; DELETE FROM meta WHERE key = 'fig_area_checked_at';",
     )
@@ -188,8 +175,6 @@ fn large_figure_filter_takes_pages_at_the_threshold_and_leaves_those_under_it() 
     let conn = database::open(&path).unwrap();
     assert_eq!(large(&conn, 0.4).0, ["p1", "p2", "p3"]);
 }
-
-// --- the six-page view -------------------------------------------------------
 
 fn key(app: &mut AnnotatorApp, k: KeyInput, physical: &str, m: Modifiers) {
     app.on_key_event(&KeyEvent {
@@ -235,7 +220,6 @@ fn right_in_the_view_accepts_the_pages_to_do_and_leaves_the_rest() {
         let mut anns = database::annotations(&conn, &page(4)).unwrap();
         anns.push(ann("left", ABANDON, (100.0, 1200.0, 300.0, 1250.0)));
         save(&mut conn, &page(4), ReviewStatus::Unseen, anns);
-        // Page 1's image is gone.
         conn.execute(
             "UPDATE pages SET source_path = 'missing.jpg' WHERE page_key = ?1",
             [page(1)],
@@ -250,7 +234,6 @@ fn right_in_the_view_accepts_the_pages_to_do_and_leaves_the_rest() {
     screen.frame(&mut app);
     assert_eq!(app.grid_start(), Some(0));
 
-    // Page 6 opened from the view and left without accepting.
     press(&mut app, KeyInput::Character('6'), "Digit6");
     assert!(!app.grid_showing());
     assert_eq!(app.current_key(), Some(page(5).as_str()));
@@ -262,32 +245,28 @@ fn right_in_the_view_accepts_the_pages_to_do_and_leaves_the_rest() {
     let held: Vec<bool> = app.grid_pages().iter().map(|p| p.2).collect();
     assert_eq!(held, [false, false, false, false, false, true]);
 
-    // The first Right warns about page 5's abandon box and changes nothing.
     app.wait_for_image(Duration::from_secs(10));
     press(&mut app, KeyInput::Right, "ArrowRight");
     assert_eq!(app.grid_start(), Some(0));
     app.flush();
     assert_eq!(status(&f.project, &page(0)), ReviewStatus::Opened);
 
-    // The second accepts what is left and shows the next six.
     press(&mut app, KeyInput::Right, "ArrowRight");
     assert_eq!(app.grid_start(), Some(PER_VIEW));
     app.flush();
     let expected = [
-        ReviewStatus::Reviewed,       // opened when the app started: accepted
-        ReviewStatus::Unseen,         // image did not load: never reviewed
-        ReviewStatus::Reviewed,       // already reviewed
-        ReviewStatus::NeedsAttention, // flagged pages keep their flag
-        ReviewStatus::Unseen,         // abandon box left
-        ReviewStatus::Opened,         // opened from the view, not accepted
+        ReviewStatus::Reviewed,
+        ReviewStatus::Unseen,
+        ReviewStatus::Reviewed,
+        ReviewStatus::NeedsAttention,
+        ReviewStatus::Unseen,
+        ReviewStatus::Opened,
     ];
     for (i, want) in expected.iter().enumerate() {
         assert_eq!(status(&f.project, &page(i)), *want, "page {i}");
     }
-    // Nothing beyond the six was touched.
     assert_eq!(status(&f.project, &page(6)), ReviewStatus::Unseen);
 
-    // Shift+Right moves on without accepting; Left comes back.
     key(
         &mut app,
         KeyInput::Right,
@@ -304,7 +283,6 @@ fn right_in_the_view_accepts_the_pages_to_do_and_leaves_the_rest() {
     assert_eq!(status(&f.project, &page(12)), ReviewStatus::Unseen);
     assert_eq!(status(&f.project, &page(6)), ReviewStatus::Unseen);
 
-    // X marks the page under the pointer, and again gives back its status.
     app.wait_for_image(Duration::from_secs(10));
     screen.frame(&mut app);
     let c = app.grid_layout().unwrap().cells[1];
@@ -313,7 +291,6 @@ fn right_in_the_view_accepts_the_pages_to_do_and_leaves_the_rest() {
     letter(&mut app, 'x');
     app.flush();
     assert_eq!(status(&f.project, &page(7)), ReviewStatus::Excluded);
-    // An excluded page is not accepted by Right either.
     press(&mut app, KeyInput::End, "End");
     assert_eq!(app.grid_start(), Some(12));
     press(&mut app, KeyInput::Left, "ArrowLeft");
@@ -327,7 +304,6 @@ fn right_in_the_view_accepts_the_pages_to_do_and_leaves_the_rest() {
     app.shutdown();
 }
 
-/// Cells by position: three across, two down, none in the margins.
 fn assert_cells_are_found_by_position(l: &grid::Layout) {
     let centre = |i: usize| {
         let r = l.cells[i];
@@ -351,7 +327,6 @@ fn assert_cells_are_found_by_position(l: &grid::Layout) {
 fn a_click_opens_the_page_under_it_and_escape_returns_to_its_six() {
     assert_cells_are_found_by_position(&grid::layout(1500, 950, Scale::ONE, 22));
 
-    // In the app: the second group, a click on its fifth page.
     let f = common::fixture(14);
     let mut app = common::open_app(&f);
     let mut screen = common::Screen::new(1500, 950, 1.0);
@@ -377,7 +352,6 @@ fn a_click_opens_the_page_under_it_and_escape_returns_to_its_six() {
     screen.frame(&mut app);
     let layout = app.grid_layout().unwrap();
     assert_eq!(layout, grid::layout(1500, 950, Scale::ONE, layout.label_h));
-    // A click in the gap does nothing.
     let gap = (layout.cells[0].right() + 3, layout.cells[0].y + 40);
     app.on_cursor(gap.0 as f32, gap.1 as f32);
     app.on_mouse(MouseButton::Left, true);
@@ -394,13 +368,11 @@ fn a_click_opens_the_page_under_it_and_escape_returns_to_its_six() {
     app.wait_for_image(Duration::from_secs(10));
     screen.frame(&mut app);
 
-    // Escape clears a selection first; with none, it goes back.
     press(&mut app, KeyInput::Tab, "Tab");
     assert!(app.editor.selected.is_some());
     press(&mut app, KeyInput::Escape, "Escape");
     assert!(!app.grid_showing());
     assert!(app.editor.selected.is_none());
-    // An edit in the editor is saved as ever, and the view shows it.
     let n = app.doc.as_ref().unwrap().annotations.len();
     press(&mut app, KeyInput::Tab, "Tab");
     press(&mut app, KeyInput::Delete, "Delete");
@@ -422,7 +394,6 @@ fn a_click_opens_the_page_under_it_and_escape_returns_to_its_six() {
         n - 1
     );
     drop(conn);
-    // G there opens the page pointed at; G again comes back.
     let c = app.grid_layout().unwrap().cells[2];
     app.on_cursor((c.x + c.w / 2) as f32, (c.y + c.h / 2) as f32);
     screen.frame(&mut app);

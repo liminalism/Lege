@@ -1,7 +1,3 @@
-// params layout (16 x u32):
-//   [0] num_elems  [1] rank  [2] _pad  [3] _pad
-//   [4..9]  out_strides[0..5]
-//   [10..15] in_perm_strides[0..5]  (input_stride[perm[d]])
 pub(crate) const TRANSPOSE_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;

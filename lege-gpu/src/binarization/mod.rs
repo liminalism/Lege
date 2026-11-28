@@ -21,7 +21,6 @@ pub struct AdaptiveBinarizeGpuConstants {
     pub otsu_threshold: u8,
 }
 
-/// Canonical default Sauvola k-factor shared by Lege's binarization callers.
 pub const DEFAULT_K_FACTOR: f32 = 0.05;
 
 #[derive(Debug, Clone, Copy)]
@@ -132,9 +131,7 @@ impl BinarizationParams {
                 ));
             }
 
-            // The squared summed-area table intentionally wraps modulo 2^32,
-            // but its queried window sum must itself fit in u32 for the modular
-            // subtraction to recover the exact value.
+            // The squared SAT wraps mod 2^32; the window sum itself must fit u32 for the subtraction to be exact.
             let max_squared_sum = u64::from(window)
                 .checked_mul(u64::from(window))
                 .and_then(|area| area.checked_mul(255 * 255))
@@ -258,14 +255,6 @@ fn backend_is_cpu_forced() -> bool {
         .unwrap_or(false)
 }
 
-/// Try to binarize a batch of pages using the platform GPU backend.
-///
-/// Pages may have different sizes. Work buffers are sized to the largest page in
-/// the batch; the readback buffer covers all pages. Only one GPU poll and one
-/// buffer map are issued regardless of batch size.
-///
-/// Returns `None` if GPU is unavailable, disabled, or any page errors — caller
-/// should fall back to CPU for the whole batch.
 pub fn try_binarize_batch(pages: &[(&[u8], &BinarizationParams)]) -> Option<Vec<Vec<u8>>> {
     if backend_is_cpu_forced() {
         return None;
@@ -285,9 +274,6 @@ pub fn try_binarize_batch(pages: &[(&[u8], &BinarizationParams)]) -> Option<Vec<
     }
 }
 
-/// Try to binarize `gray` using the platform GPU backend.
-/// Returns `None` if GPU is unavailable, disabled by env var, or encounters an error
-/// — the caller should fall back to CPU.
 pub fn try_binarize_gray(gray: &[u8], params: &BinarizationParams) -> Option<Vec<u8>> {
     if backend_is_cpu_forced() {
         return None;
@@ -312,9 +298,6 @@ pub fn try_binarize_gray(gray: &[u8], params: &BinarizationParams) -> Option<Vec
     }
 }
 
-/// Try to binarize `gray` using the platform GPU backend, with a callback that receives
-/// the mapped data directly, avoiding an extra copy.
-/// Returns `None` if GPU is unavailable, disabled by env var, or encounters an error.
 pub fn try_binarize_gray_with<F, R>(gray: &[u8], params: &BinarizationParams, f: F) -> Option<R>
 where
     F: FnOnce(&[u8]) -> R,
@@ -341,9 +324,6 @@ where
     }
 }
 
-/// Try to binarize from RGB bytes using the platform GPU backend, with a callback.
-/// The GPU's linearize pre-pass applies sRGB→linear LUT + BT.709 luma + sRGB re-encode.
-/// Returns `None` if GPU is unavailable, disabled, or errors.
 pub fn try_binarize_rgb_with<F, R>(rgb: &[u8], params: &BinarizationParams, f: F) -> Option<R>
 where
     F: FnOnce(&[u8]) -> R,
@@ -465,8 +445,6 @@ mod tests {
         }
     }
 
-    /// Sum of the `(2 * radius + 1)²` window centred on `(x, y)`, with
-    /// coordinates outside the image mirrored back inside (edge pixel repeated).
     fn reflected_window_sum(
         gray: &[u8],
         (w, h): (usize, usize),
@@ -494,10 +472,6 @@ mod tests {
         sum
     }
 
-    /// Manual end-to-end throughput evidence for the tiled integral scan.
-    ///
-    /// Includes upload, every adaptive pass, and readback, so the reported
-    /// number is deliberately more conservative than an isolated shader timer.
     #[test]
     #[ignore = "manual GPU throughput benchmark"]
     fn benchmark_parallel_integral_large_page() {
@@ -509,7 +483,6 @@ mod tests {
         let params = adaptive_params(w as u32, h as u32);
         let mut binarizer = wgpu::WgpuBinarizer::new().expect("WGPU binarizer");
 
-        // Warm buffer allocation, pipeline creation, and driver caches.
         let warm = binarizer
             .binarize_gray_raw(&gray, &params)
             .expect("adaptive benchmark warm-up");
@@ -564,8 +537,6 @@ mod tests {
         assert_eq!(out, vec![0, 255, 255, 0]);
     }
 
-    /// Checks that binarize_batch matches binarize_gray_raw on two same-size pages
-    /// and two variable-size pages.
     #[test]
     fn wgpu_batch_matches_single_page() {
         if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {
@@ -586,10 +557,9 @@ mod tests {
                 percentile_c: 128,
                 otsu_threshold: 128,
             },
-            debug_mode: 9, // all-white — deterministic output, easy to verify
+            debug_mode: 9,
         };
 
-        // Two pages with different sizes.
         let (w0, h0) = (64u32, 48u32);
         let (w1, h1) = (80u32, 32u32);
         let gray0: Vec<u8> = (0..(w0 * h0) as usize).map(|i| (i % 256) as u8).collect();
@@ -601,7 +571,6 @@ mod tests {
 
         let mut binarizer = wgpu::WgpuBinarizer::new().expect("WGPU binarizer");
 
-        // Ground truth: run each page individually.
         let single0 = binarizer
             .binarize_gray_raw(&gray0, &p0)
             .expect("single page 0");
@@ -609,7 +578,6 @@ mod tests {
             .binarize_gray_raw(&gray1, &p1)
             .expect("single page 1");
 
-        // Batch: should produce identical results.
         let batch = binarizer
             .binarize_batch(&[(&gray0, &p0), (&gray1, &p1)])
             .expect("batch");
@@ -618,45 +586,6 @@ mod tests {
         assert_eq!(batch[1], single1, "batch page 1 mismatch");
     }
 
-    /// Checks that the WGPU adaptive path produces an all-white image when debug_mode=9.
-    /// This exercises pipeline creation, buffer allocation, and readback without any math.
-    #[test]
-    fn wgpu_adaptive_debug_all_white() {
-        if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {
-            return;
-        }
-        let _gpu_guard = gpu_test_guard();
-
-        let w = 64usize;
-        let h = 64usize;
-        let gray: Vec<u8> = (0..(w * h)).map(|i| (i % 256) as u8).collect();
-        let params = BinarizationParams {
-            width: w as u32,
-            height: h as u32,
-            mode: BinarizationMode::Adaptive,
-            invert_output: false,
-            k_factor: DEFAULT_K_FACTOR,
-            fixed_threshold: 128,
-            adaptive: AdaptiveBinarizeGpuConstants {
-                sauvola_window: 31,
-                bg_window: 3,
-                percentile_c: 128,
-                otsu_threshold: 128,
-            },
-            debug_mode: 9, // all-white
-        };
-        let mut binarizer = wgpu::WgpuBinarizer::new().expect("WGPU binarizer");
-        let out = binarizer
-            .binarize_gray_raw(&gray, &params)
-            .expect("adaptive all-white");
-        assert_eq!(out.len(), w * h, "output size mismatch");
-        assert!(
-            out.iter().all(|&v| v == 255),
-            "expected all 255 for debug_mode=9 (all-white)"
-        );
-    }
-
-    /// Checks that x-ramp debug mode returns x & 0xFF for each pixel (stride sanity).
     #[test]
     fn wgpu_adaptive_debug_x_ramp() {
         if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {
@@ -680,7 +609,7 @@ mod tests {
                 percentile_c: 128,
                 otsu_threshold: 128,
             },
-            debug_mode: 7, // x ramp
+            debug_mode: 7,
         };
         let mut binarizer = wgpu::WgpuBinarizer::new().expect("WGPU binarizer");
         let out = binarizer

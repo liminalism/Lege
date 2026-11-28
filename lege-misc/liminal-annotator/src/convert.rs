@@ -17,8 +17,6 @@ use crate::ui::{self, HUD_DIM, HUD_EDGE, HUD_TEXT, PANEL_BG, ROW_SELECTED, WARN}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Page,
-    /// Every page in the queue's scope (its book, set or split), whatever
-    /// the page's review status.
     Queue,
 }
 
@@ -40,15 +38,10 @@ enum Hit {
 
 pub struct ConvertDialog {
     pub scope: Scope,
-    /// Index into [`Region::ALL`].
     pub region: usize,
-    /// Per region: boxes on this page.
     pub page_counts: Vec<i64>,
-    /// Per region: (boxes, pages) in the queue's scope.
     pub queue_counts: Vec<(i64, i64)>,
-    /// What the queue scope is, for the label ("book=…").
     pub scope_label: String,
-    /// The last book-wide conversion not undone: (id, description, boxes).
     pub last_op: Option<(i64, String, i64)>,
     hits: Vec<(Rect, Hit)>,
     panel: Option<Rect>,
@@ -61,7 +54,6 @@ impl ConvertDialog {
         scope_label: String,
         last_op: Option<(i64, String, i64)>,
     ) -> ConvertDialog {
-        // Start where the work is: the page if it has abandon boxes.
         let scope = if page_counts.first().copied().unwrap_or(0) > 0 {
             Scope::Page
         } else {
@@ -83,7 +75,6 @@ impl ConvertDialog {
         Region::ALL[self.region.min(Region::ALL.len() - 1)]
     }
 
-    /// Boxes the conversion would change now.
     pub fn selected_boxes(&self) -> i64 {
         match self.scope {
             Scope::Page => self.page_counts.get(self.region).copied().unwrap_or(0),
@@ -91,8 +82,6 @@ impl ConvertDialog {
         }
     }
 
-    /// Navigation keys. Class keys are mapped by the caller (the editor's
-    /// hotkey table) and come back as a conversion.
     pub fn key(&mut self, ev: &KeyEvent) -> ConvertAction {
         if !ev.pressed {
             return ConvertAction::None;
@@ -146,7 +135,6 @@ impl ConvertDialog {
         })
     }
 
-    /// Whether a point is on the dialog (clicks elsewhere go to the page).
     pub fn contains(&self, x: i32, y: i32) -> bool {
         self.panel.is_some_and(|r| r.contains(x, y))
     }
@@ -174,7 +162,6 @@ impl ConvertDialog {
         let inner = panel.w - s.px(32);
         let mut y = panel.y + s.px(12);
         text.draw(p, "Convert abandon boxes", x, y, title, HUD_TEXT);
-        // Close button.
         let esc_w = text.measure("Esc", small);
         let cl = ui::button(
             p,
@@ -190,7 +177,6 @@ impl ConvertDialog {
         self.hits.push((cl, Hit::Close));
         y += text.line_height(title) + s.px(10);
 
-        // Scope tabs.
         let page_all = self.page_counts.first().copied().unwrap_or(0);
         let queue_all = self.queue_counts.first().map_or(0, |c| c.0);
         let tabs = [
@@ -223,7 +209,6 @@ impl ConvertDialog {
         }
         y += lh + s.px(20);
 
-        // Regions.
         for (i, region) in Region::ALL.iter().enumerate() {
             let r = Rect::new(x, y, inner, row_h);
             if i == self.region {
@@ -305,7 +290,6 @@ impl ConvertDialog {
     }
 }
 
-/// `abandon → caption` style summary of a conversion.
 pub fn describe(from: u8, to: u8) -> String {
     format!("{} to {}", class(from).name, class(to).name)
 }

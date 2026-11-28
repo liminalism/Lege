@@ -14,9 +14,6 @@ use serde_json::{Value, json};
 
 const RASTER_ONLY: FindingCode = FindingCode::new("page.raster_only");
 
-/// A complete, unremarkable set of facts, so these tests exercise the schema
-/// rules rather than the intake path. `pending` is empty on purpose: a report
-/// with sections outstanding cannot legitimately reach every disposition.
 fn facts() -> DocumentFacts {
     DocumentFacts {
         identity: FileIdentity {
@@ -93,10 +90,8 @@ fn json_spelling_is_the_contract() {
     );
     let json: Value = serde_json::to_value(&report).unwrap();
 
-    // Dispositions are the four named outcomes, screaming-snake in JSON.
     assert_eq!(json["disposition"], json!("NO_REVIEW_INDICATOR_FOUND"));
     assert_eq!(json["analysis_mode"], json!("structure_only"));
-    // No score, ever.
     assert!(json.get("score").is_none());
 
     let round_tripped: AuditReport = serde_json::from_value(json).unwrap();
@@ -160,7 +155,6 @@ fn a_problem_verdict_needs_findings_behind_it() {
     let report = report_over(AnalysisMode::Full, Disposition::IntegrityFailure, vec![]);
     assert!(report.validate().is_err());
 
-    // Finding nothing is always a legitimate outcome.
     let report = report_over(
         AnalysisMode::Full,
         Disposition::NoReviewIndicatorFound,

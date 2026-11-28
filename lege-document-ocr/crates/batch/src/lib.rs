@@ -160,7 +160,6 @@ impl JobStore {
     }
 }
 
-/// Durably replace a checkpoint without exposing a partially written JSON file.
 pub fn atomic_checkpoint(path: &Path, bytes: &[u8]) -> Result<(), BatchError> {
     let parent = path
         .parent()

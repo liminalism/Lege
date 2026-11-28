@@ -17,14 +17,8 @@ use crate::pipeline::source::PageSource;
 use crate::progress::ProgressTracker;
 use crate::{info_log, warn_log};
 
-/// Width the margin pass reduces every page to before analysis.
 pub(crate) const MARGIN_ANALYSIS_WIDTH: u32 = 640;
 
-/// Margin-pass workers: never more than the caller allows, and never more
-/// than the GPU pool can serve at once — jobs past the session count only
-/// queue full-resolution pages behind inference. Without a GPU pool there is
-/// no inference to wait for, so the caller's limit stands alone. In
-/// particular a GPU pool must not widen a user-selected limit.
 pub(crate) fn margin_analysis_concurrency(
     max_in_flight: usize,
     gpu_sessions: Option<usize>,
@@ -35,10 +29,6 @@ pub(crate) fn margin_analysis_concurrency(
     }
 }
 
-/// Size one margin-analysis job against the page-memory budget. The working
-/// set is the small analysis raster, but decode-then-resize sources still
-/// allocate the full native decode before the downscale, so the native size
-/// drives the charge there.
 fn estimate_margin_job_charge(
     source: &Arc<dyn PageSource>,
     page_index: usize,
@@ -53,9 +43,6 @@ fn estimate_margin_job_charge(
             })
         })
         .unwrap_or(960);
-    // The margin job works at analysis resolution; only decode-then-resize
-    // sources additionally allocate their native size. A directly-rendered
-    // source reports full render dims, which must not size this charge.
     let native_decode = if source.decodes_at_native_size() {
         native
     } else {
@@ -145,9 +132,6 @@ fn prepare_analysis_page(page_index: usize, original_image: RgbImage) -> Analysi
         .max(1.0) as u32;
     if original_image.width() == MARGIN_ANALYSIS_WIDTH && original_image.height() == analysis_height
     {
-        // Already at analysis resolution (a source that renders directly at
-        // the analysis size). Resizing would only burn CPU for the same
-        // pixels.
         return AnalysisPreparedPage {
             page_index,
             analysis_image: original_image,
@@ -183,8 +167,6 @@ fn prepare_analysis_page(page_index: usize, original_image: RgbImage) -> Analysi
     }
 }
 
-/// Content bounds from the pixels: the whole page's ink without detections,
-/// else only the ink no detection covers.
 fn margin_pixel_bounds(
     analysis_image: &RgbImage,
     detections: &[crate::engine::Detection],
@@ -261,9 +243,6 @@ fn build_margin_analysis_future(
     })
 }
 
-/// Analyze one page for the margin pass: admit it against the page-memory
-/// budget, load and shrink it, then detect its layout and pixel bounds. A
-/// page that fails to load is reported, not an error.
 async fn run_margin_analysis_job(
     source: Arc<dyn PageSource>,
     config: Arc<PipelineConfig>,
@@ -273,8 +252,6 @@ async fn run_margin_analysis_job(
     memory_budget_mb: usize,
     page_index: usize,
 ) -> Result<AnalysisJobResult> {
-    // Same byte governor as the page jobs: the analysis raster is
-    // small, but image sources still decode at native size first.
     let charge = estimate_margin_job_charge(&source, page_index, memory_budget_mb);
     if charge.oversized {
         crate::pipeline::source::note_oversized_page(page_index, &charge, memory_budget_mb);
@@ -372,10 +349,8 @@ pub(crate) async fn perform_document_margin_analysis(
     let page_end = page_range.end;
     while next_page < page_end || !pending.is_empty() {
         if cancellation.is_cancelled() {
-            // Drop the pending analysis futures, then wait for their already
-            // started blocking workers: dropping the futures alone does not
-            // stop a decode, prep, or inference worker mid-flight.
             drop(std::mem::take(&mut pending));
+            // Dropping the futures does not stop started blocking workers; wait for them to release their buffers.
             crate::runtime_stats::drain_blocking_workers_on_cancel("margin analysis").await;
             return Err(anyhow!("Margin analysis cancelled"));
         }
@@ -457,11 +432,6 @@ pub(crate) struct AdjustedMarginPage {
     pub detections: Vec<crate::engine::Detection>,
     pub correction: MarginCorrection,
     pub free_aspect_crop: bool,
-    /// True iff a CropAndResize page fell back to StandardizeAndCenter because
-    /// its safety bounds exceeded the document crop window. No production
-    /// caller consumes this today; it exists to let tests assert precisely
-    /// *why* a page centered instead of cropped, so it is gated to the test
-    /// build that reads it.
     #[cfg(test)]
     pub centered_exception: bool,
 }
@@ -484,12 +454,7 @@ fn scale_page_bounds(
     )
 }
 
-/// Ignore an oversized crop axis when its bounds also hug a page edge.
-///
-/// A detected header or scanner-edge shadow can span the full width/height and
-/// contaminate the per-page safety union. Treating that as genuine content
-/// switches the page to the larger centered fallback, which adds margins in a
-/// crop job. Interior oversized content remains protected by that fallback.
+// A full-span header or scanner shadow would force the centered fallback and add margin in a crop job: ignore oversized axes hugging a page edge.
 fn constrain_edge_spanning_crop_axes(
     safety: ContentBounds,
     template: ContentBounds,
@@ -538,9 +503,6 @@ fn constrain_edge_spanning_crop_axes(
     }
 }
 
-/// The bounds of a page in a crop job: the document crop window fitted around
-/// the page's content, or, when the content is larger than the window, the
-/// content itself and `true` (the page falls back to standardize-and-center).
 fn crop_window_for_page(
     safety_bounds: Option<ContentBounds>,
     scaled_crop: ContentBounds,
@@ -660,15 +622,9 @@ pub(crate) fn adjust_page_with_margin_analysis(
     let standard_dimensions =
         if analysis.effective_margin_setting == crate::margin::MarginSettings::CropAndResize {
             if effective_setting == crate::margin::MarginSettings::StandardizeAndCenter
+                // No fixed width: use the bounds' own aspect; letterboxing to the crop window would add margin, the opposite of cropping.
                 && config.target_width().is_none()
             {
-                // Fallback page inside a crop job (blank page, full-page image,
-                // or content larger than the document crop window). With no
-                // fixed output width the canvas aspect is free — letterboxing
-                // onto the crop-window aspect would ADD white margin around
-                // the page, the opposite of what cropping promises. Use the
-                // page's own bounds aspect so the scaled content fills the
-                // canvas edge-to-edge.
                 StandardPageDimensions {
                     width: bounds.width().max(1),
                     height: bounds.height().max(1),
@@ -870,12 +826,9 @@ mod tests {
 
     #[test]
     fn gpu_pool_never_widens_the_requested_limit() {
-        // One requested worker stays one worker even with two GPU sessions.
         assert_eq!(margin_analysis_concurrency(1, Some(2)), 1);
-        // Jobs past the session count would only queue behind inference.
         assert_eq!(margin_analysis_concurrency(4, Some(2)), 2);
         assert_eq!(margin_analysis_concurrency(4, Some(4)), 4);
-        // Without a GPU pool there is no inference to wait for.
         assert_eq!(margin_analysis_concurrency(4, None), 4);
         assert_eq!(margin_analysis_concurrency(1, None), 1);
     }
@@ -910,8 +863,6 @@ mod tests {
 
         let source: Arc<dyn PageSource> = Arc::new(NativeSource);
         let charge = estimate_margin_job_charge(&source, 0, 8192);
-        // The analysis raster is small, but the job still decodes ~137 MiB
-        // before the downscale.
         assert!(charge.estimated_mb > 137);
         assert!(!charge.oversized);
     }
@@ -943,7 +894,6 @@ mod tests {
 
         let source: Arc<dyn PageSource> = Arc::new(RenderedSource);
         let charge = estimate_margin_job_charge(&source, 0, 8192);
-        // Renders directly at 640 wide: full render dims must not size this.
         assert_eq!(charge.charged_work_pixels, 640 * 853);
         assert!(!charge.oversized);
     }

@@ -1,18 +1,6 @@
-//! Fuses the op chains PyTorch exports for transformer blocks into single steps:
-//!
-//! * LayerNorm: `ReduceMean → Sub → Pow(2) → ReduceMean → Add(eps) → Sqrt → Div
-//!   [→ Mul(gamma) → Add(beta)]` becomes one `LayerNorm`.
-//! * MatMul / Gemm epilogues become one `FusedMatMul`
-//!   (`act(alpha · a@b + bias) + residual`). Absorbed: scalar `Mul`s on either
-//!   input (attention's `q·s`, `k·s`); and on the output, scalar or per-column
-//!   constant `Mul`s (layer scale) and `Add`s (bias), a following `Split` whose
-//!   pieces each get a bias `Add` (fused QKV), the erf-GELU chain
-//!   `Div(√2) → Erf → Add(1) → Mul(x) → Mul(0.5)`, `Relu`, and a residual `Add`.
-//!   Reshapes between the product and an absorbed op are views and are dropped.
-//!
-//! A value is absorbed only when its producer is the sole reader and it is not
-//! a graph output. The fused op takes the slot of the last op it absorbs, so
-//! every input it reads (a residual included) is produced before it.
+//! Fuses PyTorch transformer op chains into `LayerNorm` and `FusedMatMul`. A value is absorbed only
+//! when its producer is its sole reader and it is not a graph output; the fused op takes the slot of
+//! the last op it absorbs, so every input it reads is produced before it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -60,7 +48,6 @@ struct Fuser<'a> {
     fresh: usize,
 }
 
-/// A matmul being grown into a `FusedMatMul`.
 struct Mm {
     a: String,
     b: String,
@@ -72,10 +59,8 @@ struct Mm {
     bias: Option<Vec<f32>>,
     residual: Option<(String, Vec<i64>)>,
     act: Activation,
-    /// The value the product currently writes and its shape.
     out: String,
     out_shape: Vec<i64>,
-    /// Slot the fused op will occupy.
     slot: usize,
 }
 
@@ -101,8 +86,6 @@ impl Fuser<'_> {
         self.ops.get(i)?.as_ref()
     }
 
-    /// The only op reading `value`, when it reads it once and `value` is not a
-    /// graph output.
     fn sole_reader(&self, value: &str) -> Option<usize> {
         if self.outputs.contains(value) {
             return None;
@@ -120,7 +103,6 @@ impl Fuser<'_> {
         self.constants.get(name)
     }
 
-    /// For a binary op reading `value`, the other operand if it is a constant.
     fn other_const(&self, op: &PlannedOp, value: &str) -> Option<Tensor> {
         if op.inputs.len() != 2 {
             return None;
@@ -156,8 +138,6 @@ impl Fuser<'_> {
     fn remove(&mut self, i: usize) {
         self.ops[i] = None;
     }
-
-    // ── LayerNorm ────────────────────────────────────────────────────────
 
     fn is_ln_start(&self, i: usize) -> bool {
         matches!(
@@ -310,8 +290,6 @@ impl Fuser<'_> {
         })
     }
 
-    // ── MatMul epilogues ─────────────────────────────────────────────────
-
     fn start_mm(&self, i: usize) -> Option<Mm> {
         let op = self.op(i)?;
         let shape_n = |b: &[i64], trans_b: bool| -> Option<usize> {
@@ -377,7 +355,6 @@ impl Fuser<'_> {
             return Ok(());
         };
         let mut removed = Vec::new();
-        // Scalar Muls feeding either operand.
         for which in [0, 1] {
             let v = if which == 0 { &mm.a } else { &mm.b };
             let Some(&p) = self.producer.get(v) else {
@@ -418,7 +395,6 @@ impl Fuser<'_> {
         self.emit(i, mm, &removed)
     }
 
-    /// Absorbs the next op after the product; returns the op slots removed.
     fn absorb_step(&mut self, mm: &mut Mm) -> Result<Option<Vec<usize>>> {
         let plain = mm.act == Activation::None && mm.residual.is_none();
         if plain && let Some(gelu) = self.match_gelu(&mm.out, &mm.out_shape) {
@@ -520,8 +496,6 @@ impl Fuser<'_> {
         Ok(Some(through))
     }
 
-    /// A scalar or per-last-axis constant as N column values, when applying it
-    /// does not broadcast the product to a larger shape.
     fn column_values(
         &self,
         c: &Tensor,
@@ -539,7 +513,6 @@ impl Fuser<'_> {
         axis_vector(c, rank, rank - 1, n)
     }
 
-    /// Multiplies column n of the (constant, 2-D) weight by `col[n]`.
     fn scale_columns(&mut self, mm: &mut Mm, col: &[f32]) -> Result<bool> {
         let Some(w) = self.constant(&mm.b).cloned() else {
             return Ok(false);
@@ -558,9 +531,6 @@ impl Fuser<'_> {
         Ok(true)
     }
 
-    /// `Split` on the last axis whose every piece feeds a constant bias `Add`:
-    /// the biases join the product's bias and the `Add`s disappear (the `Split`
-    /// now writes their outputs).
     fn absorb_split_biases(
         &mut self,
         mm: &mut Mm,
@@ -604,12 +574,9 @@ impl Fuser<'_> {
             self.ops[ai] = None;
         }
         self.index();
-        // The Split stays after the product and now writes the Adds' outputs.
         Ok(Some(removed))
     }
 
-    /// `Div(y, √2) → Erf → Add(1) → Mul(y, ·) → Mul(0.5)` (or `Mul(y, 1/√2)`
-    /// first); returns the chain's slots in order.
     fn match_gelu(&self, y: &str, y_shape: &[i64]) -> Option<Vec<usize>> {
         if self.outputs.contains(y) {
             return None;
@@ -712,7 +679,6 @@ impl Fuser<'_> {
     }
 }
 
-/// What follows the product, decided before any mutation.
 enum Next {
     Relu,
     ConstMul(Tensor),
@@ -732,8 +698,6 @@ struct LnMatch {
     tail: usize,
 }
 
-/// The values of a constant that broadcasts along `axis` only (all its other
-/// dims are 1 once right-aligned to `rank`), when it has `dim` of them.
 fn axis_vector(t: &Tensor, rank: usize, axis: usize, dim: usize) -> Option<Vec<f32>> {
     if t.shape.len() > rank || t.data.len() != dim {
         return None;
@@ -756,7 +720,6 @@ mod tests {
     use crate::vision::ops::test_util::{assert_gpu_matches_cpu_with, coop_gemm_active, values};
     use crate::vision::reference::Tensor;
 
-    /// Small graph builder: runtime input `x`, ops appended in order.
     struct B {
         ops: Vec<PlannedOp>,
         shapes: BTreeMap<String, Vec<i64>>,
@@ -822,9 +785,6 @@ mod tests {
         }
     }
 
-    /// One ViT block in PyTorch-export form: LN → QKV MatMul → Split → bias Adds
-    /// → attention with scaled q and k → Gemm → Reshape → layer scale → residual
-    /// → LN → Gemm → GELU → Gemm → layer scale → residual.
     fn vit_block(t: usize, d: usize, h: usize) -> PreparedGraph {
         let hd = d / h;
         let mut b = B::new(&[1, t, d]);
@@ -1079,8 +1039,7 @@ mod tests {
             .map(|(a, b)| (a - b).abs() / (1.0 + a.abs()))
             .fold(0.0f32, f32::max);
         assert!(worst < 1e-4, "fused CPU differs from unfused: {worst}");
-        // On the tensor-core path every GEMM rounds its operands to f16, and the
-        // block chains seven of them.
+        // The tensor-core path rounds every GEMM operand to f16 and this block chains seven GEMMs.
         let tol = if coop_gemm_active() { 2e-2 } else { 1e-4 };
         assert_gpu_matches_cpu_with(&fused, input, tol);
     }

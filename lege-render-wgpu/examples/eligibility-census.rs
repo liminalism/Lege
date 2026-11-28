@@ -1,11 +1,7 @@
-//! Deterministic sweep-result sample of experimental GPU page eligibility.
-//!
-//! This does not initialize WGPU. It compiles sampled pages, runs the exact
-//! static production classifier, and decode-confirms statically eligible
-//! pages through the CPU preparation seam.
-//!
-//! `cargo run --release -p pdf-render-wgpu --example eligibility-census -- results.csv 240 2 out.csv`
-//! `cargo run --release -p pdf-render-wgpu --example eligibility-census -- book.pdf 60 2 out.csv`
+//! Sample of GPU page eligibility without initializing WGPU: runs the production static classifier
+//! and decode-confirms eligible pages through the CPU preparation seam.
+//! `cargo run --release -p lege-render-wgpu --example eligibility-census -- results.csv 240 2 out.csv`
+//! `cargo run --release -p lege-render-wgpu --example eligibility-census -- book.pdf 60 2 out.csv`
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
@@ -35,8 +31,6 @@ struct Candidate {
     page: u32,
 }
 
-/// What decoding a statically eligible page through the CPU preparation seam
-/// showed.
 enum Prepared {
     Eligible {
         analytic_clip: bool,
@@ -46,7 +40,6 @@ enum Prepared {
     Failed(String),
 }
 
-/// Decode-confirm a statically eligible page.
 fn prepare_page(backend: &CpuBackend, request: &RenderRequest) -> Prepared {
     let page_bytes = request.output_size.width as u64 * request.output_size.height as u64 * 4;
     if page_bytes > CONSERVATIVE_STORAGE_BINDING_BYTES {
@@ -66,8 +59,6 @@ fn prepare_page(backend: &CpuBackend, request: &RenderRequest) -> Prepared {
     }
 }
 
-/// Whether every image of the page, and its opacity plane, samples within
-/// the GPU's box-filter footprint.
 fn footprints_within_box_limit(prepared: &PreparedRgbImagePage) -> bool {
     prepared.images.iter().all(|image| {
         image.footprint[0].is_finite()
@@ -83,7 +74,6 @@ fn footprints_within_box_limit(prepared: &PreparedRgbImagePage) -> bool {
     })
 }
 
-/// The CSV note of a decode-confirmed page.
 fn prepared_note(analytic_clip: bool, page_soft_mask: bool) -> String {
     match (analytic_clip, page_soft_mask) {
         (true, true) => "analytic-clip;page-soft-mask".to_owned(),

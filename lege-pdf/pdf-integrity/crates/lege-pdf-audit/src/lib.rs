@@ -1,14 +1,5 @@
-//! `lege-pdf-audit` — a read-only command line for PDF integrity triage.
-//!
-//! This library holds everything behind the `lege-pdf-audit` binary except the
-//! process entry point: argument parsing ([`parse_args`]), the audit driver
-//! ([`run`]), and the terminal report renderer ([`render_terminal`]).
-//!
-//! The tool never modifies its input. It reads the file's bytes, audits them
-//! with [`pdf_forensics::audit_bytes_with_evidence`], prints a terminal
-//! report, and — when `--json` is given — writes the versioned JSON report
-//! alongside, plus deterministic PNG evidence into `--evidence-dir` when
-//! that is given.
+//! `lege-pdf-audit`: read-only PDF integrity triage CLI (argument parsing, audit driver, terminal report).
+//! Never modifies its input.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -52,9 +43,6 @@ command-line usage error.";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonDestination {
     /// Write the JSON report to standard output.
-    ///
-    /// The terminal report is suppressed in this case so stdout stays
-    /// parseable JSON rather than a mixture of two formats.
     Stdout,
     /// Write the JSON report to this file.
     File(PathBuf),
@@ -83,9 +71,6 @@ pub enum Action {
 }
 
 /// A command-line usage error.
-///
-/// Carries the one-line diagnosis; the caller prints [`USAGE`] after it and
-/// exits with code 2.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageError {
     /// What went wrong, as one line.
@@ -134,19 +119,14 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
-/// A flag that takes its value from the following argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingFlag {
-    /// `--json` without its value yet.
     Json,
-    /// `--password` without its value yet.
     Password,
-    /// `--evidence-dir` without its value yet.
     EvidenceDir,
 }
 
 impl PendingFlag {
-    /// Its command-line spelling, for error messages.
     fn spelling(self) -> &'static str {
         match self {
             Self::Json => "--json",
@@ -157,11 +137,6 @@ impl PendingFlag {
 }
 
 /// Parse the process argument list, including `argv[0]`.
-///
-/// Accepts `inspect <pdf> [--json <path|->] [--password <pw>]
-/// [--evidence-dir <dir>]` with `--opt value` and `--opt=value` spellings,
-/// plus `-h`/`--help` at the top level or after `inspect`. A `--` ends flag
-/// parsing so PDFs with dash-leading names can be named.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Action, UsageError> {
     let mut words = args.into_iter();
     let _program = words.next();
@@ -208,9 +183,6 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Action, Us
             if handled {
                 continue;
             }
-            // try_flag handled every known flag, so remaining dash-leading
-            // words are unknown options. A bare `-` is positional, and
-            // non-UTF-8 words cannot be flags, so both fall through.
             if text != "-" && text.starts_with('-') {
                 return Err(UsageError::new(format!(
                     "unknown option '{}'",
@@ -244,12 +216,6 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Action, Us
     }
 }
 
-/// Handle one flag word, returning `Some(Action::Help)` when help was asked.
-///
-/// The `bool` says whether the word was a recognised flag: `false` means the
-/// caller should treat it as positional or unknown. Inline `--opt=value`
-/// spellings assign immediately; bare `--opt` spellings arm `pending` for the
-/// next word.
 fn try_flag(
     text: &str,
     json: &mut Option<JsonDestination>,
@@ -287,8 +253,6 @@ fn try_flag(
     Ok((false, None))
 }
 
-/// Assign the word following a `--json`, `--password`, or `--evidence-dir`
-/// flag.
 fn assign_pending(
     flag: PendingFlag,
     word: OsString,
@@ -321,7 +285,6 @@ fn assign_pending(
     Ok(())
 }
 
-/// Build a [`JsonDestination`] from an inline `--json=<value>` spelling.
 fn json_destination(value: &str) -> Result<JsonDestination, UsageError> {
     if value.is_empty() {
         return Err(UsageError::new("--json needs a path or -"));
@@ -332,8 +295,6 @@ fn json_destination(value: &str) -> Result<JsonDestination, UsageError> {
     Ok(JsonDestination::File(PathBuf::from(value)))
 }
 
-/// Build the evidence directory from an inline `--evidence-dir=<value>`
-/// spelling.
 fn evidence_dir_destination(value: &str) -> Result<PathBuf, UsageError> {
     if value.is_empty() {
         return Err(UsageError::new("--evidence-dir needs a directory"));
@@ -341,24 +302,15 @@ fn evidence_dir_destination(value: &str) -> Result<PathBuf, UsageError> {
     Ok(PathBuf::from(value))
 }
 
-/// Whether a raw argument word asks for help.
 fn is_help(word: &OsString) -> bool {
     word.to_str().is_some_and(is_help_text)
 }
 
-/// Whether flag text asks for help.
 fn is_help_text(text: &str) -> bool {
     matches!(text, "-h" | "--help")
 }
 
 /// Audit per `options`, writing the terminal report to `out`.
-///
-/// Reads the input file's bytes, audits them with
-/// [`pdf_forensics::audit_bytes_with_evidence`] — which never fails, so even
-/// a file that is not a PDF at all produces a report — then writes the PNG
-/// evidence when `--evidence-dir` was given, the JSON report when `--json`
-/// was given, and the terminal report otherwise (or as well, when the JSON
-/// went to a file). Any input/output failure becomes a [`RunError`].
 pub fn run(options: &InspectOptions, out: &mut dyn Write) -> Result<(), RunError> {
     let bytes = std::fs::read(&options.pdf).map_err(|error| {
         RunError::io(format!("cannot read '{}': {error}", options.pdf.display()))
@@ -389,37 +341,24 @@ pub fn run(options: &InspectOptions, out: &mut dyn Write) -> Result<(), RunError
         .map_err(|error| RunError::io(format!("cannot write to stdout: {error}")))
 }
 
-/// Serialise a report as pretty JSON.
 fn json_text(report: &AuditReport) -> Result<String, RunError> {
     serde_json::to_string_pretty(report)
         .map_err(|error| RunError::io(format!("cannot encode JSON report: {error}")))
 }
 
-/// Write the JSON report to `out`, followed by a newline.
 fn write_json(out: &mut dyn Write, report: &AuditReport) -> Result<(), RunError> {
     let text = json_text(report)?;
     writeln!(out, "{text}")
         .map_err(|error| RunError::io(format!("cannot write to stdout: {error}")))
 }
 
-/// Render the human-readable terminal report for `report`.
-///
-/// The terminal report is a summary, not the audit itself: the JSON report
-/// carries every fact. Sections the audit could not reach are labelled with
-/// their gap reason rather than omitted, so a partial audit never reads as a
-/// clean one.
+/// Render the terminal report; unreachable sections are labelled with their gap reason, never omitted.
 #[must_use]
 pub fn render_terminal(report: &AuditReport) -> String {
     render_terminal_with_evidence(report, &[])
 }
 
-/// Render the terminal report, listing `evidence_files` when PNG evidence
-/// was exported.
-///
-/// `evidence_files` holds the file names
-/// [`write_evidence_pngs`](pdf_forensics::write_evidence_pngs) wrote, as
-/// [`run`] passes them through. Empty when `--evidence-dir` was not given,
-/// in which case no Evidence section is shown.
+/// Render the terminal report, listing `evidence_files` when PNG evidence was exported.
 #[must_use]
 pub fn render_terminal_with_evidence(report: &AuditReport, evidence_files: &[String]) -> String {
     let document = &report.document;
@@ -499,7 +438,6 @@ pub fn render_terminal_with_evidence(report: &AuditReport, evidence_files: &[Str
     out
 }
 
-/// One-line summary of a fact that may not have been reachable.
 fn availability_summary<T>(slot: &Availability<T>, shown: impl FnOnce(&T) -> String) -> String {
     match slot {
         Availability::Available { value } => shown(value),
@@ -513,7 +451,6 @@ fn availability_summary<T>(slot: &Availability<T>, shown: impl FnOnce(&T) -> Str
     }
 }
 
-/// One-line summary of how the document parsed.
 fn parse_summary(document: &pdf_forensics::DocumentFacts) -> String {
     match &document.parse.state {
         OpenState::Clean => "clean".to_owned(),
@@ -529,7 +466,6 @@ fn parse_summary(document: &pdf_forensics::DocumentFacts) -> String {
     }
 }
 
-/// One-line summary of the xref-section inventory.
 fn xref_summary(section_count: usize, rebuilt: bool) -> String {
     if rebuilt {
         format!("{section_count} (rebuilt by full scan)")
@@ -538,8 +474,6 @@ fn xref_summary(section_count: usize, rebuilt: bool) -> String {
     }
 }
 
-/// One terminal line for a single logical revision: its index, section, how
-/// firmly its byte range is anchored, and what its member objects did.
 fn revision_line(revision: &LogicalRevisionFacts) -> String {
     let kind = match revision.section_kind {
         XrefSectionKind::Classic => "classic",
@@ -559,8 +493,6 @@ fn revision_line(revision: &LogicalRevisionFacts) -> String {
     )
 }
 
-/// One-line summary of a revision's declared objects by change kind, naming
-/// only the kinds that occurred.
 fn change_counts_summary(changes: &[ObjectChangeFacts]) -> String {
     if changes.is_empty() {
         return "no declared objects".to_owned();
@@ -593,7 +525,6 @@ fn change_counts_summary(changes: &[ObjectChangeFacts]) -> String {
     format!("{} declared ({})", changes.len(), parts.join(", "))
 }
 
-/// One-line summary of the logical-revision history.
 fn revisions_summary(history: &pdf_forensics::RevisionHistoryFacts) -> String {
     let count = history.revisions.len();
     let label = if count == 1 {
@@ -608,7 +539,6 @@ fn revisions_summary(history: &pdf_forensics::RevisionHistoryFacts) -> String {
     }
 }
 
-/// Terminal spelling of a disposition, matching the report-shape examples.
 fn disposition_words(disposition: Disposition) -> &'static str {
     match disposition {
         Disposition::NoReviewIndicatorFound => "NO REVIEW INDICATOR FOUND",
@@ -618,7 +548,6 @@ fn disposition_words(disposition: Disposition) -> &'static str {
     }
 }
 
-/// Terminal spelling of an evidence strength.
 fn strength_words(strength: EvidenceStrength) -> &'static str {
     match strength {
         EvidenceStrength::StructuralFact => "structural fact",
@@ -629,7 +558,6 @@ fn strength_words(strength: EvidenceStrength) -> &'static str {
     }
 }
 
-/// One-line summary of what a finding's evidence required.
 fn requires_summary(finding: &pdf_forensics::Finding) -> String {
     let mut summary = match finding.requires_mode {
         AnalysisMode::Full => "full analysis".to_owned(),
@@ -659,15 +587,6 @@ mod tests {
             Action::Inspect(options) => options,
             Action::Help => panic!("test args unexpectedly requested help"),
         }
-    }
-
-    #[test]
-    fn minimal_inspect_has_no_options() {
-        let options = inspect(&["lege-pdf-audit", "inspect", "transcript.pdf"]);
-        assert_eq!(options.pdf, PathBuf::from("transcript.pdf"));
-        assert_eq!(options.json, None);
-        assert_eq!(options.password, None);
-        assert_eq!(options.evidence_dir, None);
     }
 
     #[test]

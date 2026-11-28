@@ -9,7 +9,6 @@ use std::path::Path;
 pub struct Level {
     pub w: u32,
     pub h: u32,
-    /// `0x00RRGGBB`, row-major.
     pub px: Vec<u32>,
 }
 
@@ -57,8 +56,7 @@ fn halve(src: &Level) -> Level {
             let x0 = 2 * x;
             let x1 = (2 * x + 1).min(sw - 1);
             let (a, b, c, d) = (r0[x0], r0[x1], r1[x0], r1[x1]);
-            // Average the four pixels channel-wise with two lanes per add:
-            // red+blue in one word, green in another.
+            // Two lanes per add (red+blue, then green); +2 rounds the /4.
             let rb = (a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (d & 0xff00ff) + 0x020002;
             let g = (a & 0x00ff00) + (b & 0x00ff00) + (c & 0x00ff00) + (d & 0x00ff00) + 0x000200;
             *o = ((rb >> 2) & 0xff00ff) | ((g >> 2) & 0x00ff00);
@@ -87,7 +85,6 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<PageImage, String> {
     Ok(PageImage::from_level0(Level { w, h, px }))
 }
 
-/// A synthetic page (for benchmarks and tests): paper with text-like bars.
 pub fn synthetic_page(w: u32, h: u32, seed: u64) -> PageImage {
     let mut px = vec![0x00f4_efe4u32; (w * h) as usize];
     let mut s = seed | 1;
@@ -113,8 +110,6 @@ pub fn synthetic_page(w: u32, h: u32, seed: u64) -> PageImage {
     PageImage::from_level0(Level { w, h, px })
 }
 
-/// Ink one word of a synthetic page: the rectangle `xs` by `ys` of a
-/// `w`-pixel-wide raster.
 fn fill_bar(px: &mut [u32], w: u32, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>) {
     for yy in ys {
         for xx in xs.clone() {

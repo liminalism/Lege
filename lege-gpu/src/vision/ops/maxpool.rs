@@ -1,8 +1,3 @@
-// params (14 x u32):
-//   [0] num_elems  [1] channels  [2] hin  [3] win
-//   [4] hout  [5] wout  [6] kh  [7] kw
-//   [8] stride_h  [9] stride_w  [10] pad_top  [11] pad_left
-//   [12] dilation_h  [13] dilation_w
 pub(crate) const MAXPOOL2D_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -49,8 +44,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
-// Same params layout as MaxPool. count_include_pad=0: average over the count of
-// in-bounds window elements (matches the reference and ONNX default).
+// count_include_pad = 0: averages in-bounds elements only.
 pub(crate) const AVGPOOL2D_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;

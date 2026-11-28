@@ -1,13 +1,9 @@
-// config.rs
-// Pipeline configuration and related utilities
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
 
-// Import perf_log macro from the crate root
 #[allow(unused_imports)]
 use crate::perf_log;
 use image::RgbImage;
@@ -26,7 +22,6 @@ pub struct PageTask {
     pub total_pages: usize,
     pub pdf_bytes: Arc<[u8]>,
 }
-/// Detection results from inference worker
 #[derive(Debug, Clone)]
 pub struct InferenceResult {
     pub index: usize,
@@ -35,20 +30,17 @@ pub struct InferenceResult {
     pub detections: Vec<crate::engine::Detection>,
     pub text_layer: Option<String>,
     pub detections_are_page_space: bool,
-    // Legacy fields still used by margin mode
     pub original_width_pts: f32,
     pub original_height_pts: f32,
     pub has_no_detections: bool,
 }
 
-/// Batch of rendered pages for batch inference
 #[derive(Debug)]
 pub struct BatchRenderedData {
     pub pages: Vec<RenderedPageData>,
-    pub page_indices: Vec<usize>, // Track which page each item corresponds to
+    pub page_indices: Vec<usize>,
 }
 
-/// Batch of inference results
 #[derive(Debug)]
 pub struct BatchInferenceResult {
     pub results: Vec<InferenceResult>,
@@ -58,10 +50,10 @@ pub struct BatchInferenceResult {
 pub struct RenderedPageData {
     pub index: usize,
     pub high_res_image: Arc<RgbImage>,
-    pub inference_image: Arc<RgbImage>, // bounded layout-analysis surface for PP-DocLayout
+    pub inference_image: Arc<RgbImage>,
     pub layout_detection_enabled: bool,
-    pub original_width_pts: f32,  // Original PDF page width in points
-    pub original_height_pts: f32, // Original PDF page height in points
+    pub original_width_pts: f32,
+    pub original_height_pts: f32,
 }
 impl Default for PipelineConfig {
     fn default() -> Self {
@@ -71,7 +63,7 @@ impl Default for PipelineConfig {
         config.max_retries = 3;
         config.retry_delay_ms = 1000;
         config.batch_size = 2;
-        config.batch_timeout_ms = 2000; // Reduced from 5000ms for faster final batch processing
+        config.batch_timeout_ms = 2000;
         config
     }
 }
@@ -82,12 +74,7 @@ pub struct PageRange {
     pub end: usize,
 }
 
-/// Read a PDF file straight into its shared allocation. `std::fs::read` into
-/// a `Vec` and then `Arc::from` copies the whole file a second time (and the
-/// old memory-mapped arm copied it too); here the exact-size zero fill builds
-/// the `Arc` once and the file is read into it. A file that shrinks under us
-/// falls back to the plain read; one that grows is read up to its size at
-/// open, which is the same torn view either way.
+// Read once into an exact-size Arc: a Vec then Arc::from copies the whole file twice.
 pub fn read_pdf_file(path: &std::path::Path) -> std::io::Result<Arc<[u8]>> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
@@ -113,8 +100,6 @@ pub struct PageSelection {
 }
 
 pub struct ProcessingPipeline {
-    /// The one document session for the job: opened here to count pages and
-    /// handed to the output pipeline's page source, so the file is parsed once.
     document: Arc<exprim::RenderSession>,
     config: PipelineConfig,
     page_count: usize,
@@ -125,8 +110,6 @@ impl ProcessingPipeline {
         Self::from_shared_bytes(Arc::from(pdf_bytes.into_boxed_slice()), config)
     }
 
-    /// Open the document over bytes that are already in their shared
-    /// allocation (see [`read_pdf_file`]).
     pub fn from_shared_bytes(pdf_bytes: Arc<[u8]>, config: PipelineConfig) -> Result<Self> {
         let document = Arc::new(
             exprim::RenderSession::open(pdf_bytes, None)
@@ -148,7 +131,6 @@ impl ProcessingPipeline {
         self.page_count
     }
 
-    /// The job's document session, shared with the page source.
     pub fn document(&self) -> Arc<exprim::RenderSession> {
         Arc::clone(&self.document)
     }
@@ -170,14 +152,10 @@ impl ProcessingPipeline {
         let pipeline_start = Instant::now();
         crate::info_log!("Initializing processing pipeline...");
 
-        // Determine which pages to process
         let page_range = match &self.config.page_range {
             Some(range) => {
                 let start = range.start.saturating_sub(1);
                 let end = range.end.min(self.page_count);
-                // An out-of-document range must fail here: passing an inverted
-                // range (start > end) downstream underflows page arithmetic in
-                // release builds and aborts with a capacity-overflow panic.
                 if start >= end {
                     return Err(anyhow!(
                         "Requested page range {}-{} is outside the document ({} pages)",
@@ -197,10 +175,8 @@ impl ProcessingPipeline {
             .unwrap_or(self.page_count);
         crate::info_log!("Processing {} pages...", total_pages);
 
-        // Update progress to indicate pipeline start (new progress API)
         progress_tracker.update(crate::progress::ProcessingStatus::Initializing);
 
-        // Route to separate pipelines based on output format
         if self.config.text_format() == "epub" {
             crate::info_log!("Using EPUB pipeline");
             super::epub_pipeline::create_and_run_epub_pipeline(
@@ -214,7 +190,6 @@ impl ProcessingPipeline {
             )
             .await?;
         } else if self.config.text_format() == "djvu" {
-            // Use standalone DJVU pipeline (simplified tokio version)
             crate::info_log!("Using standalone DJVU pipeline");
             super::djvu_pipeline::create_and_run_djvu_pipeline(
                 Arc::clone(&self.document),
@@ -227,7 +202,6 @@ impl ProcessingPipeline {
             )
             .await?;
         } else {
-            // Use new tokio-based PDF pipeline for all PDF-based formats (jbig2, ccitt4, jpeg)
             crate::info_log!("Using new tokio-based PDF pipeline");
             create_and_run_pdf_tokio_pipeline(
                 Arc::clone(&self.document),
@@ -264,9 +238,6 @@ impl PageRange {
 
     pub fn parse(s: &str) -> Result<Self> {
         let trimmed = s.trim();
-        // A single page number is a one-page range. Help advertises `5` as a
-        // PAGE-RANGE form; requiring `5-5` made `lege book.pdf 5` and
-        // `lege book.pdf 195 2000` fail or process the whole book.
         if let Ok(page) = trimmed.parse::<usize>() {
             return Self::new(page, page);
         }
@@ -424,38 +395,18 @@ mod page_selection_tests {
     }
 }
 
-/// Smallest render height (pixels) used for `text_format = "truetyping"`
-/// unless the caller sets one explicitly. Glyph outlines are traced from this
-/// raster, so it is chosen for shape fidelity rather than for a screen.
 pub const GLYPHFONT_MIN_TARGET_HEIGHT: u32 = 2400;
 
-/// The text format whose printed text becomes an embedded per-book TrueType
-/// font. `glyphfont` was its name while it was being built and stays an
-/// accepted spelling of it, so scripted runs keep working.
 pub const TRUETYPING: &str = "truetyping";
 
-/// How body-text regions are rendered. Orthogonal to the output container
-/// (PDF vs DjVu, chosen by `text_format`) and to image-region handling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PageMode {
-    /// Bilevel: text is binarized (Sauvola/Otsu/fixed) and encoded as
-    /// JBIG2/CCITT4 (PDF) or JB2 (DjVu). The historical default.
     #[default]
     Binarized,
-    /// Grayscale clean + MRC: text is cleaned to a flat-white page, then split
-    /// into a JBIG2/JB2 ink-core mask painted over a JP2/IW44 grayscale
-    /// background, preserving antialiasing. Image regions stay JP2/IW44.
     Grayscale,
-    /// Preservation: the page keeps its own colour and tone. Nothing is
-    /// cleaned, stretched or converted to luma; a Sauvola ink mask is
-    /// encoded as JBIG2/JB2 over the page itself, ink whitened out, as an
-    /// RGB JP2/IW44 background. Image regions stay original colour.
     Preserved,
 }
 
-/// IW44 quality that "High quality" raises a DjVu to (the default is 75).
-/// On 16 pages of a scanned book it grows a grayscale DjVu by about 80 %,
-/// in line with what the option does to a PDF.
 pub const DJVU_HIGH_QUALITY_IW44: u8 = 92;
 
 #[derive(Clone, Debug)]
@@ -467,25 +418,15 @@ pub struct PipelineConfig {
     pub(crate) enable_ocr_hint: bool,
     pub(crate) target_height: u32,
     pub(crate) target_width: Option<u32>,
-    /// The height the caller asked for before glyph-font output raised
-    /// `target_height` to its working minimum; `None` when nothing was
-    /// raised or an explicit height came later. See
-    /// [`Self::glyph_background_subsample`].
     pub(crate) glyph_requested_height: Option<u32>,
-    /// Dithering for **layout image regions** only (not body text). Ignored when layout detection is off.
     pub(crate) image_region_dither_mode: ImageRegionDitherMode,
     pub(crate) binarization: BinarizationConfig,
     pub(crate) enable_ocr: bool,
-    /// Synthesize a navigable outline from layout title detections and text.
-    /// Source-provided outlines are preserved regardless of this setting.
     pub(crate) enable_auto_toc: bool,
     pub(crate) ocr_language: String,
     pub(crate) cover_format: CoverFormat,
     pub(crate) text_format: String,
     pub(crate) enable_layout_detection: bool,
-    /// Raster reflow: re-composes rendered page images into reflowed output
-    /// pages (see `crate::reflow`). Requires layout detection — region hints
-    /// drive reading order and reflow eligibility.
     pub(crate) enable_reflow: bool,
     pub(crate) heavy_sauvola_concurrency: usize,
     pub(crate) page_range: Option<PageRange>,
@@ -505,69 +446,30 @@ pub struct PipelineConfig {
     pub(crate) max_parallel_pages: Option<usize>,
     pub(crate) batch_size: usize,
     pub(crate) batch_timeout_ms: u64,
-    // Batching behavior knobs
     pub(crate) initial_single_pages: usize,
     pub(crate) max_inference_batch_size: Option<usize>,
     pub(crate) margin_settings: crate::margin::MarginSettings,
     pub(crate) crop_footnotes: bool,
     pub(crate) crop_free_aspect: bool,
-    // Rendering and inference sizes
     pub(crate) high_res_render_height: u32,
     pub(crate) inference_size: u32,
-    // Keep original image quality for detected image regions
     pub(crate) keep_original_images: bool,
-    // DjVu IW44 quality (0-100 scale, maps to slices)
     pub(crate) djvu_iw44_quality: u8,
-    /// Use the slow line-segmentation OCR pipeline instead of the fast region/tile path.
     pub(crate) slow_ocr: bool,
-    /// Body-text rendering mode (bilevel vs grayscale-clean/MRC).
     pub(crate) page_mode: PageMode,
-    /// MRC tuning (used when `page_mode` is `Grayscale` or `Preserved`).
-    /// JP2 quality for the grayscale background layer. Q45 preserves the
-    /// antialiasing halo of the subsampled background (see FINDINGS round 7).
     pub(crate) mrc_bg_quality: u8,
-    /// Box-downsample factor for the grayscale background layer.
-    /// 0 = resolution-aware auto (see `mrc_bg_subsample_for`): thin structures
-    /// (staff lines) smear when the background drops below ~full render
-    /// resolution at 1200px, while ×3 is fine at 2600px+.
     pub(crate) mrc_bg_subsample: u8,
-    /// Luma threshold (0-255) below which a cleaned pixel becomes an ink-mask
-    /// core. Applied to the CLEANED image (paper normalized to 255), so a
-    /// fixed value is stable across books. 180 makes the mask carry the same
-    /// stroke weight as fixed-180 binarization — the validated look — with
-    /// the background adding only the antialiasing skirt above it. Lower
-    /// values produce skeletal cores-only masks (thin, weak text); 0 = Otsu
-    /// adaptive (kept for experiments; splits within the text after halo
-    /// cleaning, so it under-selects).
     pub(crate) mrc_ink_threshold: u8,
-    /// Derive the MRC ink mask from the configured binarizer (adaptive Sauvola)
-    /// on the RAW render instead of thresholding the cleaned image. Fixed cuts
-    /// on the cleaned image have a hard ceiling on faint scans: the auto
-    /// contrast stretch maps weak ink near white, so thin staff lines break no
-    /// matter the threshold, while local-adaptive Sauvola keeps them contiguous
-    /// (measured 0.63 vs 0.30 staff-line continuity at threshold 230 on the
-    /// faintest customer songbook). The cleaned gray still supplies the JP2/IW44
-    /// background halo.
+    // Sauvola on the raw render keeps faint strokes contiguous (staff-line continuity 0.63 vs 0.30 fixed); the cleaned gray only supplies the halo.
     pub(crate) mrc_adaptive_mask: bool,
-    /// "Flatten page": flatten photographed pages of folder and ZIP input
-    /// before anything else sees them, with these settings. `None` is off.
-    /// A photographed spread becomes two pages.
     pub(crate) flatten: Option<crate::dewarp::Settings>,
-    /// Resolution multiplier applied to `target_height` when slow OCR is enabled,
-    /// determining the PDF render height ("render high, resize low"). The
-    /// high-res raster feeds OCR; the encode path is resized back down to
-    /// `target_height`. Clamped so the render height never exceeds
-    /// `MAX_SLOW_OCR_RENDER_HEIGHT`.
     pub(crate) slow_ocr_scale: f32,
 }
 
-/// Upper bound on the slow-OCR render height (pixels) to cap memory use.
 pub const MAX_SLOW_OCR_RENDER_HEIGHT: u32 = 6000;
 
 impl PipelineConfig {
     pub fn new() -> Result<Self> {
-        // A layout-free build does not embed the model or compile its runtime.
-        // In normal builds, an adjacent model overrides the embedded payload.
         let model_path = if cfg!(feature = "layout-detection") {
             runtime_asset_path_if_exists("layout.onnx")
                 .or_else(|| runtime_asset_path_if_exists("doclayout.onnx"))
@@ -579,10 +481,7 @@ impl PipelineConfig {
         let enable_layout_detection = cfg!(feature = "layout-detection");
         let config = Self {
             model_path,
-            // Keep marginal but valid scanned illustrations. The shipped
-            // model scores some full-page engravings around 0.36-0.42; the
-            // substantive-text overlap guard removes the harmful text-column
-            // false positives downstream.
+            // Low on purpose: the model scores some full-page engravings 0.36-0.42; a text-overlap guard downstream removes text-column false positives.
             confidence_threshold: 0.35,
             nms_threshold: 0.5,
             output_dpi: 300,
@@ -618,25 +517,22 @@ impl PipelineConfig {
             batch_size: 15,
             batch_timeout_ms: 2000,
             initial_single_pages: 15,
-            max_inference_batch_size: Some(16), // Dynamic batching: greedy up to 16 images
+            max_inference_batch_size: Some(16),
             margin_settings: crate::margin::MarginSettings::None,
             crop_footnotes: false,
             crop_free_aspect: false,
             high_res_render_height: 1200,
-            // 640 misses large, low-contrast scanned illustrations (including
-            // Structures.pdf page 195). 800 retains the model's image label
-            // while remaining substantially cheaper than 1024 inference.
+            // 640 missed large low-contrast scanned illustrations (Structures.pdf p195); 800 keeps them and is much cheaper than 1024.
             inference_size: 800,
             keep_original_images: true,
-            djvu_iw44_quality: 75, // Default to good quality
+            djvu_iw44_quality: 75,
             slow_ocr: false,
             page_mode: PageMode::Binarized,
-            // 45 preserved the antialiasing halo on 290-dpi text but artifacts
-            // structured content (sheet music) at lower render resolutions;
-            // 55 gives headroom (user floor: at least 50).
+            // 45 kept the antialiasing halo at 290 dpi but artifacted sheet music at lower render sizes; user floor is 50.
             mrc_bg_quality: 55,
-            mrc_bg_subsample: 0,    // auto (content-aware)
-            mrc_ink_threshold: 180, // matches the validated fixed-180 stroke weight
+            mrc_bg_subsample: 0,
+            // Applied to the cleaned image (paper=255); 180 matches the validated stroke weight, lower gives skeletal masks, 0 (Otsu) under-selects.
+            mrc_ink_threshold: 180,
             mrc_adaptive_mask: false,
             flatten: None,
             slow_ocr_scale: 2.5,
@@ -652,8 +548,6 @@ impl PipelineConfig {
         cfg.set_image_format(CoverFormat::Jpeg);
         cfg.set_target_height(1200)?;
         cfg.set_high_res_render_height(1200)?;
-        // Simple mode: keep figure regions as encoded originals (cover format, default JPEG)
-        // unless the user passes `--dither` / `--halftone` (handled in main).
         cfg.set_dither_images(false);
         cfg.validate()?;
         Ok(cfg)
@@ -711,7 +605,6 @@ impl PipelineConfig {
         Ok(())
     }
 
-    // Getters
     pub fn model_path(&self) -> &str {
         &self.model_path
     }
@@ -772,29 +665,18 @@ impl PipelineConfig {
     pub fn set_page_mode(&mut self, mode: PageMode) {
         self.page_mode = mode;
     }
-    /// True when body text should use the grayscale-clean / MRC path.
     pub fn is_grayscale_mode(&self) -> bool {
         self.page_mode == PageMode::Grayscale
     }
-    /// True in preservation mode: MRC layering over the page's own colour,
-    /// with no grey cleaning.
     pub fn is_preserve_mode(&self) -> bool {
         self.page_mode == PageMode::Preserved
     }
-    /// True when the page is written as MRC layers (a continuous-tone
-    /// background under an ink stencil): grayscale and preservation mode.
     pub fn is_mrc_mode(&self) -> bool {
         matches!(self.page_mode, PageMode::Grayscale | PageMode::Preserved)
     }
     pub fn mrc_bg_quality(&self) -> u8 {
         self.mrc_bg_quality
     }
-    /// Explicit background subsample factor, or `None` for resolution-aware
-    /// auto (×1 below 1800px render height, ×2 below 2400px, ×3 above). The
-    /// background layer holds the ~1px-per-1200px antialiasing ring around
-    /// the threshold-180 mask; subsampling past the render's ring width
-    /// averages it into white and the output degenerates to pure bilevel.
-    /// Validated on buddhasahibs at 1200px: ×3 left a 99.8%-white background.
     pub fn mrc_bg_subsample_override(&self) -> Option<usize> {
         if self.mrc_bg_subsample != 0 {
             Some(self.mrc_bg_subsample as usize)
@@ -820,7 +702,6 @@ impl PipelineConfig {
     pub fn set_mrc_bg_quality(&mut self, q: u8) {
         self.mrc_bg_quality = q.clamp(1, 100);
     }
-    /// 0 = resolution-aware auto; 1-12 = explicit factor.
     pub fn set_mrc_bg_subsample(&mut self, s: u8) {
         self.mrc_bg_subsample = s.min(12);
     }
@@ -834,11 +715,8 @@ impl PipelineConfig {
             self.enable_layout_detection
         }
     }
-    /// Raster reflow is only active while layout detection is actually
-    /// available — it is gated at CLI parse time, but `invert_input` (or a
-    /// missing model) can disable layout detection afterward, so re-derive
-    /// the effective state here rather than trusting the stored flag alone.
     pub fn enable_reflow(&self) -> bool {
+        // Re-derived: invert_input or a missing model can disable layout after CLI parsing.
         self.enable_reflow && self.enable_layout_detection()
     }
     pub fn heavy_sauvola_concurrency(&self) -> usize {
@@ -937,11 +815,6 @@ impl PipelineConfig {
     pub fn keep_original_images(&self) -> bool {
         self.keep_original_images
     }
-    /// IW44 quality of DjVu picture and background layers. "High quality"
-    /// raises it to at least [`DJVU_HIGH_QUALITY_IW44`]: until 2026-11-14 the
-    /// option changed nothing in a DjVu (the PDF encoders read it, the DjVu
-    /// path only read this number), so the same 16 pages came out byte for
-    /// byte the same with it on or off.
     pub fn djvu_iw44_quality(&self) -> u8 {
         if self.high_quality_output {
             self.djvu_iw44_quality.max(DJVU_HIGH_QUALITY_IW44)
@@ -957,9 +830,6 @@ impl PipelineConfig {
         self.slow_ocr_scale
     }
 
-    /// Height (pixels) the PDF source should render at. When slow OCR is enabled
-    /// this is `target_height * slow_ocr_scale` (clamped), so a high-resolution
-    /// raster is available for recognition; otherwise it equals `target_height`.
     pub fn source_render_height(&self) -> u32 {
         if self.slow_ocr_enabled() && self.slow_ocr_scale > 1.0 {
             let scaled = (self.target_height as f32 * self.slow_ocr_scale).round() as u32;
@@ -971,9 +841,6 @@ impl PipelineConfig {
         }
     }
 
-    /// Width (pixels) the PDF source should render at, scaled in proportion to
-    /// `source_render_height`. `None` derives width from the page
-    /// aspect ratio (mirrors `target_width`).
     pub fn source_render_width(&self) -> Option<u32> {
         let render_h = self.source_render_height();
         match self.target_width {
@@ -984,9 +851,7 @@ impl PipelineConfig {
         }
     }
 
-    // Setters
     pub fn set_text_format(&mut self, format: &str) -> Result<()> {
-        // `glyphfont` was the name this format was built under.
         let format = if format == "glyphfont" {
             TRUETYPING
         } else {
@@ -995,15 +860,9 @@ impl PipelineConfig {
         match format {
             "jbig2" | "ccitt4" | "jpeg" | "djvu" | "epub" | TRUETYPING => {
                 self.text_format = format.to_string();
-                // EPUB is a text-only reflowable format: it needs the slow,
-                // structured OCR path and has no image-encoding stage.
                 if format == "epub" {
                     self.set_slow_ocr(true);
                 }
-                // Truetyping is resolution independent on the reader, so the
-                // source raster is chosen for outline fidelity rather than for
-                // a screen; the requested height is kept for the background.
-                // Leaving truetyping gives that height back.
                 if format == TRUETYPING {
                     self.raise_render_height_for_truetyping();
                 } else {
@@ -1042,17 +901,11 @@ impl PipelineConfig {
         Ok(())
     }
 
-    /// Box-downsample factor that takes a raster rendered at the glyph-font
-    /// working height back to the height the caller asked for. Glyph-font
-    /// output raises the render height for clean glyph shapes; the
-    /// continuous-tone background gains nothing from that and costs four
-    /// times as much to encode, so it is encoded at the requested
-    /// resolution (never below it). 1 when nothing was raised.
-    /// The height the caller asked for, when truetyping is rendering above it.
     pub fn glyph_requested_height(&self) -> Option<u32> {
         self.glyph_requested_height
     }
 
+    // Takes the raised truetyping render back to the requested height: the background gains nothing from the extra pixels and costs ~4x to encode.
     pub fn glyph_background_subsample(&self) -> usize {
         match self.glyph_requested_height {
             Some(requested) if requested > 0 && self.target_height > requested => {
@@ -1084,12 +937,6 @@ impl PipelineConfig {
         Ok(())
     }
 
-    /// Truetyping traces its outlines from the rendered page, so the page is
-    /// rendered at least [`GLYPHFONT_MIN_TARGET_HEIGHT`] tall whatever height
-    /// was asked for; the asked-for height is remembered and the background
-    /// comes back down to it at encode time (see
-    /// [`Self::glyph_background_subsample`]). Order-independent: it applies
-    /// whether the format or the height was set first.
     fn raise_render_height_for_truetyping(&mut self) {
         if self.text_format != TRUETYPING || self.target_height >= GLYPHFONT_MIN_TARGET_HEIGHT {
             return;
@@ -1097,9 +944,6 @@ impl PipelineConfig {
         self.set_truetyping_working_height(GLYPHFONT_MIN_TARGET_HEIGHT);
     }
 
-    /// Give back the height the caller asked for once truetyping is no
-    /// longer the format: the working height existed only for tracing
-    /// outlines (see [`Self::raise_render_height_for_truetyping`]).
     fn restore_requested_height(&mut self) {
         let Some(requested) = self.glyph_requested_height.take() else {
             return;
@@ -1112,8 +956,6 @@ impl PipelineConfig {
         self.target_height = requested;
     }
 
-    /// Set the height the page is rendered at while keeping the caller's own
-    /// height as the background's (see [`Self::glyph_background_subsample`]).
     fn set_truetyping_working_height(&mut self, working: u32) {
         let requested = self.glyph_requested_height.unwrap_or(self.target_height);
         if working <= requested {
@@ -1159,8 +1001,6 @@ impl PipelineConfig {
     pub fn set_enable_layout_detection(&mut self, enable: bool) {
         self.enable_layout_detection = enable && cfg!(feature = "layout-detection");
     }
-    /// Enable raster reflow. Has no effect unless layout detection is also
-    /// enabled — see [`PipelineConfig::enable_reflow`].
     pub fn set_enable_reflow(&mut self, enable: bool) {
         self.enable_reflow = enable;
     }
@@ -1170,8 +1010,6 @@ impl PipelineConfig {
             self.enable_ocr = cfg!(feature = "ocr");
         }
     }
-    /// Set the slow-OCR render-resolution multiplier. Values <= 1.0 disable the
-    /// high-resolution render (OCR then runs at `target_height`).
     pub fn set_slow_ocr_scale(&mut self, scale: f32) {
         if scale.is_finite() && scale >= 1.0 {
             self.slow_ocr_scale = scale;
@@ -1237,10 +1075,6 @@ impl PipelineConfig {
     pub fn set_jbig2_mode(&mut self, mode: Jbig2Mode) {
         self.jbig2_mode = mode;
     }
-    /// Turn symbol substitution on or off. On means the unifying mode: a
-    /// plain symbol dictionary already risks a wrong match, and unification
-    /// is what pays for that risk in bytes. Off is the bit-exact generic
-    /// region, and the default.
     pub fn set_jbig2_symbol_mode(&mut self, symbol_mode: bool) {
         self.jbig2_mode = if symbol_mode {
             Jbig2Mode::SymUnify
@@ -1306,7 +1140,6 @@ impl PipelineConfig {
     }
 }
 
-// Runtime asset path utilities
 pub fn runtime_search_directories() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
 

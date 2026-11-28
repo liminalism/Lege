@@ -1,21 +1,7 @@
-//! Projects made from a folder: point the annotator at a dataset folder and
-//! it creates `annotator.db` inside it, imports what it finds, and imports
-//! only what is new when the folder grows.
-//!
-//! Three layouts are recognised, in this order:
-//!
-//! 1. **Teacher pool** (`layout-detection` dataset v2): `teachers_raw.jsonl`
-//!    beside `images/<book>/pNNNN.jpg`. Each row holds one page's
-//!    PP-DocLayout-L (`paddle`) and DocLayout-YOLO (`yolo`) detections in
-//!    rendered-image pixels. One teacher pre-fills the editable layer, the
-//!    other becomes a prediction layer for the comparison overlay (`C`).
-//!    YOLO's `abandon` boxes keep their own holding class
-//!    ([`ABANDON`]) until a reviewer converts them. `books.jsonl` supplies
-//!    each book's split and `image_pages.jsonl` its review tier, when present.
-//! 2. **COCO data directory** (dataset v1): `annotations/*.json`, image paths
-//!    relative to the folder. Each file becomes a set.
-//! 3. **Image folders**: every folder of `.jpg`/`.png` pages below the root is
-//!    a book, imported without boxes.
+//! Folder projects: `annotator.db` is created inside the folder and a rescan imports only what is new.
+//! Layouts, tried in order: teacher pool (`teachers_raw.jsonl` + `images/<book>/pNNNN.jpg`, one teacher
+//! pre-fills the editable layer, the other is a prediction layer; YOLO `abandon` keeps `ABANDON` until
+//! converted), COCO `annotations/*.json` (one set per file), then plain image folders (one book each).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -31,23 +17,18 @@ use super::import_coco::{ImportOptions, import_coco};
 use crate::annotation::geometry::Box2;
 use crate::annotation::labels::{ABANDON, NUM_CLASSES};
 
-/// The project file a folder's project lives in.
 pub const PROJECT_FILE: &str = "annotator.db";
 
-/// Model names of the two teachers' prediction layers.
 pub const YOLO_MODEL: &str = "doclayout-yolo";
 pub const PADDLE_MODEL: &str = "pp-doclayout-l";
 
-/// Pages of one book are ordered by `seq = book ordinal × BOOK_STRIDE + page index`.
+// seq = book ordinal × BOOK_STRIDE + page index.
 const BOOK_STRIDE: i64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prefill {
-    /// DocLayout-YOLO fills the editable layer (its `abandon` boxes included).
     Yolo,
-    /// PP-DocLayout-L fills the editable layer.
     Paddle,
-    /// Nothing is pre-filled; both teachers are prediction layers.
     Empty,
 }
 
@@ -73,14 +54,9 @@ impl Prefill {
 #[derive(Clone, Debug)]
 pub struct FolderOptions {
     pub prefill: Prefill,
-    /// Lowest teacher score pre-filled into the editable layer.
     pub prefill_min_score: f64,
-    /// Lowest score kept in a teacher's prediction layer.
     pub layer_min_score: f64,
-    /// A YOLO `abandon` box takes the label of the PP-DocLayout-L box that
-    /// overlaps it best, at this PP score or more...
     pub resolve_min_score: f64,
-    /// ...and this IoU or more. Unmatched boxes stay `abandon`.
     pub resolve_iou: f64,
 }
 
@@ -90,8 +66,7 @@ impl Default for FolderOptions {
             prefill: Prefill::Yolo,
             prefill_min_score: 0.30,
             layer_min_score: 0.30,
-            // 97.5% of the pool's abandon boxes resolve; 0.15 is the PP
-            // threshold of the v1 synthesis.
+            // 97.5% of the pool's abandon boxes resolve; 0.15 is the PP threshold of the v1 synthesis.
             resolve_min_score: 0.15,
             resolve_iou: 0.3,
         }
@@ -115,7 +90,6 @@ impl FolderKind {
     }
 }
 
-/// What a folder holds.
 pub fn detect(root: &Path) -> Result<FolderKind, String> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
@@ -144,7 +118,6 @@ pub fn detect(root: &Path) -> Result<FolderKind, String> {
     Ok(FolderKind::Images)
 }
 
-/// The project for `path`: a `.db` file itself, or a folder's `annotator.db`.
 pub fn project_for(path: &Path) -> PathBuf {
     if path.is_dir() {
         path.join(PROJECT_FILE)
@@ -153,8 +126,6 @@ pub fn project_for(path: &Path) -> PathBuf {
     }
 }
 
-/// Delete a project that was just created and whose first import failed,
-/// so a folder that holds no dataset is left as it was.
 pub fn remove_project(project: &Path) {
     for suffix in ["", "-wal", "-shm"] {
         let mut name = project.as_os_str().to_owned();
@@ -163,7 +134,6 @@ pub fn remove_project(project: &Path) {
     }
 }
 
-/// The dataset folder a project was made from, if it was made from one.
 pub fn project_root(conn: &Connection) -> Option<PathBuf> {
     meta_get(conn, "folder_root")
         .ok()
@@ -186,8 +156,6 @@ fn stamp(path: &Path) -> String {
     }
 }
 
-/// Whether the folder changed since the project last read it (a cheap
-/// check: the size and time of the detection file).
 pub fn needs_sync(conn: &Connection) -> bool {
     let Some(root) = project_root(conn) else {
         return false;
@@ -210,8 +178,6 @@ pub struct FolderReport {
     pub books_added: usize,
     pub boxes: usize,
     pub abandon_boxes: usize,
-    /// YOLO `abandon` boxes that took PP-DocLayout-L's label (at import, or
-    /// in the one-time pass over an older project).
     pub abandon_resolved: usize,
     pub predictions: usize,
     pub warnings: Vec<String>,
@@ -238,12 +204,8 @@ impl std::fmt::Display for FolderReport {
     }
 }
 
-/// Progress of a running import: a stage name and `done` of `total` units.
 pub type ProgressFn<'a> = dyn FnMut(&str, u64, u64) + 'a;
 
-/// Create or update the project at `root/annotator.db` (or `project` when
-/// given) from the folder. Pages already in the project are left alone, so
-/// this is also the rescan.
 pub fn sync_folder(
     conn: &mut Connection,
     root: &Path,
@@ -251,8 +213,7 @@ pub fn sync_folder(
     progress: &mut ProgressFn<'_>,
 ) -> Result<FolderReport, String> {
     let root = std::path::absolute(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    // A prefill choice is fixed when the project is created, so later
-    // rescans fill new books the same way.
+    // Fixed at project creation so rescans fill new books the same way.
     let opts = match meta_get(conn, "folder_prefill")?.and_then(|p| Prefill::parse(&p)) {
         Some(p) => FolderOptions {
             prefill: p,
@@ -268,8 +229,6 @@ pub fn sync_folder(
                 .query_row("SELECT EXISTS (SELECT 1 FROM pages)", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
             let mut r = import_teachers(conn, &root, jsonl, &opts, progress)?;
-            // A project imported now resolved its abandon boxes on the way in;
-            // only one imported before needs the pass.
             if opts.prefill == Prefill::Yolo
                 && had_pages
                 && meta_get(conn, "abandon_resolved")?.is_none()
@@ -294,9 +253,7 @@ pub fn sync_folder(
     Ok(report)
 }
 
-// --- teacher pool --------------------------------------------------------------
-
-/// `[class, score, x0, y0, x1, y1]`
+// (class, score, x0, y0, x1, y1)
 type Det = (String, f64, f64, f64, f64, f64);
 
 #[derive(Deserialize)]
@@ -310,10 +267,8 @@ struct TeacherRow {
     yolo: Vec<Det>,
 }
 
-/// A teacher's class names to book classes.
 type ClassMap = fn(&str) -> Option<u8>;
 
-/// A teacher's detections in a row, and its class map.
 fn teacher<'a>(row: &'a TeacherRow, model: &str) -> (&'a [Det], ClassMap) {
     if model == YOLO_MODEL {
         (&row.yolo, yolo_class)
@@ -322,7 +277,7 @@ fn teacher<'a>(row: &'a TeacherRow, model: &str) -> (&'a [Det], ClassMap) {
     }
 }
 
-/// `prep/common.py` `YOLO_TO_BOOK`, with `abandon` kept as the holding class.
+// Mirrors prep/common.py YOLO_TO_BOOK / PP_TO_BOOK (abandon kept as the holding class).
 fn yolo_class(name: &str) -> Option<u8> {
     Some(match name {
         "plain text" | "table_footnote" => 0,
@@ -336,7 +291,6 @@ fn yolo_class(name: &str) -> Option<u8> {
     })
 }
 
-/// `prep/common.py` `PP_TO_BOOK`.
 fn paddle_class(name: &str) -> Option<u8> {
     Some(match name {
         "text" | "abstract" | "algorithm" => 0,
@@ -362,12 +316,9 @@ struct Mapped {
     score: f64,
     bbox: Box2,
     fine: String,
-    /// For a YOLO `abandon` box: the PP-DocLayout-L label it took
-    /// (fine class, score).
     resolved: Option<(String, f64)>,
 }
 
-/// The PP-DocLayout-L detection (already mapped) that best overlaps `b`.
 fn best_overlap<'a>(b: &Box2, pp: &'a [Mapped], min_iou: f64) -> Option<&'a Mapped> {
     pp.iter()
         .map(|p| (b.iou(&p.bbox), p))
@@ -376,8 +327,6 @@ fn best_overlap<'a>(b: &Box2, pp: &'a [Mapped], min_iou: f64) -> Option<&'a Mapp
         .map(|(_, p)| p)
 }
 
-/// Give each `abandon` box in `boxes` the label of the PP box covering the
-/// same region. Returns how many were resolved.
 fn resolve_abandon(boxes: &mut [Mapped], pp: &[Mapped], min_iou: f64) -> usize {
     let mut n = 0;
     for m in boxes.iter_mut().filter(|m| m.class_id == ABANDON) {
@@ -390,9 +339,7 @@ fn resolve_abandon(boxes: &mut [Mapped], pp: &[Mapped], min_iou: f64) -> usize {
     n
 }
 
-/// Map a teacher's detections into book classes above `min`, clamped to the
-/// page, highest score first, with near-duplicates (IoU 0.8 or more, any
-/// class) suppressed: PP-DocLayout-L scores one region under several classes.
+// Highest score first; IoU >= 0.8 duplicates of any class dropped (PP scores one region under several classes).
 fn map_dets(dets: &[Det], map: ClassMap, min: f64, w: f64, h: f64) -> Vec<Mapped> {
     let mut v: Vec<Mapped> = dets
         .iter()
@@ -419,7 +366,6 @@ fn map_dets(dets: &[Det], map: ClassMap, min: f64, w: f64, h: f64) -> Vec<Mapped
     keep
 }
 
-/// `book_X_p0003` → (`book_X`, `p0003`, 3).
 fn split_image_id(id: &str) -> (String, String, Option<i64>) {
     match id.rsplit_once('_') {
         Some((book, stem)) if !book.is_empty() => {
@@ -430,7 +376,6 @@ fn split_image_id(id: &str) -> (String, String, Option<i64>) {
     }
 }
 
-/// `books.jsonl`: book id → split (the last row per book wins).
 fn read_splits(root: &Path) -> HashMap<String, String> {
     let mut out = HashMap::new();
     let Ok(f) = std::fs::File::open(root.join("books.jsonl")) else {
@@ -450,7 +395,6 @@ fn read_splits(root: &Path) -> HashMap<String, String> {
     out
 }
 
-/// `image_pages.jsonl`: image id → (queue reason, priority).
 fn read_tiers(root: &Path) -> HashMap<String, (String, f64)> {
     let mut out = HashMap::new();
     let Ok(f) = std::fs::File::open(root.join("image_pages.jsonl")) else {
@@ -506,7 +450,6 @@ fn import_teachers(
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())?
     };
-    // Book ordinals: books already in the project keep theirs.
     let mut ordinals: HashMap<String, i64> = HashMap::new();
     {
         let mut st = conn
@@ -539,8 +482,6 @@ fn import_teachers(
     let mut seen: HashSet<String> = HashSet::new();
     let mut lineno = 0usize;
     'outer: loop {
-        // One transaction per 2,000 pages: a stopped import keeps what it
-        // committed and the rescan carries on from there.
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut ins_page = tx
             .prepare_cached(
@@ -662,7 +603,7 @@ fn import_teachers(
                 let n = prefill.iter().filter(|m| m.class_id as usize == c).count();
                 counts.push(rusqlite::types::Value::Integer(n as i64));
             }
-            // The largest figure box, as `database::FIG_AREA_SET` keeps it.
+            // Largest figure box, same rule as database::FIG_AREA_SET.
             let fig_area = prefill
                 .iter()
                 .filter(|m| m.class_id == crate::annotation::labels::FIGURE)
@@ -723,8 +664,6 @@ fn import_teachers(
     Ok(report)
 }
 
-/// Insert the prefill boxes of one page, from `model`, as both its annotations
-/// and its imported annotations.
 fn insert_prefill(
     ins_ann: &mut rusqlite::Statement<'_>,
     ins_imp: &mut rusqlite::Statement<'_>,
@@ -766,7 +705,6 @@ fn insert_prefill(
     Ok(())
 }
 
-/// Insert one teacher's detections of a page as the prediction layer `model`.
 fn insert_layer(
     ins_pred: &mut rusqlite::Statement<'_>,
     row: &TeacherRow,
@@ -795,14 +733,9 @@ fn insert_layer(
     Ok(())
 }
 
-/// Progress stage of `resolve_existing_abandon`.
 const RELABEL_STAGE: &str = "Labelling abandon boxes from PP-DocLayout-L";
 
-/// Projects imported before abandon boxes took PP-DocLayout-L's label: every
-/// box still `abandon` gets the label of the PP box covering the same region,
-/// read again from `teachers_raw.jsonl` (the project keeps only PP boxes at
-/// 0.30 or more). One logged bulk change, so Shift+A, U undoes it; boxes a
-/// reviewer already converted are not `abandon` and are left alone.
+// Old projects only: re-read PP boxes from teachers_raw.jsonl (the project keeps only >= 0.30) as one logged, undoable bulk change; reviewer-converted boxes untouched.
 fn resolve_existing_abandon(
     conn: &mut Connection,
     jsonl: &Path,
@@ -836,8 +769,6 @@ fn resolve_existing_abandon(
     Ok(n)
 }
 
-/// Read `teachers_raw.jsonl` through and, for each `abandon` box on `pages`,
-/// the change to the label of the PP-DocLayout-L box covering the same region.
 fn abandon_relabels(
     conn: &Connection,
     reader: &mut BufReader<std::fs::File>,
@@ -901,8 +832,6 @@ fn abandon_relabels(
     Ok(changes)
 }
 
-// --- COCO data directory --------------------------------------------------------
-
 fn import_coco_dir(
     conn: &mut Connection,
     root: &Path,
@@ -953,8 +882,6 @@ fn import_coco_dir(
     Ok(report)
 }
 
-// --- plain image folders ----------------------------------------------------------
-
 fn is_image(p: &Path) -> bool {
     p.extension().is_some_and(|x| {
         let x = x.to_string_lossy().to_ascii_lowercase();
@@ -962,8 +889,6 @@ fn is_image(p: &Path) -> bool {
     })
 }
 
-/// Folders holding images, depth first, skipping hidden folders and the
-/// project's own exports.
 fn image_dirs(root: &Path) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -981,7 +906,6 @@ fn image_dirs(root: &Path) -> Vec<(PathBuf, Vec<PathBuf>)> {
                 Ok(t) if t.is_dir() && !name.starts_with('.') && name != "exports" => {
                     subdirs.push(p);
                 }
-                // Hidden folders and the project's exports.
                 Ok(t) if t.is_dir() => {}
                 Ok(_) if is_image(&p) => images.push(p),
                 _ => {}
@@ -1029,8 +953,6 @@ fn import_image_folders(
     Ok(report)
 }
 
-/// Insert the pages of every image folder not yet in the project, one book
-/// per folder.
 fn insert_image_pages(
     tx: &rusqlite::Transaction<'_>,
     root: &Path,

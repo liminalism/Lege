@@ -1,7 +1,3 @@
-// Fixed-threshold single-pass shader (mode == 0).
-// Source is packed u32: 4 pixels per word, little-endian bytes.
-// Destination is u32-per-pixel (0 or 255); packed down by adaptive_pack_output.wgsl.
-
 struct BinarizeParams {
     width: u32,
     height: u32,
@@ -27,8 +23,8 @@ struct BinarizeParams {
 }
 
 @group(0) @binding(0) var<uniform> params: BinarizeParams;
-@group(0) @binding(1) var<storage, read>       src_pixels: array<u32>; // 1 u32 per pixel (sRGB gray from linearize pass)
-@group(0) @binding(2) var<storage, read_write> dst_pixels: array<u32>; // 1 u32 per pixel (0 or 255)
+@group(0) @binding(1) var<storage, read>       src_pixels: array<u32>;
+@group(0) @binding(2) var<storage, read_write> dst_pixels: array<u32>;
 
 fn load_pixel(idx: u32) -> u32 {
     return src_pixels[idx] & 255u;

@@ -22,16 +22,14 @@ pub fn pick(
     screen: Point,
     slop: f64,
 ) -> Option<Hit> {
-    // 1. Selected box handles.
+    // Priority: selected-box handles, then the closest edge anywhere (ties to the smaller box), then the smallest interior.
     if let Some(hit) = selected_corner(annotations, selected, view, screen, slop) {
         return Some(hit);
     }
-    // 2. Closest edge anywhere; 3. smallest interior.
-    let mut best_edge: Option<(f64, f64, usize, Handle)> = None; // (dist, area, idx, handle)
+    let mut best_edge: Option<(f64, f64, usize, Handle)> = None;
     let mut best_inner: Option<(f64, usize)> = None;
     for (i, a) in annotations.iter().enumerate() {
         let b = view.box_to_screen(a.bbox);
-        // Cheap reject.
         if screen.x < b.x0 - slop
             || screen.x > b.x1 + slop
             || screen.y < b.y0 - slop
@@ -44,7 +42,6 @@ pub fn pick(
                 let area = b.area();
                 let better = match best_edge {
                     None => true,
-                    // Ties (shared edges) go to the smaller box.
                     Some((bd, ba, _, _)) => d < bd - 1e-9 || ((d - bd).abs() <= 1e-9 && area < ba),
                 };
                 if better {
@@ -72,7 +69,6 @@ pub fn pick(
     })
 }
 
-/// The corner handle of the selected box under the pointer, if any.
 fn selected_corner(
     annotations: &[Annotation],
     selected: Option<&str>,

@@ -3,8 +3,6 @@ use std::sync::Arc;
 
 pub use exprim::{NativeTextWord, OwnedBookmarkNode};
 
-/// Configuration retained at the Lege process boundary so callers can select
-/// an exact output width without depending on renderer-internal request types.
 #[derive(Clone, Debug)]
 pub struct RasterConfig {
     pub render_forms: bool,
@@ -20,7 +18,6 @@ impl Default for RasterConfig {
     }
 }
 
-/// Rendered page result consumed by the processing pipelines.
 #[derive(Debug, Clone)]
 pub struct RgbPage {
     pub width: u32,
@@ -30,8 +27,6 @@ pub struct RgbPage {
     pub original_height_pts: f32,
 }
 
-/// Lege's single PDF renderer. One document session is shared by raster,
-/// geometry, outline, and native-text consumers for the lifetime of a job.
 pub struct PdfRenderer {
     document: Arc<exprim::RenderSession>,
     raster_config: RasterConfig,
@@ -46,9 +41,6 @@ impl PdfRenderer {
         Ok(Self::from_session(document, raster_config))
     }
 
-    /// Wrap a session that is already open. The processing pipeline opens the
-    /// document once to count pages and hands that session on, so the file is
-    /// parsed (xref walk, page tree) a single time per job.
     pub fn from_session(document: Arc<exprim::RenderSession>, raster_config: RasterConfig) -> Self {
         Self {
             document,
@@ -110,7 +102,6 @@ impl PdfRenderer {
     }
 }
 
-/// Count pages through the same document reader used by the render pipeline.
 pub fn count_pdf_pages_from_bytes(pdf_bytes: &[u8]) -> Result<u16> {
     let session = exprim::RenderSession::open(Arc::<[u8]>::from(pdf_bytes), None)
         .map_err(|error| anyhow!("Failed to read PDF document: {error}"))?;

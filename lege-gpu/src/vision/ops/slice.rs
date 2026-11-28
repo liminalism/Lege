@@ -1,9 +1,3 @@
-// params (28 x u32):
-//   [0] num_elems  [1] rank  [2..3] _pad
-//   [4..9]  out_strides[0..5]
-//   [10..15] in_start[0..5]
-//   [16..21] in_step[0..5]
-//   [22..27] in_strides[0..5]
 pub(crate) const SLICE_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;

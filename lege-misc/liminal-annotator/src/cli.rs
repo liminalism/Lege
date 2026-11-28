@@ -202,8 +202,6 @@ impl Args {
         })
     }
 
-    /// [`Args::filter`] with the large-picture share from the project's
-    /// settings file (read, never created).
     fn filter_for(&self, project: &Path) -> Result<PageFilter, String> {
         let mut f = self.filter()?;
         f.large_figure_share = Some(
@@ -267,7 +265,6 @@ fn project_arg(a: &Args, i: usize) -> Result<PathBuf, String> {
     Ok(import_folder::project_for(&p))
 }
 
-/// The most recently opened project, for commands given none.
 fn last_project() -> Result<PathBuf, String> {
     crate::recent::load()
         .into_iter()
@@ -286,7 +283,6 @@ fn folder_options(a: &Args) -> Result<FolderOptions, String> {
     Ok(o)
 }
 
-/// `data/annotations/x.json` → `data` (COCO `file_name`s are relative to it).
 fn default_images_root(coco: &Path) -> PathBuf {
     let parent = coco.parent().unwrap_or(Path::new("."));
     if parent.file_name().is_some_and(|n| n == "annotations") {
@@ -338,8 +334,6 @@ pub fn main_with(raw: Vec<String>) -> Result<(), String> {
     }
 }
 
-/// The project a command works on: its first argument (a `.db` or a
-/// dataset folder), else the last project opened.
 fn project_or_default(a: &Args) -> Result<PathBuf, String> {
     if a.positional.is_empty() {
         last_project()
@@ -355,7 +349,6 @@ fn project_or_default(a: &Args) -> Result<PathBuf, String> {
     }
 }
 
-/// The window: a folder or project from the command line, or the last one.
 fn open(a: &Args) -> Result<(), String> {
     let path = match a.positional.first() {
         Some(p) => {
@@ -739,7 +732,6 @@ fn cmd_import_dataset(a: &Args) -> Result<(), String> {
         .map(PathBuf::from)
         .ok_or("missing data directory")?;
     let mut conn = database::open(&project)?;
-    // Priority order of the review plan: regression, gold dev, final test, hard cases.
     for set in [
         "regression",
         "dev_gold_prefill",
@@ -895,7 +887,6 @@ fn provenance(a: &Annotation) -> Option<Value> {
         .and_then(|j| serde_json::from_str(j).ok())
 }
 
-/// How far `model`'s detections on page `key` disagree with the imported boxes.
 fn add_model_signals(
     sig: &mut Signals,
     conn: &rusqlite::Connection,
@@ -1048,8 +1039,6 @@ fn cmd_compare(a: &Args) -> Result<(), String> {
     let keys = database::page_keys(&conn, &filter)?;
     let mut acc = Accumulator::default();
     for k in &keys {
-        // Human ground truth only: the editable layer of reviewed pages. The
-        // imported and prediction layers are read, never written.
         let truth = database::annotations(&conn, k)?;
         let preds = database::predictions(&conn, k, model)?;
         acc.add_page(&truth, &preds, thr);
@@ -1066,8 +1055,6 @@ fn cmd_compare(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// Synthetic projects for scale tests: `pages` rows over a handful of real
-/// JPEGs, no bitmap allocated per page.
 pub fn generate_synthetic(project: &Path, pages: usize, images_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(images_dir).map_err(|e| e.to_string())?;
     let mut jpgs = Vec::new();
@@ -1156,7 +1143,6 @@ pub fn generate_synthetic(project: &Path, pages: usize, images_dir: &Path) -> Re
     database::recount_pages(&conn, "seq >= ?1", &[&base])
 }
 
-/// Class id of the `b`th box of a synthetic page: the fourth is a figure, the rest text.
 fn synthetic_box_class(b: i64) -> i32 {
     if b == 3 { 6 } else { 0 }
 }
@@ -1177,9 +1163,6 @@ fn cmd_gen_synthetic(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// Headless frame timings at 1080p, 1440p and 4K through the real render
-/// path: page raster renders (zoom/pan), overlay-only frames during a
-/// continuous box drag, and page switches to a prefetched page.
 fn cmd_bench(a: &Args) -> Result<(), String> {
     use liminalkit_raster::WindowBuffer;
     use liminalkit_shell::{MouseButton, Scale};
@@ -1245,7 +1228,6 @@ fn cmd_bench(a: &Args) -> Result<(), String> {
         app.act_fit_for_bench();
         app.render(&mut buf, scale);
         app.perf = Default::default();
-        // Continuous drag of the first box's bottom-right corner.
         let first = app
             .doc
             .as_ref()
@@ -1272,7 +1254,6 @@ fn cmd_bench(a: &Args) -> Result<(), String> {
             percentile(&app.perf.frame_ms, 0.5),
             percentile(&app.perf.frame_ms, 0.95),
         );
-        // Zoom: every frame re-renders the page raster.
         app.perf = Default::default();
         for i in 0..frames / 4 {
             let notch = if i % 2 == 0 { 1.0 } else { -1.0 };
@@ -1294,7 +1275,6 @@ fn cmd_bench(a: &Args) -> Result<(), String> {
             percentile(&app.perf.raster_ms, 0.5),
             percentile(&app.perf.raster_ms, 0.95),
         );
-        // Pan: middle-drag; every frame moves the page by whole pixels.
         app.perf = Default::default();
         let (px, py) = (w as f32 * 0.5, h as f32 * 0.5);
         app.on_cursor(px, py);
@@ -1318,14 +1298,12 @@ fn cmd_bench(a: &Args) -> Result<(), String> {
             "  {w}x{h}: pan frames served by shifting the raster: {}/{}",
             pan_scrolled.0, pan_scrolled.1
         );
-        // Idle hover: cursor moves over blank canvas change nothing visible.
         app.perf = Default::default();
         for i in 0..frames {
             app.on_cursor(5.0 + (i % 3) as f32, h as f32 * 0.5);
             app.render(&mut buf, scale);
         }
         let idle_skipped = app.perf.skipped;
-        // Undo the drag so the project stays clean between sizes.
         app.on_key_event(&liminalkit_windowing::KeyEvent {
             key: liminalkit_shell::KeyInput::Character('z'),
             text: String::new(),
@@ -1337,7 +1315,6 @@ fn cmd_bench(a: &Args) -> Result<(), String> {
                 ..Default::default()
             },
         });
-        // Page switches: next page is prefetched; wait for it, then switch.
         app.perf = Default::default();
         for _ in 0..4 {
             std::thread::sleep(Duration::from_millis(150));
@@ -1382,9 +1359,6 @@ fn cmd_bench(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// Test hook: open the project headlessly, make `--edits N` edits across
-/// pages (moving one box per page), optionally wait for the writer to
-/// acknowledge them (`--wait`), then abort the process without any shutdown.
 fn cmd_crash_test(a: &Args) -> Result<(), String> {
     use crate::annotation::commands::Edit;
     let project = project_arg(a, 0)?;
@@ -1396,7 +1370,6 @@ fn cmd_crash_test(a: &Args) -> Result<(), String> {
         prediction_threshold: 0.3,
     })?;
     for i in 0..edits {
-        // A page is only accepted once its image has loaded.
         app.wait_for_image(Duration::from_secs(10));
         let doc = app.doc.as_mut().ok_or("no page")?;
         let before = doc.annotations[0].clone();
@@ -1416,9 +1389,6 @@ fn cmd_crash_test(a: &Args) -> Result<(), String> {
     std::process::abort();
 }
 
-/// Render one frame through the real window path into a PNG, after an
-/// optional comma-separated key script (`Tab`, `Right`, `c`, `2`, `F1`,
-/// `Ctrl+1`, `Shift+3`, `+`, `-`, `hover:X,Y` image-space pointer position).
 fn cmd_screenshot(a: &Args) -> Result<(), String> {
     use liminalkit_raster::WindowBuffer;
     use liminalkit_shell::{KeyInput, Modifiers, Scale};
@@ -1458,7 +1428,6 @@ fn cmd_screenshot(a: &Args) -> Result<(), String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        // Page N (1-6) of the six-page view: point at it, or click it.
         let cell = step
             .strip_prefix("hovercell:")
             .map(|n| (n, false))

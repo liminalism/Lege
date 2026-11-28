@@ -5,9 +5,6 @@ pub mod document;
 pub mod engine;
 #[cfg(feature = "paddle-ocr")]
 pub mod engine_paddle;
-// Drives an out-of-process CUDA/TensorRT worker binary. There is no such
-// binary on Android and no way to ship one, so the module is excluded rather
-// than compiled into a path that can only fail at runtime.
 #[cfg(not(target_os = "android"))]
 pub mod engine_tensorrt;
 pub mod fast;
@@ -28,31 +25,21 @@ use image::RgbImage;
 use segment::SegmentParams;
 use types::{OcrLineResult, SegmentationConfidence, SlowOcrPage, TextRegion};
 
-/// Controls which expensive page-level artifacts the slow OCR pipeline builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlowOcrOutputMode {
-    /// Build structured line/block data and a page hOCR document.
     Hocr,
-    /// Build structured line/block data only. Debug output may still write hOCR.
     Structured,
 }
 
-/// Parameters controlling the slow OCR pipeline.
 #[derive(Debug, Clone)]
 pub struct SlowOcrConfig {
     pub segment: SegmentParams,
-    /// OCR language code (e.g. "eng")
     pub language: String,
-    /// If true, write debug files under `debug_out_dir`
     pub debug: bool,
     pub debug_out_dir: Option<std::path::PathBuf>,
-    /// Minimum confidence level required to use line-segmented OCR; pages below
-    /// this fall back to region-level OCR on the full bbox.
     pub min_segment_confidence: SegmentationConfidence,
-    /// Controls whether page-level hOCR is built for the returned page.
     pub output_mode: SlowOcrOutputMode,
-    /// True when the `process_page` binary argument is already a normalized
-    /// analysis mask with 0=ink and 255=background.
+    // True when `binary` is already a normalized mask (0 = ink, 255 = background).
     pub binary_is_analysis_mask: bool,
 }
 
@@ -70,15 +57,12 @@ impl Default for SlowOcrConfig {
     }
 }
 
-/// The slow OCR pipeline. Construct once (expensive: initialises the OCR engine),
-/// then call `process_page` for each page.
 pub struct OcrPipeline {
     engine: Box<dyn OcrEngine>,
     config: SlowOcrConfig,
 }
 
 impl OcrPipeline {
-    /// Create a pipeline with the platform default OCR engine.
     pub fn new(config: SlowOcrConfig) -> Self {
         Self {
             engine: engine::default_engine(),
@@ -86,19 +70,10 @@ impl OcrPipeline {
         }
     }
 
-    /// Create a pipeline with a custom engine (useful for testing).
     pub fn with_engine(engine: Box<dyn OcrEngine>, config: SlowOcrConfig) -> Self {
         Self { engine, config }
     }
 
-    /// OCR a single pre-cropped grayscale line image.
-    ///
-    /// Unlike [`process_page`], this skips layout detection and line
-    /// segmentation: the caller has already isolated one text line (for example
-    /// a source text-row already detected by the reflow pipeline). Word
-    /// bounding boxes in the returned result are in the crop's own pixel space
-    /// (crop-local), and `bbox_highres` spans the whole crop. Returns `None`
-    /// when the engine produces no usable text.
     pub fn ocr_gray_line(&self, gray_img: &image::GrayImage) -> Option<OcrLineResult> {
         if gray_img.width() == 0 || gray_img.height() == 0 {
             return None;
@@ -120,13 +95,7 @@ impl OcrPipeline {
         }
     }
 
-    /// Process a single page.
-    ///
-    /// `high_res`: the page rendered at full resolution (same pixel space as `binary`).
-    /// `binary`: binary or grayscale page analysis buffer; same dimensions as
-    /// `high_res`. It is normalized to 0=ink, 255=background before use.
-    /// `regions`: text regions already in `high_res` pixel space (post coordinate-mapping).
-    /// `coord_map`: coordinate transform for this page (used to produce PDF-space bboxes in hOCR).
+    // `binary` has `high_res` dimensions; `regions` are in `high_res` pixel space.
     pub fn process_page(
         &self,
         high_res: &RgbImage,
@@ -158,9 +127,6 @@ impl OcrPipeline {
             None
         };
 
-        // For each text region: segment into lines, OCR each line. Lines are
-        // kept grouped per region so reading order can be reconstructed across
-        // regions (column-aware) without interleaving columns.
         let mut per_region_lines: Vec<Vec<OcrLineResult>> = Vec::with_capacity(regions.len());
         for region in regions {
             let region_lines = match self.process_region(
@@ -183,8 +149,6 @@ impl OcrPipeline {
             per_region_lines.push(region_lines);
         }
 
-        // Order regions into reading order (handles multi-column / full-width
-        // bands), then emit each region's lines top-to-bottom within the region.
         let region_order = reading_order::order_regions(regions, page_w);
         let mut all_lines: Vec<OcrLineResult> = Vec::new();
         let mut blocks: Vec<document::TextBlock> = Vec::new();
@@ -192,9 +156,6 @@ impl OcrPipeline {
             let mut lines = std::mem::take(&mut per_region_lines[ri]);
             lines.sort_by_key(|l| (l.bbox_highres[1], l.bbox_highres[0]));
 
-            // One detected region == one block (≈ paragraph). Preserve the
-            // region's class so downstream output can distinguish headings,
-            // captions, footnotes, etc.
             let region = &regions[ri];
             let block_bbox = line_union_bbox(&lines).unwrap_or(region.bbox_highres);
             let block_lines: Vec<document::TextLine> = lines
@@ -290,16 +251,12 @@ impl OcrPipeline {
         let rw = x2 - x1;
         let rh = y2 - y1;
 
-        // Segmentation reads the page mask directly. Materialize a duplicate
-        // region crop only when debug artifacts actually need one.
         let region_bin = if debug_dir.is_some() {
             Some(normalize::extract_binary_crop(binary, page_w, page_h, bbox)?.0)
         } else {
             None
         };
 
-        // 2. Line segmentation on binary crop
-        // The segmentation operates in the coordinate space of the full page binary image
         let seg = segment::segment_region(binary, page_w, page_h, bbox, &self.config.segment);
 
         let use_line_seg = region_supports_line_segmentation(region)
@@ -314,7 +271,6 @@ impl OcrPipeline {
                 rw,
                 rh,
             );
-            // Projection CSV
             let proj = segment::horizontal_projection(
                 binary,
                 page_w as usize,
@@ -340,9 +296,7 @@ impl OcrPipeline {
             );
         }
 
-        // Low-confidence or structurally complex regions must use the engine's
-        // multi-line/block mode. Treating them as one line destroys layout and
-        // forces unrelated glyphs to compete with each other.
+        // Low-confidence or complex regions need block mode: one-line mode destroys their layout.
         if !use_line_seg {
             let region_lines = self.ocr_region_bbox(
                 high_res,
@@ -374,7 +328,6 @@ impl OcrPipeline {
             })
             .collect();
 
-        // 4. OCR each line crop
         let mut results: Vec<OcrLineResult> = Vec::new();
         let mut failed_lines = 0usize;
         for (li, &line_bbox) in line_bboxes.iter().enumerate() {
@@ -386,10 +339,6 @@ impl OcrPipeline {
             }
         }
 
-        // Recover ink-bearing lines that line mode could not recognize. Prefer
-        // non-overlapping region-mode lines; if most lines failed and the
-        // backend can only return one block, favor completeness over partial
-        // line-mode output.
         if failed_lines > 0 {
             let recovery = self.ocr_region_bbox(high_res, bbox, rid, false);
             results = merge_region_recovery(results, recovery, failed_lines, line_bboxes.len());
@@ -447,9 +396,6 @@ impl OcrPipeline {
             }
         };
 
-        // Evaluate a clean binary variant only for engines that can use it to
-        // choose a materially better result. WinOCR takes the grayscale path;
-        // Tesseract keeps the confidence-based retry.
         let mut binary_result = None;
         if self.engine.use_binary_line_retry()
             && !gray_img.as_raw().iter().all(|&p| p == 0 || p == 255)
@@ -755,10 +701,6 @@ fn choose_refined_ocr_variant(
         return candidates.remove(0);
     }
 
-    // Confidence is only comparable to the reference when the reference has a
-    // value too. Otherwise, require three-pass character-level agreement; two
-    // conflicting confidence-less readings provide no evidence for replacing
-    // the backend's original line.
     if let Some(reference_confidence) = effective_confidence(&candidates[0]) {
         let mut best_index = 0usize;
         let mut best_confidence = reference_confidence;

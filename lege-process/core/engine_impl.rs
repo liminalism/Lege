@@ -74,7 +74,6 @@ impl LayoutEngine {
             iou_threshold: config.iou_threshold,
             max_detections: 300,
         };
-        // No `doclayout.onnx` on disk → use the model embedded in the binary.
         let detector = if model_path.is_empty() {
             LayoutDetector::from_model_bytes(crate::EMBEDDED_LAYOUT_MODEL, layout_config)?
         } else {
@@ -89,9 +88,6 @@ impl LayoutEngine {
         })
     }
 
-    /// Create another single-flight layout session on the same WGPU device.
-    /// Each session owns activation/readback buffers, while the prepared model
-    /// graph and device/queue are shared.
     pub fn build_sibling(&self) -> Result<Self> {
         let detector = self.detector.build_sibling()?;
         Ok(Self {

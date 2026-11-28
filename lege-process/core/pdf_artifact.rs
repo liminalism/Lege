@@ -1,9 +1,6 @@
-//! Adapter: `accumulator::Page` → `lege_pdf_write::PdfPageArtifact`.
-//!
-//! Keeps the pipeline's page DTO unchanged while feeding the new writer. All
-//! hOCR parsing and the top-left → bottom-left Y flip happen here (in Lege), so
-//! the writer only emits. Shared JBIG2 globals are keyed by a content hash so
-//! the writer's registry writes each blob once.
+//! Adapter: `accumulator::Page` -> `lege_pdf_write::PdfPageArtifact`. All hOCR parsing and the
+//! top-left -> bottom-left Y flip happen here, so the writer only emits. Shared JBIG2 globals are keyed
+//! by a content hash so the writer writes each blob once.
 
 use std::sync::Arc;
 
@@ -24,11 +21,8 @@ use crate::encoding::glyphfont::{
 use crate::hocr;
 use crate::unicode_font::UnicodeFontData;
 
-/// A shared-resource blob the writer must register before `add_page`.
 pub type SharedBlob = (SharedResourceId, Arc<[u8]>);
 
-/// Convert a processed page into a writer artifact plus any shared globals to
-/// register. `embedded_font_available` selects the OCR font resource.
 pub fn page_to_artifact(
     page: &Page,
     embedded_font_available: bool,
@@ -36,12 +30,8 @@ pub fn page_to_artifact(
     let mut elements = Vec::with_capacity(page.elements.len());
     let mut globals = Vec::new();
     let mut glyph_lines: Vec<GlyphLine> = Vec::new();
-    // The glyph dictionary measures every page's frame; the OCR frame on
-    // `Page` is only there when OCR ran.
     let mut glyph_turns: Option<u8> = None;
     let mut glyph_bank = 0u16;
-    // Where the page's traced glyphs sit, in page (point) space: the OCR
-    // layer below keeps only the words no glyph covers.
     let mut glyph_anchors: Vec<(f32, f32)> = Vec::new();
 
     for el in &page.elements {
@@ -61,8 +51,7 @@ pub fn page_to_artifact(
                 *pixel_width,
                 *pixel_height,
             )?);
-            // Ink no glyph could carry stays on the page as a lossless
-            // raster, drawn where the text is and therefore under it.
+            // The residual raster is pushed before the glyph text so it draws under it.
             if let Some(residual) = runs.residual.as_ref() {
                 let content = encode_residual(residual, *pixel_width, *pixel_height)?;
                 let pdf_y = (page.height - el.y - el.height) as f64;
@@ -78,7 +67,6 @@ pub fn page_to_artifact(
             }
             continue;
         }
-        // Top-left (pixel/point) origin → PDF bottom-left origin.
         let pdf_y = (page.height - el.y - el.height) as f64;
         let transform =
             Affine::scale_translate(el.width as f64, el.height as f64, el.x as f64, pdf_y);
@@ -86,11 +74,6 @@ pub fn page_to_artifact(
         elements.push(PdfImageElement { transform, image });
     }
 
-    // Glyph text carries its own ToUnicode mapping (from the same OCR words),
-    // so an invisible text layer would duplicate it — but only for the words
-    // the tracing actually covered. Words with no traced component (ink kept
-    // inside a raster figure, a component lost to binarization) still need
-    // the invisible layer, or they are not searchable at all.
     let text_layer = build_text_layer(page, embedded_font_available, &glyph_anchors);
     let glyph_layer = (!glyph_lines.is_empty()).then(|| PreparedGlyphLayer {
         lines: glyph_lines.into_boxed_slice(),
@@ -109,15 +92,7 @@ pub fn page_to_artifact(
     Ok((artifact, globals))
 }
 
-/// Which way up the reader should show the page.
-///
-/// A page scanned sideways is turned by `/Rotate`: nothing is resampled and
-/// the content keeps the coordinates it was written in, so the text layer,
-/// the glyph text and the raster all turn together. Only the sideways
-/// quarter turns are acted on. They are decided by a wide margin (the turned
-/// page's baselines must be half again as sharp as the page's own), while an
-/// upside-down page rests on a much narrower one, and a page wrongly turned
-/// on its head is worse than a page left as it was scanned.
+// Upside-down (2) is deliberately ignored: its signal is weak and a wrongly flipped page is worse than as scanned.
 fn display_rotation(quarter_turns: u8) -> PageRotation {
     match quarter_turns % 4 {
         1 => PageRotation::Clockwise90,
@@ -126,28 +101,8 @@ fn display_rotation(quarter_turns: u8) -> PageRotation {
     }
 }
 
-/// Turn a page's glyph placements (pixel space, y down) into writer lines in
-/// PDF user space. The font is selected at size 1, so each line's text matrix
-/// scales one em (`EM_PIXELS` source pixels) to points and puts its origin
-/// at the line's first glyph on the baseline. Inter-glyph gaps become `TJ`
-/// adjustments, word-sized gaps get the space glyph, and any per-glyph
-/// baseline deviation left after the dictionary's position variants becomes
-/// a text rise. The matrix is never tilted: poppler-based extractors
-/// scramble the reading order of lines whose text matrix is rotated even
-/// slightly, so a skewed scan line is served by the variants instead.
-/// Glyph placements this close (source pixels) to the pen are drawn at the
-/// pen without a `TJ` adjustment.
 const GLYPH_ADJUST_SNAP_PX: i32 = 1;
-/// A gap between a glyph and the pen of at least this many source pixels is
-/// a word space: the blank space glyph is drawn in it so text extraction
-/// sees the word break. Letter gaps beyond the advance's typical gap stay
-/// within a few pixels; word spaces on a 2400-pixel page run 15 pixels and
-/// more even in small type.
 const WORD_SPACE_MIN_PX: i32 = 8;
-/// The gap that is a word space where a recognized word begins. Letters
-/// within a word land within a pixel or two of the pen, since a glyph's
-/// advance includes its usual letter gap; a word box that stops a letter
-/// short must not split its word ("b oat").
 const WORD_START_SPACE_MIN_PX: i32 = 3;
 
 fn glyph_runs_to_lines(
@@ -179,12 +134,6 @@ fn glyph_runs_to_lines(
                     g.glyph + FIRST_SHAPE_GID
                 )
             })?;
-            // A word-sized gap gets the space glyph, adjusted so its advance
-            // plus the adjustment spans the gap exactly. So does a narrower
-            // gap before a glyph that begins a recognized word: a glyph's
-            // advance includes its usual letter gap, so a tight word space
-            // can leave the pen short of the minimum ("ofthe" on an
-            // archive.org scan).
             if let Some(pen) = pen_px
                 && (g.x - pen >= WORD_SPACE_MIN_PX
                     || (word_start && g.x - pen >= WORD_START_SPACE_MIN_PX))
@@ -197,10 +146,6 @@ fn glyph_runs_to_lines(
                 });
                 pen_px = Some(g.x);
             }
-            // Where the pen is versus where the glyph goes. A gap of at most
-            // one source pixel is left to the advance: the glyph lands up to
-            // a pixel off, the pen is tracked from where it actually landed,
-            // and the run stays one string.
             let (adjust, drawn_x) = match pen_px {
                 None => (0, g.x),
                 Some(pen) if (g.x - pen).abs() <= GLYPH_ADJUST_SNAP_PX => (0, pen),
@@ -213,9 +158,6 @@ fn glyph_runs_to_lines(
             });
             pen_px = Some(drawn_x + g.width as i32);
         }
-        // Lines are level in the upright frame; the text matrix puts them
-        // back where they were scanned, turned and skewed, so the glyphs
-        // (whose shapes are as scanned) land on their ink.
         let frame = &runs.frame;
         let (ox, oy) = frame.to_scanned(first.x as f64, line.baseline_y as f64);
         let origin_x = el.x as f64 + ox * sx;
@@ -238,7 +180,6 @@ fn glyph_runs_to_lines(
     Ok(lines)
 }
 
-/// Build `EmbeddedFont` from Lege's glyphless font data.
 pub fn embedded_font_from(u: &UnicodeFontData) -> EmbeddedFont {
     let m = &u.metrics;
     EmbeddedFont::glyphless(
@@ -352,8 +293,6 @@ fn content_to_resource(
     }
 }
 
-/// Register a globals blob (if non-empty) keyed by a content hash, returning its
-/// id. Duplicate blobs collapse to one id, so the writer emits each once.
 fn register_globals(
     global_data: &Arc<[u8]>,
     out: &mut Vec<SharedBlob>,
@@ -368,8 +307,6 @@ fn register_globals(
     Some(id)
 }
 
-/// Each traced glyph's baseline-left corner in page (point) space, y down —
-/// the same space hOCR word boxes are in.
 fn glyph_anchor_points(
     el: &ContentElement,
     runs: &PageGlyphRuns,
@@ -391,13 +328,7 @@ fn glyph_anchor_points(
     out
 }
 
-/// Whether any traced glyph sits in this hOCR box. The anchor is a glyph's
-/// baseline-left corner, so the box is given a little slack above and more
-/// below: a word without descenders ends at its baseline, and a source text
-/// layer's boxes can sit higher still. On an archive.org scan they stood
-/// 10 px above ink 23 px tall, so short words such as "ate" missed by a few
-/// pixels and were written again as invisible text over their own glyphs,
-/// which extracted twice.
+// Anchors are glyph baseline-left corners; text-layer boxes can sit ~10 px above the ink (archive.org).
 fn box_is_traced(anchors: &[(f32, f32)], x: f32, y: f32, w: f32, h: f32) -> bool {
     let above = (h * 0.25).max(1.0);
     let below = (h * 0.75).max(1.0);
@@ -406,8 +337,6 @@ fn box_is_traced(anchors: &[(f32, f32)], x: f32, y: f32, w: f32, h: f32) -> bool
     })
 }
 
-/// Encode the page's glyph residual (0 = ink, page-sized) as the same kind of
-/// JBIG2 ink stencil the MRC path uses, so it paints only its ink.
 fn encode_residual(
     residual: &Arc<[u8]>,
     pixel_width: u32,
@@ -435,8 +364,6 @@ fn encode_residual(
             page_data,
             global_data,
         } => {
-            // Inlined dictionary segments: legal embedded JBIG2 and no
-            // reader-specific globals handling.
             let mut inline = global_data;
             inline.extend_from_slice(&page_data);
             inline
@@ -472,6 +399,7 @@ fn build_text_layer(
         if line.words.is_empty() {
             if let Some(raw) = line.raw_text.as_deref()
                 && !raw.is_empty()
+                // Words the glyph text covers already extract through ToUnicode; writing them again duplicates them.
                 && !box_is_traced(glyph_anchors, line.x, line.y, line.width, line.height)
             {
                 runs.push(TextRun {
@@ -516,7 +444,6 @@ fn build_text_layer(
     })
 }
 
-/// 64-bit FNV-1a, used only for shared-resource identity (not security).
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
@@ -543,14 +470,12 @@ mod tests {
                         width: 20,
                         rise_px: 0,
                     },
-                    // One pixel past the pen: drawn at the pen, no adjustment.
                     PlacedGlyph {
                         glyph: 1,
                         x: 31,
                         width: 20,
                         rise_px: 0,
                     },
-                    // Thirty pixels past the pen: a word space.
                     PlacedGlyph {
                         glyph: 0,
                         x: 80,
@@ -593,7 +518,6 @@ mod tests {
         let line = &layer.lines[0];
         let gids: Vec<u16> = line.items.iter().map(|i| i.gid).collect();
         assert_eq!(gids, vec![2, 3, SPACE_GID, 2]);
-        // The pen sits at 50 after the second glyph; the gap to 80 is 30 px.
         assert_eq!(line.items[1].adjust, 0);
         assert_eq!(
             line.items[2].adjust,
@@ -634,12 +558,6 @@ mod tests {
             width: 20,
             rise_px: 0,
         };
-        // Pens at 30, 54 and 74. The second glyph is four pixels past the
-        // pen, short of a word space by size, but a recognized word begins
-        // there. The third begins a word too but sits a pixel from the pen:
-        // the word box stopped a letter short, and the word is not split.
-        // The third is drawn at the pen, so the fourth is six pixels out;
-        // it begins no word.
         let runs = PageGlyphRuns {
             lines: vec![RunLine {
                 baseline_y: 100,
@@ -675,7 +593,6 @@ mod tests {
         let items = &lines[0].items;
         let gids: Vec<u16> = items.iter().map(|i| i.gid).collect();
         assert_eq!(gids, vec![2, SPACE_GID, 3, 2, 2]);
-        // The space spans exactly the gap before the word it opens.
         assert_eq!(items[1].adjust, SPACE_ADVANCE as i32 - 4 * UNITS_PER_PIXEL);
         assert_eq!(items[2].adjust, 0);
         assert_eq!(items[3].adjust, 0);
@@ -684,27 +601,19 @@ mod tests {
 
     #[test]
     fn a_word_box_above_its_baseline_still_counts_as_traced() {
-        // An archive.org text layer put "ate" (ink 23 px tall, baseline at
-        // row 266) in a box from row 233 to 256.
         assert!(box_is_traced(&[(270.0, 266.0)], 268.0, 233.0, 44.0, 23.0));
-        // The next line's baseline, a line height further down, is not in it.
         assert!(!box_is_traced(&[(270.0, 300.0)], 268.0, 233.0, 44.0, 23.0));
-        // Nor is a glyph beside the word.
         assert!(!box_is_traced(&[(330.0, 266.0)], 268.0, 233.0, 44.0, 23.0));
     }
 
     #[test]
     fn an_upside_down_reading_is_left_alone() {
-        // The 180° signal is much weaker than the sideways one, and a page
-        // wrongly stood on its head is worse than one left as scanned.
         let (art, _) = page_to_artifact(&page_turned(2), false).unwrap();
         assert_eq!(art.rotation, PageRotation::Upright);
         let (art, _) = page_to_artifact(&page_turned(0), false).unwrap();
         assert_eq!(art.rotation, PageRotation::Upright);
     }
 
-    /// A page whose glyph layer holds one glyph at `(glyph_x, baseline)`,
-    /// with the given hOCR and residual.
     fn glyph_page(hocr: &str, residual: Option<Arc<[u8]>>) -> Page {
         let runs = PageGlyphRuns {
             lines: vec![RunLine {
@@ -745,8 +654,6 @@ mod tests {
 
     #[test]
     fn an_ocr_word_no_glyph_covers_keeps_its_invisible_text() {
-        // "traced" sits on the glyph at (10, 40); "missing" has no component
-        // (it is ink inside a figure, or was lost to binarization).
         let hocr = concat!(
             r#"<span class="ocr_line" title="bbox 5 25 95 45">"#,
             r#"<span class="ocrx_word" title="bbox 5 25 40 45">traced</span> "#,

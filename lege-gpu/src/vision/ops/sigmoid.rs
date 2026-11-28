@@ -11,8 +11,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-// SiLU = x * sigmoid(x) = x / (1 + exp(-x))
-// Same binding layout as SIGMOID_WGSL; used for fused Sigmoid+Mul patterns.
 pub(crate) const SILU_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -27,9 +25,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-// Vec4 variants: each thread processes 4 elements → 4× work per dispatch,
-// 128-bit coalesced loads/stores, same pipeline layout.
-// params[0] = len / 4  (caller ensures len % 4 == 0)
 pub(crate) const SIGMOID_VEC4_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read_write> out    : array<vec4<f32>>;

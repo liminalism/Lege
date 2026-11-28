@@ -1,30 +1,14 @@
-//! Signature `/ByteRange` checks against the M2 logical revisions.
-//!
-//! Each signature is associated with the revision that introduced it, and
-//! its range's end is verified against that revision's `%%EOF`. Ranges
-//! that are structurally bad — malformed, overlapping, or truncated — and
-//! well-formed ranges that do not end where their own save ends become
-//! [`SIGNATURE_BYTE_RANGE_INVALID`] findings. A gap-containing range whose
-//! end matches its introducing revision is the legitimate post-signing
-//! update, not a finding.
-//!
-//! No cryptography lives here: only the ranges the signatures claim, over
-//! the original bytes.
+//! Signature `/ByteRange` checks against the logical revisions. A gap-containing range that ends at
+//! its introducing revision's `%%EOF` is the legitimate post-signing update, not a finding.
 
 use crate::document::{ByteRangeSpan, ByteRangeValidity, DocumentFacts, RevisionHistoryFacts};
 use crate::report::{AnalysisMode, EvidenceStrength, Finding, FindingCode};
 
-/// A signature's `/ByteRange` is structurally invalid, or does not end at
-/// its introducing revision's `%%EOF`.
+/// A signature's `/ByteRange` is structurally invalid, or does not end at its introducing revision's `%%EOF`.
 pub const SIGNATURE_BYTE_RANGE_INVALID: FindingCode =
     FindingCode::new("SIGNATURE_BYTE_RANGE_INVALID");
 
-/// Check every signed signature's `/ByteRange` against the logical
-/// revisions.
-///
-/// Never fails and never panics: an unavailable signatures section or an
-/// unverifiable range yields no finding, and the facts themselves carry
-/// the gap (`revision` / `ends_at_revision_end` as `None`).
+/// Check every signed signature's `/ByteRange` against the logical revisions.
 #[must_use]
 pub fn check_signature_byte_ranges(facts: &DocumentFacts) -> Vec<Finding> {
     let Some(signatures) = facts.signatures.value() else {
@@ -68,7 +52,6 @@ pub fn check_signature_byte_ranges(facts: &DocumentFacts) -> Vec<Finding> {
     findings
 }
 
-/// Plain-language phrase for a structurally invalid classification.
 fn validity_phrase(validity: ByteRangeValidity) -> &'static str {
     match validity {
         ByteRangeValidity::Valid | ByteRangeValidity::GapContaining => "well-formed",
@@ -80,24 +63,17 @@ fn validity_phrase(validity: ByteRangeValidity) -> &'static str {
     }
 }
 
-/// One past the last covered byte, when the claimed runs establish one.
 fn range_end(covered: &[ByteRangeSpan]) -> Option<u64> {
     covered.last()?.offset.checked_add(covered.last()?.length)
 }
 
-/// The end of logical revision `index`, when established.
 fn revision_end(facts: &DocumentFacts, index: Option<u32>) -> Option<u64> {
     let history = facts.revisions.value()?;
     let index = usize::try_from(index?).ok()?;
     history.revisions.get(index)?.end
 }
 
-/// The M2 logical revision that introduced the signature: the oldest save
-/// (revisions run oldest first) whose member objects declare the `/V`
-/// value object number — or the field number, when the value object is
-/// direct or unknown. The value object is preferred because the range
-/// lives in it: a field signed by a later save was introduced by that
-/// save, not by the save that drew the empty field.
+// Prefer the /V value object: a field signed by a later save was introduced by that save, not by the one that drew the empty field.
 pub(crate) fn introducing_revision(
     field_number: Option<u32>,
     value_number: Option<u32>,
@@ -116,10 +92,7 @@ pub(crate) fn introducing_revision(
         .map(|revision| revision.index)
 }
 
-/// Whether the range's end matches the introducing revision's `%%EOF`
-/// end: exactly, or past it by whitespace only (the trailing newline a
-/// writer emits after the marker). `None` when the revision end is
-/// unestablished or the range claims no covered runs.
+// Exactly at or past the %%EOF by whitespace only (a writer's trailing newline); None if the end is unestablished.
 pub(crate) fn ends_at_revision_end(
     covered: &[ByteRangeSpan],
     revision_end: Option<u64>,
@@ -140,12 +113,10 @@ pub(crate) fn ends_at_revision_end(
     )
 }
 
-/// The object number of a change record's `N G R` identity.
 fn change_number(identity: &str) -> Option<u32> {
     identity.split_whitespace().next()?.parse().ok()
 }
 
-/// PDF whitespace (ISO 32000-1 Table 1).
 fn is_pdf_whitespace(byte: u8) -> bool {
     matches!(byte, 0x00 | 0x09 | 0x0A | 0x0C | 0x0D | 0x20)
 }

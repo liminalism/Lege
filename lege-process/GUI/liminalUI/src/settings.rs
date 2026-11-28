@@ -1,5 +1,3 @@
-// GUI settings module.
-
 use anyhow::Result;
 use std::fs;
 use std::path::PathBuf;
@@ -10,13 +8,9 @@ const SETTINGS_FILE_NAME: &str = "settings.json";
 const RESOLUTION_PRESET_FILE_NAME: &str = "resolution_preset.json";
 
 fn settings_directory() -> PathBuf {
-    // Single source of truth for the app folder (%LOCALAPPDATA%\Lege on
-    // Windows): settings, worker logs, run logs, and the processing log all
-    // live in the one consolidated directory.
     lege_ipc::data_dir()
 }
 
-/// Get the path to the settings file in the user data directory
 pub fn get_settings_file_path() -> PathBuf {
     let path = settings_directory().join(SETTINGS_FILE_NAME);
     if let Some(parent) = path.parent() {
@@ -25,8 +19,6 @@ pub fn get_settings_file_path() -> PathBuf {
     path
 }
 
-/// Path of the persistent worker diagnostics log (see
-/// `worker_process::append_worker_log`).
 pub fn get_worker_log_path() -> PathBuf {
     let path = settings_directory().join("worker.log");
     if let Some(parent) = path.parent() {
@@ -43,7 +35,6 @@ pub fn get_resolution_preset_file_path() -> PathBuf {
     path
 }
 
-/// Load saved settings from settings.json; returns None if file doesn't exist, Some(options) if loaded
 pub fn load_settings() -> Result<Option<ProcessingOptions>> {
     let settings_path = get_settings_file_path();
 
@@ -78,8 +69,6 @@ pub fn save_resolution_preset(preset: &ResolutionPreset) -> Result<()> {
     Ok(())
 }
 
-/// Remove the stored resolution preset (used when a job runs without a
-/// target resolution — the cleared field should stay cleared on next launch).
 pub fn clear_resolution_preset() -> Result<()> {
     let preset_path = get_resolution_preset_file_path();
     if preset_path.exists() {
