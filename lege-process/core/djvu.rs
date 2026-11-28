@@ -812,13 +812,12 @@ struct DjvuWriterState {
 impl DjvuWriterState {
     fn append_in_order(&mut self, encoded: EncodedPage, page_index: usize) -> Result<()> {
         self.page_buffer.insert(page_index, encoded);
-        for encoded in drain_ready_pages(&mut self.page_buffer, &mut self.next_expected) {
-            self.doc.add_encoded_page(encoded).with_context(|| {
-                format!(
-                    "Failed to append DjVu page {}",
-                    self.next_expected.saturating_sub(1)
-                )
-            })?;
+        let first_ready = self.next_expected;
+        let ready = drain_ready_pages(&mut self.page_buffer, &mut self.next_expected);
+        for (ready_index, encoded) in (first_ready..).zip(ready) {
+            self.doc
+                .add_encoded_page(encoded)
+                .with_context(|| format!("Failed to append DjVu page {ready_index}"))?;
             self.pages_written += 1;
             self.progress_tracker
                 .update(crate::progress::ProcessingStatus::PdfAppend {
@@ -919,8 +918,8 @@ mod tests {
     use tokio::time::{Duration, timeout};
 
     use super::{
-        DjVmNav, DjvuConfig, DjvuOrchestrator, DjvuWriterHandle, DjvuWriterMessage, PageData,
-        drain_ready_pages, finalize_document_atomic,
+        DjVmNav, DjvuConfig, DjvuOrchestrator, DjvuWriterHandle, DjvuWriterMessage,
+        DjvuWriterState, EncodedPage, PageData, drain_ready_pages, finalize_document_atomic,
     };
 
     fn contains_chunk(bytes: &[u8], chunk: &[u8; 4]) -> bool {
@@ -1048,6 +1047,34 @@ mod tests {
         assert!(contains_chunk(&bytes, b"BG44"));
         assert!(contains_chunk(&bytes, b"Sjbz"));
         assert!(contains_chunk(&bytes, b"TXTz"));
+    }
+
+    #[test]
+    fn append_failure_names_the_page_that_failed_not_the_last_drained() {
+        let doc = Arc::new(DjvuBuilder::new(2).with_dpi(300).build());
+        doc.add_encoded_page(EncodedPage::new(0, vec![0; 4], 8, 8))
+            .expect("seed page 0");
+        let (sender, _receiver) = flume::unbounded();
+        let mut state = DjvuWriterState {
+            doc,
+            total_pages: 2,
+            progress_tracker: crate::progress::ProgressTracker::new(1, sender),
+            output_path: std::path::PathBuf::new(),
+            cancel: exprim::CancellationToken::new(),
+            page_buffer: std::collections::BTreeMap::new(),
+            next_expected: 0,
+            pages_written: 0,
+            navigation: DjVmNav::default(),
+        };
+
+        state
+            .append_in_order(EncodedPage::new(1, vec![0; 4], 8, 8), 1)
+            .expect("page 1 waits for page 0");
+        let error = state
+            .append_in_order(EncodedPage::new(0, vec![0; 4], 8, 8), 0)
+            .expect_err("page 0 already exists in the document");
+
+        assert_eq!(error.to_string(), "Failed to append DjVu page 0");
     }
 
     #[test]

@@ -319,7 +319,7 @@ record lege-ecosystem.observation.bpg-variance-separates-line-art/3 : observatio
 
 record lege-ecosystem.observation.defects-seen-in-flat-control-flow-review/1 : observation {
     title "Small pre-existing defects seen during the flat-control-flow review, kept as they were"
-    state verified
+    state superseded
     statement """
         The review kept behaviour frozen, so these were left as found: (1) lege-process/core/djvu.rs writer: the 'Failed to append DjVu page {}' context uses next_expected - 1 after draining a batch, so an earlier failing page is misnamed. (2) lege-ocr/src/engine.rs scale_hocr_coords (Tesseract only): a 'bbox ' with no closing quote writes 'bbox ' and then the 'b' again, skipping four characters. (3) lege-process/core/cli_progress.rs: the comment says it updates every 10 pages, but any increase counts as significant, so there is no throttling. (4) lege-gpu/src/vision/runtime/compiled.rs resolve_alias stops after 32 hops while memory_plan::resolve_alias loops to a self-alias; longer chains would resolve differently (none exist today). (5) jpxbench prints NaN throughput with --only.
         """
@@ -333,6 +333,26 @@ record lege-ecosystem.observation.defects-seen-in-flat-control-flow-review/1 : o
     ]
     confidence medium
     derived_from [ @lege-ecosystem.work.flat-control-flow-review-20261127 ]
+    author "dk"
+}
+
+record lege-ecosystem.observation.defects-seen-in-flat-control-flow-review/2 : observation {
+    title "Small pre-existing defects seen during the control-flow and comment reviews, kept as they were"
+    state verified
+    statement """
+        Still open from the flat-control-flow review (the DjVu writer's misnamed failing page is fixed): (1) lege-ocr/src/engine.rs scale_hocr_coords (Tesseract only): a 'bbox ' with no closing quote writes 'bbox ' and then the 'b' again, skipping four characters. (2) lege-process/core/cli_progress.rs counts any increase as significant, so its every-10-pages throttle never applies. (3) lege-gpu/src/vision/runtime/compiled.rs resolve_alias stops after 32 hops while memory_plan::resolve_alias loops to a self-alias; longer chains would resolve differently (none exist today). (4) jpxbench prints NaN throughput with --only. Also seen in the comment pass: DjvuConfig::{center_margins, crop_margins, early_page_assembly} are never read, and the lege bin declares a dead duplicate `mod windows_dirs`.
+        """
+    observed_at git:531af070f4f272c1efc2aa58fef74e1340822b5b
+    method manual
+    watches [
+        "lege-ocr/src/engine.rs",
+        "lege-process/core/cli_progress.rs",
+        "lege-gpu/src/vision/runtime/compiled.rs",
+        "lege-process/core/djvu.rs",
+        "lege-process/core/main.rs"
+    ]
+    confidence medium
+    supersedes [ @lege-ecosystem.observation.defects-seen-in-flat-control-flow-review/1 ]
     author "dk"
 }
 

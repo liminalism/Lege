@@ -1151,7 +1151,7 @@ record lege-ecosystem.work.auto-width-about-dialog/1 : work {
 
 record lege-ecosystem.work.comment-and-test-pruning-20261128/1 : work {
     title "Prune comments and low-value tests so agent file reads cost fewer tokens"
-    state active
+    state completed
     scope [
         path "lege-android/**",
         path "lege-document-ocr/**",
@@ -1177,7 +1177,8 @@ record lege-ecosystem.work.comment-and-test-pruning-20261128/1 : work {
         "The stripper kept only the keyword line of multi-line SAFETY and licence comments; workers restored the continuations and a run-integrity check over the merge found none left.",
         "Deleting a comment inside a nested if re-arms clippy's collapsible_if; the three new sites were collapsed into let-chains rather than given their comments back.",
         "lege-render-ffi keeps its pub docs because cbindgen copies them into the committed C header; pdf-integrity keeps one-line docs that missing_docs requires.",
-        "About 45 tests were deleted (constant, default, getter, smoke or duplicate tests) after checking each name against the ledger and Markdown docs; repetitive groups became table tests."
+        "About 45 tests were deleted (constant, default, getter, smoke or duplicate tests) after checking each name against the ledger and Markdown docs; repetitive groups became table tests.",
+        "The DjVu writer drains every in-order page before appending, so the old context read next_expected after the drain; each page is now paired with its index from the first ready one."
     ]
     author "dk"
 }
