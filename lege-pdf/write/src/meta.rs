@@ -3,14 +3,16 @@
 //! The time is injected (`pdf_date`) to keep the crate free of a clock dependency.
 
 use std::io::Write;
+use std::sync::Arc;
 
 use crate::serialize::{write_literal_string, write_name, write_text_string};
-use crate::sink::PdfSink;
-use crate::types::{ObjectId, Result};
+use crate::sink::{PdfSink, StreamBody};
+use crate::types::{ObjectId, Result, WriteError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PdfProfile {
     Pdf14,
+    Pdf16,
     #[default]
     Pdf17,
     PdfA1b,
@@ -20,6 +22,7 @@ impl PdfProfile {
     pub fn version(&self) -> &'static str {
         match self {
             PdfProfile::Pdf14 | PdfProfile::PdfA1b => "1.4",
+            PdfProfile::Pdf16 => "1.6",
             PdfProfile::Pdf17 => "1.7",
         }
     }
@@ -78,6 +81,99 @@ pub fn write_output_intent<W: Write>(sink: &mut PdfSink<W>) -> Result<ObjectId> 
     write_literal_string(&mut d, b"sRGB IEC61966-2.1");
     key(&mut d, b"RegistryName");
     write_literal_string(&mut d, b"http://www.color.org");
+    d.extend_from_slice(b">>");
+    sink.write_indirect(id, &d)?;
+    Ok(id)
+}
+
+// A validated CMYK destination profile, ready to embed verbatim.
+#[derive(Clone)]
+pub struct PressOutputIntent {
+    condition: String,
+    profile: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for PressOutputIntent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PressOutputIntent")
+            .field("condition", &self.condition)
+            .field(
+                "profile",
+                &format_args!("{} bytes (redacted)", self.profile.len()),
+            )
+            .finish()
+    }
+}
+
+const ICC_HEADER_LEN: usize = 128;
+const PRESS_PROFILE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+impl PressOutputIntent {
+    pub fn new(condition: &str, profile: Arc<[u8]>) -> Result<Self> {
+        if condition.trim().is_empty() {
+            return Err(press_error("the output condition identifier is empty"));
+        }
+        if profile.len() > PRESS_PROFILE_MAX_BYTES {
+            return Err(press_error("the ICC profile exceeds the 64 MiB ceiling"));
+        }
+        if profile.len() < ICC_HEADER_LEN {
+            return Err(press_error("the ICC profile header is truncated"));
+        }
+        if profile[8] != 2 && profile[8] != 4 {
+            return Err(press_error("the ICC profile major version is unsupported"));
+        }
+        let declared = u32::from_be_bytes([profile[0], profile[1], profile[2], profile[3]]);
+        if declared as usize != profile.len() {
+            return Err(press_error(
+                "the ICC profile size does not match its declared header size",
+            ));
+        }
+        if &profile[12..16] != b"prtr" {
+            return Err(press_error("the ICC profile is not a printer profile"));
+        }
+        if &profile[16..20] != b"CMYK" {
+            return Err(press_error("the ICC profile colour space is not CMYK"));
+        }
+        if &profile[36..40] != b"acsp" {
+            return Err(press_error("the ICC profile signature is missing"));
+        }
+        Ok(Self {
+            condition: condition.to_string(),
+            profile,
+        })
+    }
+}
+
+fn press_error(message: &str) -> WriteError {
+    WriteError::InvalidArtifact(message.to_string())
+}
+
+pub fn write_press_output_intent<W: Write>(
+    sink: &mut PdfSink<W>,
+    intent: &PressOutputIntent,
+) -> Result<ObjectId> {
+    let profile_id = sink.alloc_id();
+    let mut pdict = Vec::new();
+    pdict.extend_from_slice(b"<</Length ");
+    crate::serialize::write_u64(&mut pdict, intent.profile.len() as u64);
+    pdict.extend_from_slice(b"/N 4/Alternate /DeviceCMYK>>");
+    sink.write_stream(
+        profile_id,
+        &pdict,
+        &StreamBody::Shared(intent.profile.clone()),
+    )?;
+
+    let id = sink.alloc_id();
+    let mut d = Vec::new();
+    d.extend_from_slice(b"<<");
+    key(&mut d, b"Type");
+    write_name(&mut d, b"OutputIntent");
+    key(&mut d, b"S");
+    write_name(&mut d, b"GTS_PDFX");
+    key(&mut d, b"OutputConditionIdentifier");
+    write_text_string(&mut d, &intent.condition);
+    key(&mut d, b"DestOutputProfile");
+    crate::serialize::write_ref(&mut d, profile_id);
     d.extend_from_slice(b">>");
     sink.write_indirect(id, &d)?;
     Ok(id)

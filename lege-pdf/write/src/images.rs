@@ -179,6 +179,20 @@ pub fn write_image_xobject<W: Write>(
             end_dict(&mut dict);
             write_body(sink, &dict, indices)
         }
+        PdfImageResource::Cmyk16(image) => {
+            let mut dict = Vec::new();
+            begin_image(&mut dict, image.width, image.height, image.data.len());
+            key(&mut dict, b"ColorSpace");
+            write_name(&mut dict, b"DeviceCMYK");
+            key(&mut dict, b"BitsPerComponent");
+            write_i64(&mut dict, 16);
+            key(&mut dict, b"Interpolate");
+            dict.extend_from_slice(b"false");
+            key(&mut dict, b"Filter");
+            write_name(&mut dict, b"FlateDecode");
+            end_dict(&mut dict);
+            write_body(sink, &dict, &image.data)
+        }
     }
 }
 

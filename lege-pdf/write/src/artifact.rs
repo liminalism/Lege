@@ -1,10 +1,14 @@
 //! The entire public input vocabulary (dev-notes/lege-pdf/write-PLAN.md §4.2): every image variant
 //! maps to one dictionary shape in `images.rs`; adding one is a plan change, not a drop-in.
 
+use std::io::Write;
 use std::sync::Arc;
 
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+
 use crate::resources::SharedResourceId;
-use crate::types::{Affine, PdfRect, ResourceName};
+use crate::types::{Affine, PdfRect, ResourceName, Result, WriteError};
 
 #[derive(Debug)]
 pub struct PdfPageArtifact {
@@ -89,6 +93,14 @@ pub enum ColorModel {
     Gray,
 }
 
+// 16-bit DeviceCMYK samples, already interleaved big-endian and zlib-deflated.
+#[derive(Debug)]
+pub struct Cmyk16Image {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) data: Arc<[u8]>,
+}
+
 // Bytes are already encoded; the writer never re-encodes.
 #[derive(Debug)]
 pub enum PdfImageResource {
@@ -133,9 +145,44 @@ pub enum PdfImageResource {
         height: u32,
         color: ColorModel,
     },
+    Cmyk16(Cmyk16Image),
 }
 
 impl PdfImageResource {
+    pub fn cmyk16(width: u32, height: u32, samples: &[[u16; 4]]) -> Result<PdfImageResource> {
+        if width == 0 || height == 0 {
+            return Err(WriteError::InvalidArtifact(
+                "CMYK16 image dimensions must be nonzero".to_string(),
+            ));
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(8))
+            .ok_or_else(|| {
+                WriteError::InvalidArtifact("CMYK16 image dimensions overflow".to_string())
+            })?;
+        let expected_samples = expected / 8;
+        if samples.len() != expected_samples {
+            return Err(WriteError::InvalidArtifact(format!(
+                "CMYK16 image expects {expected_samples} samples, got {}",
+                samples.len()
+            )));
+        }
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        for pixel in samples {
+            for channel in pixel {
+                let bytes = channel.to_be_bytes();
+                encoder.write_all(&bytes).map_err(WriteError::from)?;
+            }
+        }
+        let data = encoder.finish().map_err(WriteError::from)?;
+        Ok(PdfImageResource::Cmyk16(Cmyk16Image {
+            width,
+            height,
+            data: Arc::from(data),
+        }))
+    }
+
     pub fn width(&self) -> u32 {
         match self {
             PdfImageResource::Jpeg { width, .. }
@@ -144,6 +191,7 @@ impl PdfImageResource {
             | PdfImageResource::CcittGroup4 { width, .. }
             | PdfImageResource::Indexed8 { width, .. }
             | PdfImageResource::Flate8 { width, .. } => *width,
+            PdfImageResource::Cmyk16(image) => image.width,
         }
     }
 
@@ -155,6 +203,7 @@ impl PdfImageResource {
             | PdfImageResource::CcittGroup4 { height, .. }
             | PdfImageResource::Indexed8 { height, .. }
             | PdfImageResource::Flate8 { height, .. } => *height,
+            PdfImageResource::Cmyk16(image) => image.height,
         }
     }
 
@@ -178,6 +227,7 @@ impl PdfImageResource {
             PdfImageResource::Indexed8 {
                 palette, indices, ..
             } => (palette.len() + indices.len()) as u64,
+            PdfImageResource::Cmyk16(image) => image.data.len() as u64,
         }
     }
 }

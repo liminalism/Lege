@@ -6,11 +6,14 @@ use std::sync::Arc;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
-use crate::artifact::{PdfPageArtifact, TextFont};
+use crate::artifact::{PdfImageResource, PdfPageArtifact, TextFont};
 use crate::content::ContentWriter;
 use crate::font::{EmbeddedFont, write_embedded_font, write_embedded_font_at, write_helvetica};
 use crate::images::write_image_xobject;
-use crate::meta::{DocumentMeta, PdfProfile, write_info, write_output_intent};
+use crate::meta::{
+    DocumentMeta, PdfProfile, PressOutputIntent, write_info, write_output_intent,
+    write_press_output_intent,
+};
 use crate::outline::{OutlineItem, write_outline};
 use crate::pages::{
     CatalogExtras, WrittenPageSlots, write_catalog, write_length_dict, write_page_dict,
@@ -40,6 +43,7 @@ pub struct DocumentWriter<W: Write> {
     lang: Option<String>,
     structure: Vec<String>,
     page_labels: Option<Vec<u8>>,
+    press_intent: Option<PressOutputIntent>,
 }
 
 impl<W: Write> std::fmt::Debug for DocumentWriter<W> {
@@ -60,6 +64,7 @@ impl<W: Write> std::fmt::Debug for DocumentWriter<W> {
             .field("glyph_fonts", &self.glyph_fonts)
             .field("glyph_font_ids", &self.glyph_font_ids)
             .field("bookmarks", &self.bookmarks)
+            .field("press_intent", &self.press_intent)
             .finish()
     }
 }
@@ -92,9 +97,20 @@ impl<W: Write> DocumentWriter<W> {
             lang: None,
             structure: Vec::new(),
             page_labels: None,
+            press_intent: None,
         };
         // Reserved first so pages written on arrival can carry a valid /Parent.
         w.pages_root = w.sink.alloc_id();
+        Ok(w)
+    }
+
+    pub fn with_press_intent(
+        writer: W,
+        total_pages: usize,
+        intent: PressOutputIntent,
+    ) -> Result<Self> {
+        let mut w = Self::with_profile(writer, total_pages, PdfProfile::Pdf16)?;
+        w.press_intent = Some(intent);
         Ok(w)
     }
 
@@ -138,6 +154,10 @@ impl<W: Write> DocumentWriter<W> {
     }
 
     pub fn add_page(&mut self, artifact: &PdfPageArtifact) -> Result<()> {
+        for element in artifact.elements.iter() {
+            refuse_legacy_cmyk(self.profile, &element.image)?;
+        }
+
         let mut xobjects = Vec::with_capacity(artifact.elements.len());
         let mut content = ContentWriter::new();
 
@@ -265,10 +285,12 @@ impl<W: Write> DocumentWriter<W> {
             write_outline(&mut self.sink, &self.slots, &items)?
         };
 
-        let output_intent = if self.profile.wants_pdfa_metadata() {
-            Some(write_output_intent(&mut self.sink)?)
-        } else {
-            None
+        let output_intent = match &self.press_intent {
+            Some(intent) => Some(write_press_output_intent(&mut self.sink, intent)?),
+            None if self.profile.wants_pdfa_metadata() => {
+                Some(write_output_intent(&mut self.sink)?)
+            }
+            None => None,
         };
         let info = if self.profile.wants_pdfa_metadata() || self.metadata_explicit {
             Some(write_info(&mut self.sink, &self.meta)?)
@@ -375,6 +397,20 @@ fn write_structure_tree<W: Write>(
     d.extend_from_slice(b"]>>");
     sink.write_indirect(root, &d)?;
     Ok(root)
+}
+
+// A 16-bit CMYK image is only representable from PDF 1.5 on; refuse it before any page objects
+// are written so a legacy document is never left half-emitted.
+fn refuse_legacy_cmyk(profile: PdfProfile, image: &PdfImageResource) -> Result<()> {
+    if !matches!(profile, PdfProfile::Pdf14 | PdfProfile::PdfA1b) {
+        return Ok(());
+    }
+    match image {
+        PdfImageResource::Cmyk16(_) => Err(WriteError::InvalidArtifact(
+            "16-bit CMYK images require PDF 1.5 or later".to_string(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn deflate(data: &[u8]) -> Result<Vec<u8>> {
