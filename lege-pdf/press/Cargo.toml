@@ -1,0 +1,19 @@
+[package]
+name = "lege-press-raster"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[workspace]
+
+[dependencies]
+exprim = { path = "../../../exprim" }
+color-icc = { path = "../../../color-print-project/color-icc" }
+color-gamut = { path = "../../../color-print-project/color-gamut" }
+print-pdf = { path = "../../../color-print-project/print-pdf", default-features = false }
+print-sdk = { path = "../../../color-print-project/print-sdk" }
+lege-pdf-write = { path = "../write" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
