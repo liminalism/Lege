@@ -2,11 +2,10 @@ akr-lock 0.1
 project lege-ecosystem
 
 build {
-    tool "akr 0.8.0"
+    tool "akr 0.8.2"
     grammar "0.1"
     vocabulary "0.3"
-    commit git:18335305fe8d5582cd9e43bff69bc845cdcc8539
-    source_graph "sha256:bdfdc2f9aec1d8ab08295d72d02b3536ebfc61808dab8bff7b48f96ebaed46aa"
+    source_graph "sha256:54aab886d7f2841be42075251c8443587cf5841f8e6f6ac5a68671e720045f70"
 }
 
 source ".akr/project.akr" {
@@ -35,8 +34,8 @@ source ".akr/records/lege-ecosystem-perf/observations.akr" {
 }
 
 source ".akr/records/lege-ecosystem-perf/papercuts.akr" {
-    hash "sha256:43d3250023c330b1caf4bdae884f94b2c33ce51b7788375a0bba36b31dc5f0fc"
-    records 37
+    hash "sha256:3ea0f0b2fb853a11470ec60336f67846c2a680eb44ab2dbcfabb434cf8da1d5a"
+    records 38
 }
 
 source ".akr/records/lege-ecosystem-perf/policies.akr" {
@@ -60,13 +59,13 @@ source ".akr/records/lege-ecosystem/assessments.akr" {
 }
 
 source ".akr/records/lege-ecosystem/decisions.akr" {
-    hash "sha256:79fb19d37d67ac6091122e0876da8217835925582802e70443997945eda54862"
-    records 32
+    hash "sha256:1a0a41f67747af34623e9411c8e2aee6c4d833e2a414a5ddb5934a5bc619bffa"
+    records 33
 }
 
 source ".akr/records/lege-ecosystem/evidence.akr" {
-    hash "sha256:1a562794b271906b3107e0e8293e07eeb424e1c5a060f8a500492dff1b35b962"
-    records 348
+    hash "sha256:ddf0bd860d94d84655e52427ab5188a42fddd0a11f03745ba67dd5377316fd62"
+    records 349
 }
 
 source ".akr/records/lege-ecosystem/milestones.akr" {
@@ -80,8 +79,8 @@ source ".akr/records/lege-ecosystem/observations.akr" {
 }
 
 source ".akr/records/lege-ecosystem/papercuts.akr" {
-    hash "sha256:727a29f58016aaf6ac769126131f78ea4312572a8566079f700b8ae02e9dc535"
-    records 345
+    hash "sha256:09937dff52bff8c488dfe908eee193454a0d6d5dba1024e15a01520a9ec08238"
+    records 359
 }
 
 source ".akr/records/lege-ecosystem/policies.akr" {
@@ -100,8 +99,8 @@ source ".akr/records/lege-ecosystem/requirements.akr" {
 }
 
 source ".akr/records/lege-ecosystem/work.akr" {
-    hash "sha256:71eea72aa2583c3736d94de46c185db16bb046f0e3c4b8b44e0c4aef1fbf36cb"
-    records 179
+    hash "sha256:6dffc38300a18f7e334deff67ca46aee853a0c0442d89e5a99ae29f04e671902"
+    records 180
 }
 
 resolution @lege-ecosystem.assessment.glyph-outlines-rasterized-into-a-jbig2-layer/1 {
@@ -279,6 +278,12 @@ resolution @lege-ecosystem.decision.nup-grid-is-read-in-the-sheets-own-frame/1 {
 }
 
 resolution @lege-ecosystem.decision.printing-defers-prepress-to-lege-pdf-write/1 {
+    slot derived_from
+    to @lege-ecosystem.work.office-printing/1
+    hash "sha256:c034f9282f9d9153aa91c0a8bccd1171601ea5ccff3f9d51db2cee400a0fb9ac"
+}
+
+resolution @lege-ecosystem.decision.printing-defers-prepress-to-lege-pdf-write/2 {
     slot derived_from
     to @lege-ecosystem.work.office-printing/1
     hash "sha256:c034f9282f9d9153aa91c0a8bccd1171601ea5ccff3f9d51db2cee400a0fb9ac"
@@ -1525,8 +1530,13 @@ seal @lege-ecosystem.decision.pipeline-memory-policy-from-external-review/1 {
 }
 
 seal @lege-ecosystem.decision.printing-defers-prepress-to-lege-pdf-write/1 {
+    state superseded
+    hash "sha256:39ce45337f2733244a3b266ea61e2da54e97a5b3168f848c3c00bc225e26adf0"
+}
+
+seal @lege-ecosystem.decision.printing-defers-prepress-to-lege-pdf-write/2 {
     state active
-    hash "sha256:b6be5e171b3df6c6cc5f251a71f34e56a49600826895cd08ca738e20fef5af4c"
+    hash "sha256:07d6cf43fcd0e98a6985b6cf6fc9feff44faa1b0e69652e02eb1d8731c138759"
 }
 
 seal @lege-ecosystem.decision.renderer-extracted-as-exprim/1 {
@@ -2724,6 +2734,11 @@ seal @lege-ecosystem.evidence.ocr-production-clippy-2026-08-11/1 {
     hash "sha256:46c3b360ece164a40f9ee954a5a46d753725b3ac8f80037945e43812d7113070"
 }
 
+seal @lege-ecosystem.evidence.ocr-text-page-edge-extraction/1 {
+    state verified
+    hash "sha256:ccafbb95e5045479f6c9900617220a89e9f6403f2a7b428de6a3389a08c3e5bb"
+}
+
 seal @lege-ecosystem.evidence.ocr-v5-v6-recipe-20260820/1 {
     state superseded
     hash "sha256:e75435e9f431573bd0506cc1816259081d4284a646e94b9b1936285c58f2285f"
@@ -3890,18 +3905,38 @@ seal @lege-ecosystem.papercut.agents-md-documents-knowledge-context-get/2 {
 }
 
 seal @lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g024-a-recorded/1 {
+    state superseded
+    hash "sha256:d626af30db6a7012bd0e0064f3b5471a9216dd62ebec38303e2f1fdc6a969aec"
+}
+
+seal @lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g024-a-recorded/2 {
     state verified
-    hash "sha256:7254988372240638fb78fcbe9cd174939e29f4a0818bad80ce6234e065bf3bab"
+    hash "sha256:bf5ae461f4838a857efcc7018f0f7698e790e9578dde9907ae050ea78790eb9f"
 }
 
 seal @lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g025-exit-status/1 {
+    state superseded
+    hash "sha256:f7762c145511865e6c48fc9406297c0e44bf48378a929098745e3f329719b8ce"
+}
+
+seal @lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g025-exit-status/2 {
     state verified
-    hash "sha256:63673af25d1f3966bff9ef79bbe51c804479dde50c5b790d13a2890fe45411d9"
+    hash "sha256:966f9162ffcf54027095569ff95b51d6785b3f78eba02e4043712d553a051885"
+}
+
+seal @lege-ecosystem.papercut.akr-check-0-8-2-still-raises-akr-g025-false/1 {
+    state verified
+    hash "sha256:2513ab5bc83f3eb56a23ea4306629d0b9ad63fb1ec0eb4ada293d9eb19663f61"
 }
 
 seal @lege-ecosystem.papercut.akr-explain-decision-lists-relation-names/1 {
+    state superseded
+    hash "sha256:db0ef5b8fd2fee6889a0099961cfd885a8ccd8535ccdf2c97dabb26fb6edd872"
+}
+
+seal @lege-ecosystem.papercut.akr-explain-decision-lists-relation-names/2 {
     state verified
-    hash "sha256:73796065b07f84575bfe47a5d141eb8939f009c55f612aa71654d284c8351818"
+    hash "sha256:bb738c82ad5e4285c7dd695240cd077c6efa2de330e815b61d14bc96ab1bcef0"
 }
 
 seal @lege-ecosystem.papercut.akr-import-ingest-of-a-long-planning-document/1 {
@@ -3945,8 +3980,13 @@ seal @lege-ecosystem.papercut.akr-mcp-failed-to-connect-and-codegraph-mcp/4 {
 }
 
 seal @lege-ecosystem.papercut.akr-mcp-resolves-its-ledger-once-from-dir-or/1 {
+    state superseded
+    hash "sha256:da75937a3e81432ac20f888cdd2e0d485b7c4e0475f28ca5785c77225ae35275"
+}
+
+seal @lege-ecosystem.papercut.akr-mcp-resolves-its-ledger-once-from-dir-or/2 {
     state verified
-    hash "sha256:4cf6addcff8d50023f44263c4d528ea509e5ac7551ed9434138d06831bb2dea4"
+    hash "sha256:5a09ecaec01e03f28d0fab1a12a6e08749eb433bf6a84a2ccb744398935fc93c"
 }
 
 seal @lege-ecosystem.papercut.akr-mcp-server-failed-to-connect-at-session/1 {
@@ -4139,6 +4179,11 @@ seal @lege-ecosystem.papercut.cleaning-the-task-created-temporary-akr-test/2 {
     hash "sha256:6b26e193140ab6928f7332fcc3988c1370d4b7705ed66a2d2a6afe66edac4edd"
 }
 
+seal @lege-ecosystem.papercut.collated-1-papercuts-from-dustrag/1 {
+    state verified
+    hash "sha256:40c4c4d41b216b80712f12526152d0a152e5038ccfc4f2541dcc76b0e0897689"
+}
+
 seal @lege-ecosystem.papercut.collated-208-papercuts-from-akr-evidence-intake/1 {
     state superseded
     hash "sha256:cef364cb5f8435f6f3bd678d0f53afdf5358a55560efca444ed14a4907ebf366"
@@ -4147,6 +4192,11 @@ seal @lege-ecosystem.papercut.collated-208-papercuts-from-akr-evidence-intake/1 
 seal @lege-ecosystem.papercut.collated-208-papercuts-from-akr-evidence-intake/2 {
     state verified
     hash "sha256:858c3da27808a9ec4346a532c84b490b80e37529f40d629b502b63630cae7a4e"
+}
+
+seal @lege-ecosystem.papercut.collated-3-papercuts-from-sys-liminalkit/1 {
+    state verified
+    hash "sha256:28d6fb1218ac5769bceb6eeb1fa495a976776ee89d055fd560698e07095ace5b"
 }
 
 seal @lege-ecosystem.papercut.concurrent-cargo-publish-dry-run-recreated/1 {
@@ -4170,8 +4220,13 @@ seal @lege-ecosystem.papercut.configuring-the-lean-turboocr-tensorrt-text/2 {
 }
 
 seal @lege-ecosystem.papercut.creating-a-git-worktree-on-the-windows-checkout/1 {
+    state superseded
+    hash "sha256:d41ec53f17c083307e0cd9a67da7ab8a247a9e09517c90de8db1b734a406acf8"
+}
+
+seal @lege-ecosystem.papercut.creating-a-git-worktree-on-the-windows-checkout/2 {
     state verified
-    hash "sha256:4636dec5bb356a3e53304b26e3995948e9f5b6284bfa35f4556cc514af91b66d"
+    hash "sha256:b2a0314668b9db0749de93d673f61fea28329e934469dc4b6e5041e0943f24f4"
 }
 
 seal @lege-ecosystem.papercut.creating-the-jbig2-roadmap-work-record-failed/1 {
@@ -4275,8 +4330,13 @@ seal @lege-ecosystem.papercut.encode-ssim-dwt-cached-outer-rungs-do-not-rerun/2 
 }
 
 seal @lege-ecosystem.papercut.evidence-add-positional-key-names-the-new/1 {
+    state superseded
+    hash "sha256:3c446992845d96b231b8a5334b0254d8db9a3185ceb9d7f300d7321ccdf3b6e3"
+}
+
+seal @lege-ecosystem.papercut.evidence-add-positional-key-names-the-new/2 {
     state verified
-    hash "sha256:279f29c6ab0159573c0c7fc9c7322a9077be93da0e5b7ddf4bb89394da90844a"
+    hash "sha256:f9b78ebf625b0ed4d1aa722b2d2ae24b4d10f61122d856eacfc0b5498227e3f0"
 }
 
 seal @lege-ecosystem.papercut.evidence-records-routinely-cite-agent-scratch/1 {
@@ -4975,8 +5035,13 @@ seal @lege-ecosystem.papercut.the-lean-turboocr-linux-build-finds-cuda/2 {
 }
 
 seal @lege-ecosystem.papercut.the-mcp-validate-tool-accepts-a-diagnostic/1 {
+    state superseded
+    hash "sha256:e2323d5004172605941b0c54bd9127ace9f559a59c516b0a397658c99c8ab93a"
+}
+
+seal @lege-ecosystem.papercut.the-mcp-validate-tool-accepts-a-diagnostic/2 {
     state verified
-    hash "sha256:1c0631aac1c6850e7be73a708b9d690ff8ecf8e0762ca117620cdea749453768"
+    hash "sha256:f700b57d9637dfe2ceb8a422c9c9a5b5404d359c955ea2a0cf68cc961caea91c"
 }
 
 seal @lege-ecosystem.papercut.the-new-crate-local-print-pdf-fixture-was/1 {
@@ -5050,8 +5115,13 @@ seal @lege-ecosystem.papercut.the-project-s-auto-installed-rust-1-97-1/2 {
 }
 
 seal @lege-ecosystem.papercut.the-proposed-viewer-movement-and-reliability/1 {
+    state superseded
+    hash "sha256:1f7379278279d35b49c827e5eff49ba66079f49210f14bf211f8eca6c83d3db9"
+}
+
+seal @lege-ecosystem.papercut.the-proposed-viewer-movement-and-reliability/2 {
     state verified
-    hash "sha256:a9790c8d8ffb855bb20af80ae97bd37c43ad8a1647a69eddb6190555d6714cae"
+    hash "sha256:6aaa172db549b4a6011ea1418c0b7f848376b08811852fee46e9711e9737ea8f"
 }
 
 seal @lege-ecosystem.papercut.the-publication-benchmark-s-planned-shared/1 {
@@ -5120,8 +5190,13 @@ seal @lege-ecosystem.papercut.the-running-knowledge-validate-server-rejects/2 {
 }
 
 seal @lege-ecosystem.papercut.the-scoping-20261108-measurement-harnesses/1 {
+    state superseded
+    hash "sha256:2c693d97ae695cf408cab3d01eab8c452b20f3aee9c8aba13bb5879c063850b1"
+}
+
+seal @lege-ecosystem.papercut.the-scoping-20261108-measurement-harnesses/2 {
     state verified
-    hash "sha256:1078b0d05eb885d2ca13eb8b221a75e2ca42248ded055e8dc802fcec8fe1a0ef"
+    hash "sha256:c310354193edbe73a96de5da885c0ce46c0e33b767f0f6dce8eab460afbd3244"
 }
 
 seal @lege-ecosystem.papercut.the-session-8c-49-94mp-oracle-sweep-makes-no/1 {
@@ -5192,6 +5267,16 @@ seal @lege-ecosystem.papercut.the-windows-tensorrt-cache-canonicalized/1 {
 seal @lege-ecosystem.papercut.the-windows-tensorrt-cache-canonicalized/2 {
     state verified
     hash "sha256:98b1697df27129fab68c9e0f6fdacdb55dc3ecaa7dfa2ab82e20a712343c03e9"
+}
+
+seal @lege-ecosystem.papercut.the-work-proposal-rejected-a-generic-summary/1 {
+    state superseded
+    hash "sha256:a734f65f169bba626992bf13c108aad3d0f5b90ec9ea910e6f2eea986a821a8e"
+}
+
+seal @lege-ecosystem.papercut.the-work-proposal-rejected-a-generic-summary/2 {
+    state verified
+    hash "sha256:35b347f38c987ffa4165657818d11a2a58fc36c5515f06307e274c1627b5e938"
 }
 
 seal @lege-ecosystem.papercut.tried-running-lege-cli-with-pages-10-14/1 {
@@ -6014,6 +6099,11 @@ seal @lege-ecosystem.work.ocr-product-foundation/2 {
     hash "sha256:6b77818c223505014c5822290a07f2919f581af9cb55606d0d63d09cf1d1daa1"
 }
 
+seal @lege-ecosystem.work.ocr-text-page-edge/1 {
+    state completed
+    hash "sha256:62ade0c522e5e8c57220fa1f13c0a35e5b78caf918da59b561f058eeea3fc64a"
+}
+
 seal @lege-ecosystem.work.office-printing/1 {
     state completed
     hash "sha256:c034f9282f9d9153aa91c0a8bccd1171601ea5ccff3f9d51db2cee400a0fb9ac"
@@ -6171,7 +6261,7 @@ seal @lege-ecosystem.work.preservation-mode/2 {
 
 seal @lege-ecosystem.work.preservation-mode/3 {
     state active
-    hash "sha256:0c2c15c652e0aaa4492f303397b4f81e648cc03306f0def71453a83cefc68194"
+    hash "sha256:f62747d14223010e7bb27f35190db0fd8b08446fcffe9e4ac8e97ab0d0e8af51"
 }
 
 seal @lege-ecosystem.work.preserve-jbig2-smask-text-plane/1 {
@@ -6630,8 +6720,13 @@ seal @lege-ecosystem-perf.papercut.creating-the-finalization-work-record-failed/
 }
 
 seal @lege-ecosystem-perf.papercut.imported-lege-ecosystem-perf-audit-work-records/1 {
+    state superseded
+    hash "sha256:e261a48aecaecad74f270d818642c88f2c2ae0343433b59128291e1f173e71b3"
+}
+
+seal @lege-ecosystem-perf.papercut.imported-lege-ecosystem-perf-audit-work-records/2 {
     state verified
-    hash "sha256:5595956fc334cac04c4e5eecf3eaf1daec2004400ee6e866c49e5a6b103d182f"
+    hash "sha256:778abcfce9eb1beb5c235345bb53ad0f571444c20c0625199b6834670c28c87a"
 }
 
 seal @lege-ecosystem-perf.papercut.knowledge-context-withheld-a-4-1k-token-bundle/1 {

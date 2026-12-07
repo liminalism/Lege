@@ -2861,6 +2861,18 @@ record lege-ecosystem.evidence.ocr-production-clippy-2026-08-11/1 : evidence {
         """
 }
 
+record lege-ecosystem.evidence.ocr-text-page-edge-extraction/1 : evidence {
+    title "Page-clipped PDF extraction keeps the complete final OCR word"
+    state verified
+    result pass
+    method observation
+    observed_at git:aefe957c6fe0c178d288680ac88820ae2eeaaec8
+    summary """
+        On a synthetic 915-point page with Lege's glyphless font, PyMuPDF 1.28.2 and Poppler 26.09.0 extracted 'uncon' at natural advances and 'unconcentrated' after fitting. PyMuPDF measured the rightmost edge moving from x=970.0 to x=914.9904, and the rendered pixels matched before and after.
+        """
+    author "dk"
+}
+
 record lege-ecosystem.evidence.ocr-v5-v6-recipe-20260820/1 : evidence {
     title "PP-OCRv5 versus PP-OCRv6 recipe PDF smoke benchmark"
     state superseded

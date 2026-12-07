@@ -3445,7 +3445,8 @@ record lege-ecosystem.work.jp2lam-jpeg-2000-decoder-optimization-plan/1 : work {
         "A fused 9/7 vertical lift and a Tier-1 empty-column skip were bit-exact but neutral; PGO was not tried because llvm-profdata is absent on this host.",
         "The real lever is allocator churn: reusing the large coefficient buffers cut 20-30% on RGB scans, but retaining them costs up to ~110 MB per render worker.",
         "Chose Option 1 over mimalloc or leaving fresh allocation: a byte-capped 128 MiB Jp2BufferPool in jp2lam owned once per JpxCodec/RenderSession and attached per decode via drop guard.",
-        "Landed in exprim 5b8fc4ab: pools Tier-1 subband planes and 9/7 and 5/3 DWT buffers bit-identically, cutting colour 9/7 decode time 22-34% and grayscale 5/3 up to 50%."
+        "Landed in exprim 5b8fc4ab: pools Tier-1 subband planes and 9/7 and 5/3 DWT buffers bit-identically, cutting colour 9/7 decode time 22-34% and grayscale 5/3 up to 50%.",
+        "Reconciliation 2026-12-06: no jp2lam changes in exprim since the 2026-11-27 recheck but control-flow flattening; every tail item remains demand-gated with no consumer, so the record stays open."
     ]
     supersedes [ @lege-ecosystem-perf.jp2.decode-optimization-handoff-2026-08-09/1 ]
     author "dk"
@@ -4469,6 +4470,35 @@ record lege-ecosystem.work.ocr-product-foundation/2 : work {
     supersedes [ @lege-ecosystem.work.ocr-product-foundation/1 ]
 }
 
+record lege-ecosystem.work.ocr-text-page-edge/1 : work {
+    title "Keep invisible OCR words inside the PDF page edge"
+    state completed
+    scope [
+        path "lege-document-ocr/crates/export/src/lib.rs",
+        path "lege-pdf/write/**",
+        path "lege-process/core/pdf_artifact.rs"
+    ]
+    intent """
+        Fit invisible OCR text to the detected horizontal bounds and the PDF page edge so clipping extractors preserve final letters.
+        """
+    trace [
+        "The OCR adapters discarded detected widths, while the writer used box height for horizontal advances, letting long runs extend beyond the page.",
+        "Cap horizontal advances against detected widths and the page edge independently of the baseline and height.",
+        "A synthetic reproduction passed default PyMuPDF and Poppler extraction with identical raster output, recorded in lege-ecosystem.evidence.ocr-text-page-edge-extraction."
+    ]
+    acceptance {
+        check writer-tests {
+            statement """
+                Writer coverage checks horizontal fitting for a word at the page edge.
+                """
+            method command
+            command "cargo test -p lege-pdf-write --offline --lib"
+            passed_at git:aefe957c6fe0c178d288680ac88820ae2eeaaec8
+        }
+    }
+    author "dk"
+}
+
 record lege-ecosystem.work.office-printing/1 : work {
     title "Build lege-pdf-print: office printing for the Lege PDF stack"
     state completed
@@ -4839,6 +4869,9 @@ record lege-ecosystem.work.pagepress-builds-against-exprim/1 : work {
     note """
         Scoped 2026-11-27. Separate hygiene in the PagePress repo, to be asked before doing: it has no .gitignore, tracks target/ (3979 files), and its GUI, README, src/pdf_import.rs and tests/pdf_merge.rs exist only uncommitted.
         """
+    trace [
+        "Reconciliation 2026-12-06: re-ran both test commands green (core 16+7+9, GUI 34) and both manifests resolve exprim-only; only the manual GUI thumbnail eyeball blocks completion."
+    ]
     acceptance {
         check pagepress-core-tests {
             statement """
@@ -4890,7 +4923,8 @@ record lege-ecosystem.work.pagepress-pdf-import-followup/1 : work {
         """
     note "PagePress already imports and merges existing PDF pages through its temporary lopdf backend; lege-pdf-read integration is the remaining backend follow-up."
     trace [
-        "Scoped 2026-11-27 as L across three repos; build repair split into pagepress-builds-against-exprim. Keeping lopdf is the pragmatic answer until the import API exists."
+        "Scoped 2026-11-27 as L across three repos; build repair split into pagepress-builds-against-exprim. Keeping lopdf is the pragmatic answer until the import API exists.",
+        "Reconciliation 2026-12-06: lege-pdf-write still has no add_imported_page and exprim exposes no stable page-import API, so the lopdf backend stays; nothing landed since scoping."
     ]
     after [ @lege-ecosystem.milestone.pagepress-mvp ]
     author "dk"
@@ -5816,7 +5850,8 @@ record lege-ecosystem.work.preservation-mode/3 : work {
         "Deferred coloured ink: both writers need new layers and no corpus book with rubrics or stamps is known; --help says ink is black.",
         "Split the dark-painting binarizer defect into its own work; Preserve is insulated by keeping full-page pictures as premasked regions.",
         "Always Rgb8 under a passed-through mask in preserve mode: gray_suitability measures render fidelity, not colour, so it cannot single out grey scans.",
-        "Colour fix landed; decode, size table and coverage evaluated 2026-11-27. Left: open a Preserve DjVu in djview by eye."
+        "Colour fix landed; decode, size table and coverage evaluated 2026-11-27. Left: open a Preserve DjVu in djview by eye.",
+        "Reconciliation 2026-12-06: size table, coverage trigger and ddjvu evidence exist verified in the ledger but were never linked; djview-by-eye and the cargo-test pass are still open, record stays active."
     ]
     claim coverage-has-no-producer {
         text """

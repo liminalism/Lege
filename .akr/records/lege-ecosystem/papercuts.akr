@@ -408,7 +408,7 @@ record lege-ecosystem.papercut.agents-md-documents-knowledge-context-get/2 : pap
 
 record lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g024-a-recorded/1 : papercut {
     title "`akr check` 0.6.2 raises AKR-G024 (\"a recorded command names no test…"
-    state verified
+    state superseded
     statement """
         `akr check` 0.6.2 raises AKR-G024 ("a recorded command names no test that exists") on 16 evidence records whose `command` is not a test filter at all: it takes fragments of file names and arguments as test names (`aubman_and_` from `Taubman_and_Marcellin.pdf`, `tructures_processed_2026` from an output path, `raw_3rd_batch`, `audit_provenance` from a script path) and it reports `print_cli` from `cargo test -p lege-pdf-agent --test print_cli` although lege-pdf/agent/tests/print_cli.rs is tracked (a `--test` target is a file name, not a function name). Under --strict these warnings fail the check, and the only way to clear them is to rewrite the recorded command of sealed evidence. Guess at a fix: only parse a filter out of commands whose program is `cargo test`/`cargo nextest`, resolve `--test <name>` against tests/<name>.rs, and exempt evidence records (which report what was run) as opposed to acceptance checks (which gate).
         """
@@ -418,9 +418,23 @@ record lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g024-a-recorded/1 : pa
     created_at 2026-11-05
 }
 
+record lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g024-a-recorded/2 : papercut {
+    title "`akr check` 0.6.2 raises AKR-G024 (\"a recorded command names no test…"
+    state verified
+    statement """
+        `akr check` 0.6.2 raises AKR-G024 ("a recorded command names no test that exists") on 16 evidence records whose `command` is not a test filter at all: it takes fragments of file names and arguments as test names (`aubman_and_` from `Taubman_and_Marcellin.pdf`, `tructures_processed_2026` from an output path, `raw_3rd_batch`, `audit_provenance` from a script path) and it reports `print_cli` from `cargo test -p lege-pdf-agent --test print_cli` although lege-pdf/agent/tests/print_cli.rs is tracked (a `--test` target is a file name, not a function name). Under --strict these warnings fail the check, and the only way to clear them is to rewrite the recorded command of sealed evidence. Guess at a fix: only parse a filter out of commands whose program is `cargo test`/`cargo nextest`, resolve `--test <name>` against tests/<name>.rs, and exempt evidence records (which report what was run) as opposed to acceptance checks (which gate).
+        """
+    observed_at git:bd2bc8caad33b73e631abf4c0ac4040e208a62fd
+    about "akr"
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g024-a-recorded/1 ]
+    author "claude"
+    created_at 2026-11-05
+}
+
 record lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g025-exit-status/1 : papercut {
     title "`akr check` 0.6.2 raises AKR-G025 (\"exit status cannot be trusted\",…"
-    state verified
+    state superseded
     statement """
         `akr check` 0.6.2 raises AKR-G025 ("exit status cannot be trusted", pipeline) on 10 evidence records where it either is not a pipeline or the last stage is the assertion: a `|` inside a regex alternation (`grep -rn lege-process|lege_process`, `rg -n 'A|B|C'`) or inside a prose bracket (`[40-80 | 40-240 | all]`) is read as a pipe, and `... | rg -q PATTERN`, `... | jq -e EXPR`, `... | sha256sum` are flagged although the final command's status or output is exactly what was observed. G024 and G025 are also absent from the report while the working tree has uncommitted watched paths (only AKR-G004 shows), so a ledger that looked like 19 diagnostics before a commit turns into 26 promoted errors after it. Guess at a fix: tokenise with shell quoting before looking for `|`, accept pipelines whose last stage is a known asserting filter, and report these rules regardless of G004.
         """
@@ -430,7 +444,45 @@ record lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g025-exit-status/1 : p
     created_at 2026-11-05
 }
 
+record lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g025-exit-status/2 : papercut {
+    title "`akr check` 0.6.2 raises AKR-G025 (\"exit status cannot be trusted\",…"
+    state verified
+    statement """
+        `akr check` 0.6.2 raises AKR-G025 ("exit status cannot be trusted", pipeline) on 10 evidence records where it either is not a pipeline or the last stage is the assertion: a `|` inside a regex alternation (`grep -rn lege-process|lege_process`, `rg -n 'A|B|C'`) or inside a prose bracket (`[40-80 | 40-240 | all]`) is read as a pipe, and `... | rg -q PATTERN`, `... | jq -e EXPR`, `... | sha256sum` are flagged although the final command's status or output is exactly what was observed. G024 and G025 are also absent from the report while the working tree has uncommitted watched paths (only AKR-G004 shows), so a ledger that looked like 19 diagnostics before a commit turns into 26 promoted errors after it. Guess at a fix: tokenise with shell quoting before looking for `|`, accept pipelines whose last stage is a known asserting filter, and report these rules regardless of G004.
+        """
+    observed_at git:c95663377d4af73afb6e9972c773fe1befa12cf9
+    about "akr"
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.akr-check-0-6-2-raises-akr-g025-exit-status/1 ]
+    author "claude"
+    created_at 2026-11-05
+}
+
+record lege-ecosystem.papercut.akr-check-0-8-2-still-raises-akr-g025-false/1 : papercut {
+    title "akr check 0.8.2 still raises AKR-G025 false positives on the same…"
+    state verified
+    statement """
+        akr check 0.8.2 still raises AKR-G025 false positives on the same shapes the 0.6.2 papercut named: a pipe inside a regex alternation (grep -rn lege-process|lege_process), inside a prose bracket ([40-80 | 40-240 | all]), and asserting final stages (rg -q, jq -e, sha256sum) — 10 warnings on this ledger, several non-pipelines. The earlier papercut was closed in error during reconciliation (no reopen path exists); the defect is still live.
+        """
+    observed_at git:a1c1e6ec2627e8b314d7dd875c409e1d2e899f11
+    about "akr"
+    author "reconciliation-agent"
+    created_at 2026-12-06
+}
+
 record lege-ecosystem.papercut.akr-explain-decision-lists-relation-names/1 : papercut {
+    title "akr explain decision lists relation names (supported_by, supersedes,…"
+    state superseded
+    statement """
+        akr explain decision lists relation names (supported_by, supersedes, ...) but not the slot-list syntax for them in a --from fragment (supported_by [ @key/1, @key/2 ]). The agent read .akr/records/lege-ecosystem/decisions.akr directly to learn it, which the workflow forbids. Fix: one syntax line in explain_kind (crates/akr-cli/src/commands.rs, relations block); covers knowledge.explain too.
+        """
+    observed_at git:8f2285d884c96e5e6bda816a5dd4b6e6c0f9fd29
+    about "akr"
+    author "claude"
+    created_at 2026-11-08
+}
+
+record lege-ecosystem.papercut.akr-explain-decision-lists-relation-names/2 : papercut {
     title "akr explain decision lists relation names (supported_by, supersedes,…"
     state verified
     statement """
@@ -438,6 +490,8 @@ record lege-ecosystem.papercut.akr-explain-decision-lists-relation-names/1 : pap
         """
     observed_at git:8f2285d884c96e5e6bda816a5dd4b6e6c0f9fd29
     about "akr"
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.akr-explain-decision-lists-relation-names/1 ]
     author "claude"
     created_at 2026-11-08
 }
@@ -590,12 +644,26 @@ record lege-ecosystem.papercut.akr-mcp-failed-to-connect-and-codegraph-mcp/4 : p
 
 record lege-ecosystem.papercut.akr-mcp-resolves-its-ledger-once-from-dir-or/1 : papercut {
     title "akr-mcp resolves its ledger once from --dir or the process cwd. A…"
+    state superseded
+    statement """
+        akr-mcp resolves its ledger once from --dir or the process cwd. A Claude Code session started in D:\projects (parent of ~21 AKR workspaces) gets AKR-C011 on every knowledge.* call, so the agent fell back to the akr CLI for the whole Lege session. Scoped fix (needs an AKR decision and docs/08-mcp.md edit): optional per-call workspace argument, advertised in tools/list only when the server root has no ledger; AKR-C011 help reworded for MCP callers.
+        """
+    observed_at git:8f2285d884c96e5e6bda816a5dd4b6e6c0f9fd29
+    about "akr"
+    author "claude"
+    created_at 2026-11-08
+}
+
+record lege-ecosystem.papercut.akr-mcp-resolves-its-ledger-once-from-dir-or/2 : papercut {
+    title "akr-mcp resolves its ledger once from --dir or the process cwd. A…"
     state verified
     statement """
         akr-mcp resolves its ledger once from --dir or the process cwd. A Claude Code session started in D:\projects (parent of ~21 AKR workspaces) gets AKR-C011 on every knowledge.* call, so the agent fell back to the akr CLI for the whole Lege session. Scoped fix (needs an AKR decision and docs/08-mcp.md edit): optional per-call workspace argument, advertised in tools/list only when the server root has no ledger; AKR-C011 help reworded for MCP callers.
         """
     observed_at git:8f2285d884c96e5e6bda816a5dd4b6e6c0f9fd29
     about "akr"
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.akr-mcp-resolves-its-ledger-once-from-dir-or/1 ]
     author "claude"
     created_at 2026-11-08
 }
@@ -1071,6 +1139,22 @@ record lege-ecosystem.papercut.cleaning-the-task-created-temporary-akr-test/2 : 
     supersedes [ @lege-ecosystem.papercut.cleaning-the-task-created-temporary-akr-test/1 ]
     author "codex"
     created_at 2026-10-27
+}
+
+record lege-ecosystem.papercut.collated-1-papercuts-from-dustrag/1 : papercut {
+    title "Collated 1 papercut from DustRAG"
+    state verified
+    statement """
+        Collated 1 papercut from D:\projects on 2026-12-07 (D-030). Each source key is also in the collated slot, which is the dedup set for the next run; the sisters were read and never written.
+
+        ## DustRAG @sinorag.papercut.tool-pdf-text-lege-pdf-agent-text-pages-file [about lege-pdf]
+        tool=pdf_text (lege_pdf_agent::text_pages); file=lizard2002.pdf (djvulibre doc); page=1; observed=ocr=auto kept a garbled hidden text layer (symbol soup like "=U$H&)%A$ 2* !' 55 ##") on a scanned page instead of OCRing it; fallback=ocr=always reads the page correctly. SinoRAG intake now re-runs forced OCR when its text_quality score is below 0.6; the trust check in lege-pdf should catch this itself.
+        """
+    observed_at git:a1c1e6ec2627e8b314d7dd875c409e1d2e899f11
+    about "lege-pdf"
+    collated [ "sinorag.papercut.tool-pdf-text-lege-pdf-agent-text-pages-file" ]
+    author "dk"
+    created_at 2026-12-07
 }
 
 record lege-ecosystem.papercut.collated-208-papercuts-from-akr-evidence-intake/1 : papercut {
@@ -2764,6 +2848,32 @@ record lege-ecosystem.papercut.collated-208-papercuts-from-akr-evidence-intake/2
     created_at 2026-08-16
 }
 
+record lege-ecosystem.papercut.collated-3-papercuts-from-sys-liminalkit/1 : papercut {
+    title "Collated 3 papercuts from SYS and liminalkit"
+    state verified
+    statement """
+        Collated 3 papercuts from D:\projects on 2026-12-07 (D-030). Each source key is also in the collated slot, which is the dedup set for the next run; the sisters were read and never written.
+
+        ## SYS @saveyourskin.papercut.folder-crop-areas-names-crops-page-nnnn-by [about lege]
+        Folder --crop-areas names crops page_NNNN by position in the sorted folder, not by the source file name: cropping a folder of page_0150..page_0152.png renders produced page_0001..0003. Page numbers survive only if the whole PDF is rendered from page 1. Also PDF-mode --crop-areas has no render-height option (fixed 1200 px).
+
+        ## liminalkit @pixelkit.papercut.lege-ocr-failed-at-publish-time-with-os-error-3 [about lege]
+        lege OCR failed at publish time with os error 3 when the input PDF name was very long (Hochuli, ~200-char name): output path exceeded Windows MAX_PATH. Workaround: copy input to a short name. Fix guess: long-path prefix or truncate the output stem.
+
+        ## liminalkit @pixelkit.papercut.ocr-plus-separated-figures-needs-two-full [about lege]
+        OCR plus separated figures needs two full passes (--ocr then --crop-areas image); one invocation cannot write both the OCR PDF and the image files. Also, --ocr-mode best at the default 1200-px target dropped quotes, >=/< signs and ligature words on 1979-87 book scans; an option to raise the OCR render height in help would make this discoverable (--best-ocr-scale is there but its effect is unclear).
+        """
+    observed_at git:a1c1e6ec2627e8b314d7dd875c409e1d2e899f11
+    about "lege"
+    collated [
+        "saveyourskin.papercut.folder-crop-areas-names-crops-page-nnnn-by",
+        "pixelkit.papercut.lege-ocr-failed-at-publish-time-with-os-error-3",
+        "pixelkit.papercut.ocr-plus-separated-figures-needs-two-full"
+    ]
+    author "dk"
+    created_at 2026-12-07
+}
+
 record lege-ecosystem.papercut.concurrent-cargo-publish-dry-run-recreated/1 : papercut {
     title "Concurrent cargo publish --dry-run recreated target/package while cargo…"
     state superseded
@@ -2814,11 +2924,24 @@ record lege-ecosystem.papercut.configuring-the-lean-turboocr-tensorrt-text/2 : p
 
 record lege-ecosystem.papercut.creating-a-git-worktree-on-the-windows-checkout/1 : papercut {
     title "Creating a git worktree on the Windows checkout (core.autocrlf=true)…"
+    state superseded
+    statement """
+        Creating a git worktree on the Windows checkout (core.autocrlf=true) converts lege-pdf/render/crates/pdf-text/upstream/pdfium/core/fxcrt/fx_ucddata.inc to CRLF, so pdf-text's build.rs digest check fails and nothing depending on pdf-text (pdf-cli, lege-pdf-read) builds in that worktree. Workaround: `git -c core.autocrlf=false worktree add`. A `.gitattributes` `-text` rule for the upstream tree, or a digest over LF-normalised bytes, would remove the trap.
+        """
+    observed_at git:3343fbf3f875582e85ed3785b16dbba35ae240c5
+    author "claude"
+    created_at 2026-11-08
+}
+
+record lege-ecosystem.papercut.creating-a-git-worktree-on-the-windows-checkout/2 : papercut {
+    title "Creating a git worktree on the Windows checkout (core.autocrlf=true)…"
     state verified
     statement """
         Creating a git worktree on the Windows checkout (core.autocrlf=true) converts lege-pdf/render/crates/pdf-text/upstream/pdfium/core/fxcrt/fx_ucddata.inc to CRLF, so pdf-text's build.rs digest check fails and nothing depending on pdf-text (pdf-cli, lege-pdf-read) builds in that worktree. Workaround: `git -c core.autocrlf=false worktree add`. A `.gitattributes` `-text` rule for the upstream tree, or a digest over LF-normalised bytes, would remove the trap.
         """
     observed_at git:3343fbf3f875582e85ed3785b16dbba35ae240c5
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.creating-a-git-worktree-on-the-windows-checkout/1 ]
     author "claude"
     created_at 2026-11-08
 }
@@ -3077,11 +3200,24 @@ record lege-ecosystem.papercut.encode-ssim-dwt-cached-outer-rungs-do-not-rerun/2
 
 record lege-ecosystem.papercut.evidence-add-positional-key-names-the-new/1 : papercut {
     title "Evidence add positional key names the new evidence record rather than…"
+    state superseded
+    statement """
+        Evidence add positional key names the new evidence record rather than its subject; the help did not make this clear and the first call collided with the work record.
+        """
+    observed_at git:b4fb52b5851b94911e12524bb7836debdb42afb1
+    author "ledger-reconcile"
+    created_at 2026-10-27
+}
+
+record lege-ecosystem.papercut.evidence-add-positional-key-names-the-new/2 : papercut {
+    title "Evidence add positional key names the new evidence record rather than…"
     state verified
     statement """
         Evidence add positional key names the new evidence record rather than its subject; the help did not make this clear and the first call collided with the work record.
         """
     observed_at git:b4fb52b5851b94911e12524bb7836debdb42afb1
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.evidence-add-positional-key-names-the-new/1 ]
     author "ledger-reconcile"
     created_at 2026-10-27
 }
@@ -4803,12 +4939,26 @@ record lege-ecosystem.papercut.the-lean-turboocr-linux-build-finds-cuda/2 : pape
 
 record lege-ecosystem.papercut.the-mcp-validate-tool-accepts-a-diagnostic/1 : papercut {
     title "The MCP validate tool accepts a diagnostic limit, but the CLI…"
+    state superseded
+    statement """
+        The MCP validate tool accepts a diagnostic limit, but the CLI equivalent check rejects --limit. The CLI help does not expose that pagination parameter; rerun check without it.
+        """
+    observed_at git:98dd5cc2dcc36fa0efa3fa5aa42f1945171f7cfe
+    about "akr"
+    author "codex"
+    created_at 2026-11-14
+}
+
+record lege-ecosystem.papercut.the-mcp-validate-tool-accepts-a-diagnostic/2 : papercut {
+    title "The MCP validate tool accepts a diagnostic limit, but the CLI…"
     state verified
     statement """
         The MCP validate tool accepts a diagnostic limit, but the CLI equivalent check rejects --limit. The CLI help does not expose that pagination parameter; rerun check without it.
         """
     observed_at git:98dd5cc2dcc36fa0efa3fa5aa42f1945171f7cfe
     about "akr"
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.the-mcp-validate-tool-accepts-a-diagnostic/1 ]
     author "codex"
     created_at 2026-11-14
 }
@@ -4989,11 +5139,24 @@ record lege-ecosystem.papercut.the-project-s-auto-installed-rust-1-97-1/2 : pape
 
 record lege-ecosystem.papercut.the-proposed-viewer-movement-and-reliability/1 : papercut {
     title "The proposed viewer-movement-and-reliability work still scopes…"
+    state superseded
+    statement """
+        The proposed viewer-movement-and-reliability work still scopes lege-viewer/** after commit b4fb52b5 removed that copy in favor of ../liminaldoc/crates/liminal-reader. Auditing it requires discovering the sibling path; the record should be transferred or dispositioned so it does not look like pending Lege implementation.
+        """
+    observed_at git:b4fb52b5851b94911e12524bb7836debdb42afb1
+    author "codex"
+    created_at 2026-10-27
+}
+
+record lege-ecosystem.papercut.the-proposed-viewer-movement-and-reliability/2 : papercut {
+    title "The proposed viewer-movement-and-reliability work still scopes…"
     state verified
     statement """
         The proposed viewer-movement-and-reliability work still scopes lege-viewer/** after commit b4fb52b5 removed that copy in favor of ../liminaldoc/crates/liminal-reader. Auditing it requires discovering the sibling path; the record should be transferred or dispositioned so it does not look like pending Lege implementation.
         """
     observed_at git:b4fb52b5851b94911e12524bb7836debdb42afb1
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.the-proposed-viewer-movement-and-reliability/1 ]
     author "codex"
     created_at 2026-10-27
 }
@@ -5157,11 +5320,24 @@ record lege-ecosystem.papercut.the-running-knowledge-validate-server-rejects/2 :
 
 record lege-ecosystem.papercut.the-scoping-20261108-measurement-harnesses/1 : papercut {
     title "The scoping-20261108 measurement harnesses (probe, sessionbench,…"
+    state superseded
+    statement """
+        The scoping-20261108 measurement harnesses (probe, sessionbench, readprobe) declare path dependencies six directory levels up and each needs the root Cargo.lock copied in by hand before it builds, so they only build when checked out at exactly that relative path inside a full tree. A workspace-excluded `[workspace]` member list or a `.cargo/config.toml` alias at the repo root would let them build with one command.
+        """
+    observed_at git:3343fbf3f875582e85ed3785b16dbba35ae240c5
+    author "claude"
+    created_at 2026-11-08
+}
+
+record lege-ecosystem.papercut.the-scoping-20261108-measurement-harnesses/2 : papercut {
+    title "The scoping-20261108 measurement harnesses (probe, sessionbench,…"
     state verified
     statement """
         The scoping-20261108 measurement harnesses (probe, sessionbench, readprobe) declare path dependencies six directory levels up and each needs the root Cargo.lock copied in by hand before it builds, so they only build when checked out at exactly that relative path inside a full tree. A workspace-excluded `[workspace]` member list or a `.cargo/config.toml` alias at the repo root would let them build with one command.
         """
     observed_at git:3343fbf3f875582e85ed3785b16dbba35ae240c5
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.the-scoping-20261108-measurement-harnesses/1 ]
     author "claude"
     created_at 2026-11-08
 }
@@ -5336,6 +5512,32 @@ record lege-ecosystem.papercut.the-windows-tensorrt-cache-canonicalized/2 : pape
     supersedes [ @lege-ecosystem.papercut.the-windows-tensorrt-cache-canonicalized/1 ]
     author "codex"
     created_at 2026-08-14
+}
+
+record lege-ecosystem.papercut.the-work-proposal-rejected-a-generic-summary/1 : papercut {
+    title "The work proposal rejected a generic summary field and required intent.…"
+    state superseded
+    statement """
+        The work proposal rejected a generic summary field and required intent. Mentioning the work-kind slot in the tool description would avoid the retry.
+        """
+    observed_at git:aefe957c6fe0c178d288680ac88820ae2eeaaec8
+    about "akr"
+    author "codex"
+    created_at 2026-12-02
+}
+
+record lege-ecosystem.papercut.the-work-proposal-rejected-a-generic-summary/2 : papercut {
+    title "The work proposal rejected a generic summary field and required intent.…"
+    state verified
+    statement """
+        The work proposal rejected a generic summary field and required intent. Mentioning the work-kind slot in the tool description would avoid the retry.
+        """
+    observed_at git:aefe957c6fe0c178d288680ac88820ae2eeaaec8
+    about "akr"
+    closed_at 2026-12-06
+    supersedes [ @lege-ecosystem.papercut.the-work-proposal-rejected-a-generic-summary/1 ]
+    author "codex"
+    created_at 2026-12-02
 }
 
 record lege-ecosystem.papercut.tried-running-lege-cli-with-pages-10-14/1 : papercut {

@@ -431,7 +431,7 @@ record lege-ecosystem.decision.pipeline-memory-policy-from-external-review/1 : d
 
 record lege-ecosystem.decision.printing-defers-prepress-to-lege-pdf-write/1 : decision {
     title "Office printing is built; prepress is deferred, and belongs in lege-pdf/write rather than the rasterizer"
-    state active
+    state superseded
     scope [ path "lege-pdf/print/**", path "lege-pdf/render/**", path "lege-pdf/write/**" ]
     decision """
         lege-pdf-print implements office printing only -- paper, imposition, sheet composition, spooling -- and explicitly defers prepress: CMYK separations, an output ICC profile and rendering intent, overprint simulation, halftone screening and PDF/X conformance. When prepress is wanted, it is to be built in lege-pdf/write emitting PDF/X, not by teaching the display rasterizer to produce CMYK.
@@ -447,6 +447,28 @@ record lege-ecosystem.decision.printing-defers-prepress-to-lege-pdf-write/1 : de
         @lege-ecosystem.evidence.office-printing-tests-2026-09-04/1,
         @lege-ecosystem.evidence.pdf-print-geometry-preview-tests-20261104/1
     ]
+}
+
+record lege-ecosystem.decision.printing-defers-prepress-to-lege-pdf-write/2 : decision {
+    title "Keep PDF/X emission in the writer and consume shared prepress analysis"
+    state active
+    scope [ path "lege-pdf/print/**", path "lege-pdf/render/**", path "lege-pdf/write/**" ]
+    decision """
+        Office printing and display rasterization stay in their existing components. The colour-print workspace owns colour science, ICC, analysis, preflight and separation rendering. The PDF writer consumes those results to write corrected PDFs and PDF/X.
+        """
+    context """
+        The print audit established a separate permissive workspace and an inspection consumer of retained Exprim data. PDF/X emission still requires writer ownership.
+        """
+    consequences """
+        A commercial printer wants a file, not a bitmap, and that file is a PDF/X -- which lege-pdf/write already has the OutputIntent and font-embedding machinery for, and which phase 0's Trim and Bleed parsing now supplies boxes to. The renderer would be involved only for on-screen soft-proofing, which is the last piece to build rather than the first.
+        """
+    derived_from [ @lege-ecosystem.work.office-printing ]
+    supersedes [ @lege-ecosystem.decision.printing-defers-prepress-to-lege-pdf-write/1 ]
+    supported_by [
+        @lege-ecosystem.evidence.office-printing-tests-2026-09-04/1,
+        @lege-ecosystem.evidence.pdf-print-geometry-preview-tests-20261104/1
+    ]
+    author "dk"
 }
 
 record lege-ecosystem.decision.renderer-extracted-as-exprim/1 : decision {
