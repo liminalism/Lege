@@ -98,11 +98,50 @@ fn infer_node_shapes(
     }
     match node.get_op_type() {
         "Identity" | "Sigmoid" | "Softmax" | "Relu" | "HardSwish" | "HardSigmoid" | "PRelu"
-        | "Sqrt" | "Erf" | "Pow" | "CumSum" | "Exp" | "Sin" | "Cos" => {
+        | "Sqrt" | "Erf" | "Pow" | "CumSum" | "Exp" | "Sin" | "Cos" | "Neg" | "Abs" | "Tanh"
+        | "Not" | "Gelu" | "Cast" | "Clip" | "Trilu" => {
             let shape = input_shape(node, known_shapes, 0)?;
-            for output in node.get_output() {
-                outputs.insert(output.to_owned(), shape.clone());
+            if node.get_op_type() == "Trilu" && shape.len() < 2 {
+                bail!("Trilu expects rank >= 2");
             }
+            if let Some(first) = node.get_output().first().filter(|s| !s.is_empty()) {
+                outputs.insert(first.to_owned(), shape);
+            }
+        }
+        "LayerNormalization" => {
+            let shape = input_shape(node, known_shapes, 0)?;
+            let axis = normalize_axis(attr_i64(node, "axis").unwrap_or(-1), shape.len())?;
+            if let Some(out0) = node.get_output().first().filter(|s| !s.is_empty()) {
+                outputs.insert(out0.to_owned(), shape.clone());
+            }
+            if node.get_output().len() > 1 {
+                let mut stat_shape = shape;
+                for d in &mut stat_shape[axis..] {
+                    *d = 1;
+                }
+                for out_extra in node.get_output().iter().skip(1) {
+                    if !out_extra.is_empty() {
+                        outputs.insert(out_extra.to_owned(), stat_shape.clone());
+                    }
+                }
+            }
+        }
+        "Flatten" => {
+            let shape = input_shape(node, known_shapes, 0)?;
+            let rank = shape.len() as i64;
+            let raw_axis = attr_i64(node, "axis").unwrap_or(1);
+            let axis = if raw_axis < 0 {
+                raw_axis + rank
+            } else {
+                raw_axis
+            };
+            if axis < 0 || axis > rank {
+                bail!("Flatten axis {raw_axis} is out of range for rank {rank}");
+            }
+            let split_at = axis as usize;
+            let outer = checked_shape_elements(&shape[..split_at], "Flatten outer")?;
+            let inner = checked_shape_elements(&shape[split_at..], "Flatten inner")?;
+            outputs.insert(node.get_output()[0].to_owned(), vec![outer, inner]);
         }
         "Unsqueeze" => {
             let mut shape = input_shape(node, known_shapes, 0)?;
@@ -179,7 +218,8 @@ fn infer_node_shapes(
             }
             outputs.insert(node.get_output()[0].to_owned(), shape);
         }
-        "Add" | "Mul" | "Sub" | "Div" | "Max" => {
+        "Add" | "Mul" | "Sub" | "Div" | "Max" | "Min" | "Equal" | "Less" | "LessOrEqual"
+        | "Greater" | "GreaterOrEqual" | "And" | "Or" => {
             let lhs = input_shape(node, known_shapes, 0)?;
             let rhs = input_shape(node, known_shapes, 1)?;
             outputs.insert(

@@ -143,10 +143,18 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             | UnaryKind::Erf
             | UnaryKind::Exp
             | UnaryKind::Sin
-            | UnaryKind::Cos),
+            | UnaryKind::Cos
+            | UnaryKind::Neg
+            | UnaryKind::Abs
+            | UnaryKind::Tanh
+            | UnaryKind::Not
+            | UnaryKind::Gelu
+            | UnaryKind::GeluTanh),
         )
         | PlannedOpKind::Unary(kind @ UnaryKind::HardSigmoid { .. })
-        | PlannedOpKind::Unary(kind @ UnaryKind::Pow { .. }) => {
+        | PlannedOpKind::Unary(kind @ UnaryKind::Pow { .. })
+        | PlannedOpKind::Unary(kind @ UnaryKind::Cast { .. })
+        | PlannedOpKind::Unary(kind @ UnaryKind::Clip { .. }) => {
             let len = in_shapes[0].iter().product::<usize>();
             let (wgsl, params) = match kind {
                 UnaryKind::Relu => (super::activations::RELU_WGSL, vec![len as u32]),
@@ -156,6 +164,12 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
                 UnaryKind::Exp => (super::extra::EXP_WGSL, vec![len as u32]),
                 UnaryKind::Sin => (super::extra::SIN_WGSL, vec![len as u32]),
                 UnaryKind::Cos => (super::extra::COS_WGSL, vec![len as u32]),
+                UnaryKind::Neg => (super::activations::NEG_WGSL, vec![len as u32]),
+                UnaryKind::Abs => (super::activations::ABS_WGSL, vec![len as u32]),
+                UnaryKind::Tanh => (super::activations::TANH_WGSL, vec![len as u32]),
+                UnaryKind::Not => (super::activations::NOT_WGSL, vec![len as u32]),
+                UnaryKind::Gelu => (super::activations::GELU_WGSL, vec![len as u32]),
+                UnaryKind::GeluTanh => (super::activations::GELU_TANH_WGSL, vec![len as u32]),
                 UnaryKind::HardSigmoid { alpha, beta } => (
                     super::activations::HARDSIGMOID_WGSL,
                     vec![len as u32, alpha.to_bits(), beta.to_bits()],
@@ -163,6 +177,18 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
                 UnaryKind::Pow { exponent } => (
                     super::activations::POW_WGSL,
                     vec![len as u32, exponent.to_bits()],
+                ),
+                UnaryKind::Cast { to } => {
+                    let mode: u32 = match *to {
+                        2..=7 | 12 | 13 => 1,
+                        9 => 2,
+                        _ => 0,
+                    };
+                    (super::activations::CAST_WGSL, vec![len as u32, mode])
+                }
+                UnaryKind::Clip { min, max } => (
+                    super::activations::CLIP_WGSL,
+                    vec![len as u32, min.to_bits(), max.to_bits()],
                 ),
                 _ => unreachable!(),
             };
@@ -218,9 +244,21 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
                 ElementwiseKind::Sub => 2,
                 ElementwiseKind::Div => 3,
                 ElementwiseKind::Max => 4,
+                ElementwiseKind::Min => 5,
+                ElementwiseKind::Equal => 6,
+                ElementwiseKind::Less => 7,
+                ElementwiseKind::LessOrEqual => 8,
+                ElementwiseKind::Greater => 9,
+                ElementwiseKind::GreaterOrEqual => 10,
+                ElementwiseKind::And => 11,
+                ElementwiseKind::Or => 12,
             };
 
-            if in_shapes[0] == out_shape && in_shapes[1] == out_shape && num_elems % 4 == 0 {
+            if op_code <= 5
+                && in_shapes[0] == out_shape
+                && in_shapes[1] == out_shape
+                && num_elems % 4 == 0
+            {
                 let len4 = (num_elems / 4) as u32;
                 return Ok(vec![StepSpec {
                     wgsl: super::elemwise::ELEMENTWISE_SAME_VEC4_WGSL,
@@ -515,11 +553,23 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             let dim = s[*axis];
             let inner: usize = s[*axis + 1..].iter().product();
             let rows = outer * inner;
-            let p = [rows as u32, dim as u32, inner as u32, epsilon.to_bits()];
+            let has_beta = op.inputs.len() >= 3;
+            let beta_name = if has_beta {
+                op.inputs[2].clone()
+            } else {
+                dummy_bias_name.to_owned()
+            };
+            let p = [
+                rows as u32,
+                dim as u32,
+                inner as u32,
+                epsilon.to_bits(),
+                u32::from(has_beta),
+            ];
             Ok(vec![StepSpec {
                 wgsl: super::layernorm::LAYERNORM_WGSL,
                 n_read_inputs: 3,
-                input_buf_names: op.inputs[..3].to_vec(),
+                input_buf_names: vec![op.inputs[0].clone(), op.inputs[1].clone(), beta_name],
                 output_buf_name: op.outputs[0].clone(),
                 params: bytemuck::cast_slice(&p).to_vec(),
                 dispatch: grid(rows),
@@ -769,6 +819,49 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             p.extend(indices.iter().map(|&i| i as u32));
             Ok(vec![StepSpec {
                 wgsl: super::extra::GATHER_WGSL,
+                n_read_inputs: 1,
+                input_buf_names: vec![op.inputs[0].clone()],
+                output_buf_name: op.outputs[0].clone(),
+                params: bytemuck::cast_slice(&p).to_vec(),
+                dispatch: grid(total.div_ceil(256)),
+            }])
+        }
+        PlannedOpKind::GatherDynamic { axis } => {
+            let s = &in_shapes[0];
+            let idx_elems = in_shapes[1].iter().product::<usize>();
+            let outer = s[..*axis].iter().product::<usize>();
+            let inner = s[*axis + 1..].iter().product::<usize>();
+            let total = outer * idx_elems * inner;
+            let p = [
+                total as u32,
+                s[*axis] as u32,
+                inner as u32,
+                idx_elems as u32,
+            ];
+            Ok(vec![StepSpec {
+                wgsl: super::extra::GATHER_DYNAMIC_WGSL,
+                n_read_inputs: 2,
+                input_buf_names: vec![op.inputs[0].clone(), op.inputs[1].clone()],
+                output_buf_name: op.outputs[0].clone(),
+                params: bytemuck::cast_slice(&p).to_vec(),
+                dispatch: grid(total.div_ceil(256)),
+            }])
+        }
+        PlannedOpKind::Trilu { upper, k } => {
+            let s = &in_shapes[0];
+            let h = s[s.len() - 2];
+            let w = s[s.len() - 1];
+            let total = s.iter().product::<usize>();
+            let k_i32 = (*k).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            let p = [
+                total as u32,
+                h as u32,
+                w as u32,
+                u32::from(*upper),
+                k_i32 as u32,
+            ];
+            Ok(vec![StepSpec {
+                wgsl: super::extra::TRILU_WGSL,
                 n_read_inputs: 1,
                 input_buf_names: vec![op.inputs[0].clone()],
                 output_buf_name: op.outputs[0].clone(),

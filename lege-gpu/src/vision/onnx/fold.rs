@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use crate::vision::onnx_pb::NodeProto;
 
 use super::attrs::{
-    attr_i64, attr_i64s, attr_tensor, normalize_axis, normalize_index, tensor_const,
+    attr_f32, attr_i64, attr_i64s, attr_tensor, normalize_axis, normalize_index, tensor_const,
 };
 use super::types::TensorConst;
 
@@ -23,7 +23,8 @@ pub(crate) struct Folded {
 fn is_foldable_op(op: &str) -> bool {
     matches!(
         op,
-        "Shape"
+        "Constant"
+            | "Shape"
             | "Cast"
             | "Slice"
             | "Concat"
@@ -32,14 +33,24 @@ fn is_foldable_op(op: &str) -> bool {
             | "Unsqueeze"
             | "Squeeze"
             | "Neg"
+            | "Abs"
             | "Not"
             | "Equal"
+            | "Less"
+            | "LessOrEqual"
+            | "Greater"
+            | "GreaterOrEqual"
+            | "And"
+            | "Or"
             | "ConstantOfShape"
+            | "Range"
             | "Reshape"
             | "Add"
             | "Sub"
             | "Mul"
             | "Div"
+            | "Min"
+            | "Max"
     )
 }
 
@@ -53,6 +64,9 @@ pub(crate) fn try_fold(
         return Ok(None);
     }
     validate_fold_arity(node)?;
+    if op == "Constant" {
+        return Ok(Some(vec![fold_constant(node)?]));
+    }
     if op == "Shape" {
         return Ok(Some(fold_shape(node, known_shapes)?));
     }
@@ -81,7 +95,12 @@ pub(crate) fn try_fold(
             tensor_consts,
             &outputs,
         )?],
-        "Slice" => vec![fold_slice(&inputs, tensor_consts, &outputs)?],
+        "Slice" => {
+            if known_shapes.get(inputs[0]).is_some_and(|s| s.len() != 1) {
+                return Ok(None);
+            }
+            vec![fold_slice(&inputs, tensor_consts, &outputs)?]
+        }
         "Concat" => vec![fold_concat(&inputs, tensor_consts, &outputs)?],
         "Split" => fold_split(node, &inputs, known_shapes, tensor_consts, &outputs)?,
         "Gather" => vec![fold_gather(
@@ -106,21 +125,25 @@ pub(crate) fn try_fold(
             &outputs,
         )?],
         "Neg" => vec![fold_neg(&inputs, known_shapes, tensor_consts, &outputs)?],
+        "Abs" => vec![fold_abs(&inputs, known_shapes, tensor_consts, &outputs)?],
         "Not" => vec![fold_not(&inputs, known_shapes, tensor_consts, &outputs)?],
-        "Equal" => vec![fold_equal(&inputs, tensor_consts, &outputs)?],
+        "Equal" | "Less" | "LessOrEqual" | "Greater" | "GreaterOrEqual" | "And" | "Or" => {
+            vec![fold_compare(op, &inputs, tensor_consts, &outputs)?]
+        }
         "ConstantOfShape" => vec![fold_constant_of_shape(
             node,
             &inputs,
             tensor_consts,
             &outputs,
         )?],
+        "Range" => vec![fold_range(&inputs, tensor_consts, &outputs)?],
         "Reshape" => vec![fold_reshape(
             &inputs,
             known_shapes,
             tensor_consts,
             &outputs,
         )?],
-        "Add" | "Sub" | "Mul" | "Div" => {
+        "Add" | "Sub" | "Mul" | "Div" | "Min" | "Max" => {
             vec![fold_binary(
                 op,
                 &inputs,
@@ -137,10 +160,12 @@ pub(crate) fn try_fold(
 fn validate_fold_arity(node: &NodeProto) -> Result<()> {
     let op = node.get_op_type();
     let required_inputs = match op {
-        "Shape" | "Cast" | "Concat" | "Split" | "Unsqueeze" | "Squeeze" | "Neg" | "Not"
+        "Constant" => 0,
+        "Shape" | "Cast" | "Concat" | "Split" | "Unsqueeze" | "Squeeze" | "Neg" | "Abs" | "Not"
         | "ConstantOfShape" => 1,
-        "Gather" | "Reshape" | "Equal" | "Add" | "Sub" | "Mul" | "Div" => 2,
-        "Slice" => 3,
+        "Gather" | "Reshape" | "Equal" | "Less" | "LessOrEqual" | "Greater" | "GreaterOrEqual"
+        | "And" | "Or" | "Add" | "Sub" | "Mul" | "Div" | "Min" | "Max" => 2,
+        "Slice" | "Range" => 3,
         _ => return Ok(()),
     };
     if node.get_input().len() < required_inputs
@@ -187,8 +212,8 @@ fn fold_cast(
     let to = attr_i64(node, "to").context("Cast missing `to` attribute")?;
     let source = &tensor_consts[inputs[0]];
     let value = match to {
-        1 => TensorConst::Float32(as_f32(source)),
-        6 | 7 | 9 => TensorConst::Int64(as_i64(source)),
+        1 | 10 | 11 | 16 => TensorConst::Float32(as_f32(source)),
+        2 | 3 | 4 | 5 | 6 | 7 | 9 | 12 | 13 => TensorConst::Int64(as_i64(source)),
         other => bail!("shape-fold Cast to dtype {other} is not supported"),
     };
     Ok(Folded {
@@ -484,15 +509,197 @@ fn fold_not(
     })
 }
 
-fn fold_equal(
+fn fold_constant(node: &NodeProto) -> Result<Folded> {
+    let out_name = node
+        .get_output()
+        .iter()
+        .find(|s| !s.is_empty())
+        .cloned()
+        .context("Constant node has no output")?;
+    if let Some(tensor) = attr_tensor(node, "value") {
+        let shape = tensor.get_dims().to_vec();
+        let value = tensor_const(tensor).context("unsupported Constant tensor dtype")?;
+        return Ok(Folded {
+            name: out_name,
+            shape,
+            value,
+        });
+    }
+    if let Some(v) = attr_f32(node, "value_float") {
+        return Ok(Folded {
+            name: out_name,
+            shape: Vec::new(),
+            value: TensorConst::Float32(vec![v]),
+        });
+    }
+    if let Some(v) = attr_i64(node, "value_int") {
+        return Ok(Folded {
+            name: out_name,
+            shape: Vec::new(),
+            value: TensorConst::Int64(vec![v]),
+        });
+    }
+    if let Some(vs) = attr_i64s(node, "value_ints") {
+        let len = vs.len() as i64;
+        return Ok(Folded {
+            name: out_name,
+            shape: vec![len],
+            value: TensorConst::Int64(vs),
+        });
+    }
+    if let Some(attr) = node
+        .get_attribute()
+        .iter()
+        .find(|a| a.get_name() == "value_floats")
+    {
+        let vs = attr.floats.clone();
+        let len = vs.len() as i64;
+        return Ok(Folded {
+            name: out_name,
+            shape: vec![len],
+            value: TensorConst::Float32(vs),
+        });
+    }
+    bail!("Constant node `{out_name}` has no supported value attribute")
+}
+
+fn fold_abs(
+    inputs: &[&str],
+    known_shapes: &BTreeMap<String, Vec<i64>>,
+    tensor_consts: &HashMap<String, TensorConst>,
+    outputs: &[String],
+) -> Result<Folded> {
+    let value = match &tensor_consts[inputs[0]] {
+        TensorConst::Int64(values) => TensorConst::Int64(
+            values
+                .iter()
+                .map(|v| v.checked_abs().context("shape-fold Abs overflow"))
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        TensorConst::Float32(values) => {
+            TensorConst::Float32(values.iter().map(|v| v.abs()).collect())
+        }
+    };
+    Ok(Folded {
+        name: outputs[0].clone(),
+        shape: shape_of(inputs[0], known_shapes, &value),
+        value,
+    })
+}
+
+fn fold_range(
     inputs: &[&str],
     tensor_consts: &HashMap<String, TensorConst>,
     outputs: &[String],
 ) -> Result<Folded> {
+    let any_float = inputs
+        .iter()
+        .any(|name| matches!(tensor_consts[*name], TensorConst::Float32(_)));
+    if any_float {
+        let start = *as_f32(&tensor_consts[inputs[0]])
+            .first()
+            .context("Range start is empty")?;
+        let limit = *as_f32(&tensor_consts[inputs[1]])
+            .first()
+            .context("Range limit is empty")?;
+        let delta = *as_f32(&tensor_consts[inputs[2]])
+            .first()
+            .context("Range delta is empty")?;
+        if !start.is_finite() || !limit.is_finite() || !delta.is_finite() || delta == 0.0 {
+            bail!("Range float parameters must be finite and non-zero");
+        }
+        let raw_n = ((limit - start) / delta).ceil();
+        let n = if raw_n <= 0.0 {
+            0usize
+        } else {
+            if raw_n > 1_000_000.0 {
+                bail!("Range count exceeds 1_000_000");
+            }
+            raw_n as usize
+        };
+        let values = (0..n).map(|i| start + (i as f32) * delta).collect();
+        Ok(Folded {
+            name: outputs[0].clone(),
+            shape: vec![n as i64],
+            value: TensorConst::Float32(values),
+        })
+    } else {
+        let start = *as_i64(&tensor_consts[inputs[0]])
+            .first()
+            .context("Range start is empty")?;
+        let limit = *as_i64(&tensor_consts[inputs[1]])
+            .first()
+            .context("Range limit is empty")?;
+        let delta = *as_i64(&tensor_consts[inputs[2]])
+            .first()
+            .context("Range delta is empty")?;
+        if delta == 0 {
+            bail!("Range integer delta cannot be zero");
+        }
+        let mut values = Vec::new();
+        let mut cur = start;
+        while (delta > 0 && cur < limit) || (delta < 0 && cur > limit) {
+            if values.len() >= 1_000_000 {
+                bail!("Range count exceeds 1_000_000");
+            }
+            values.push(cur);
+            match cur.checked_add(delta) {
+                Some(next) => cur = next,
+                None => break,
+            }
+        }
+        Ok(Folded {
+            name: outputs[0].clone(),
+            shape: vec![values.len() as i64],
+            value: TensorConst::Int64(values),
+        })
+    }
+}
+
+fn fold_compare(
+    op: &str,
+    inputs: &[&str],
+    tensor_consts: &HashMap<String, TensorConst>,
+    outputs: &[String],
+) -> Result<Folded> {
+    let any_float = matches!(tensor_consts[inputs[0]], TensorConst::Float32(_))
+        || matches!(tensor_consts[inputs[1]], TensorConst::Float32(_));
+    if any_float {
+        let lhs = as_f32(&tensor_consts[inputs[0]]);
+        let rhs = as_f32(&tensor_consts[inputs[1]]);
+        if lhs.is_empty() != rhs.is_empty() {
+            bail!("shape-fold {op} cannot broadcast an empty and non-empty tensor");
+        }
+        if lhs.len() != rhs.len() && lhs.len() != 1 && rhs.len() != 1 {
+            bail!("shape-fold {op} requires equal lengths or a scalar operand");
+        }
+        let len = lhs.len().max(rhs.len());
+        let at = |v: &[f32], idx: usize| if v.len() == 1 { v[0] } else { v[idx] };
+        let values = (0..len)
+            .map(|i| {
+                let (a, b) = (at(&lhs, i), at(&rhs, i));
+                let r = match op {
+                    "Equal" => a == b,
+                    "Less" => a < b,
+                    "LessOrEqual" => a <= b,
+                    "Greater" => a > b,
+                    "GreaterOrEqual" => a >= b,
+                    "And" => a != 0.0 && b != 0.0,
+                    _ => a != 0.0 || b != 0.0,
+                };
+                i64::from(r)
+            })
+            .collect::<Vec<_>>();
+        return Ok(Folded {
+            name: outputs[0].clone(),
+            shape: vec![len as i64],
+            value: TensorConst::Int64(values),
+        });
+    }
     let lhs = as_i64(&tensor_consts[inputs[0]]);
     let rhs = as_i64(&tensor_consts[inputs[1]]);
     if lhs.is_empty() != rhs.is_empty() {
-        bail!("shape-fold Equal cannot broadcast an empty and non-empty tensor");
+        bail!("shape-fold {op} cannot broadcast an empty and non-empty tensor");
     }
     let len = lhs.len().max(rhs.len());
     let at = |values: &[i64], index: usize| {
@@ -503,10 +710,22 @@ fn fold_equal(
         }
     };
     if lhs.len() != rhs.len() && lhs.len() != 1 && rhs.len() != 1 {
-        bail!("shape-fold Equal requires equal lengths or a scalar operand");
+        bail!("shape-fold {op} requires equal lengths or a scalar operand");
     }
     let values = (0..len)
-        .map(|index| (at(&lhs, index) == at(&rhs, index)) as i64)
+        .map(|index| {
+            let (a, b) = (at(&lhs, index), at(&rhs, index));
+            let r = match op {
+                "Equal" => a == b,
+                "Less" => a < b,
+                "LessOrEqual" => a <= b,
+                "Greater" => a > b,
+                "GreaterOrEqual" => a >= b,
+                "And" => a != 0 && b != 0,
+                _ => a != 0 || b != 0,
+            };
+            i64::from(r)
+        })
         .collect::<Vec<_>>();
     Ok(Folded {
         name: outputs[0].clone(),
@@ -627,6 +846,8 @@ fn fold_binary(
                     "Add" => a + b,
                     "Sub" => a - b,
                     "Mul" => a * b,
+                    "Min" => a.min(b),
+                    "Max" => a.max(b),
                     _ => a / b,
                 }
             })
@@ -640,6 +861,8 @@ fn fold_binary(
                     "Add" => a.checked_add(b),
                     "Sub" => a.checked_sub(b),
                     "Mul" => a.checked_mul(b),
+                    "Min" => Some(a.min(b)),
+                    "Max" => Some(a.max(b)),
                     _ => a.checked_div(b),
                 };
                 value.with_context(|| format!("shape-fold integer {op} overflow"))

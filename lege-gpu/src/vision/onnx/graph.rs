@@ -39,6 +39,43 @@ impl PreparedGraph {
         } else {
             bail!("model has no graph")
         };
+        let mut named = BTreeMap::new();
+        if let Some(dims) = input_dims {
+            let initializer_names = graph
+                .get_initializer()
+                .iter()
+                .map(|tensor| tensor.get_name())
+                .collect::<std::collections::HashSet<_>>();
+            let input_name = graph
+                .get_input()
+                .iter()
+                .map(|value| value.get_name())
+                .find(|name| !initializer_names.contains(name))
+                .context("model has no non-initializer input to stamp dims onto")?
+                .to_owned();
+            named.insert(input_name, dims.to_vec());
+        }
+        Self::from_model_with_named_shapes(
+            model,
+            if named.is_empty() { None } else { Some(&named) },
+        )
+    }
+
+    pub(crate) fn from_model_with_named_shapes(
+        model: &ModelProto,
+        named_shapes: Option<&BTreeMap<String, Vec<i64>>>,
+    ) -> Result<Self> {
+        let graph = if model.has_graph() {
+            model.get_graph()
+        } else {
+            bail!("model has no graph")
+        };
+
+        let initializer_names = graph
+            .get_initializer()
+            .iter()
+            .map(|tensor| tensor.get_name())
+            .collect::<std::collections::HashSet<_>>();
 
         let mut annotated_shapes = BTreeMap::<String, Vec<i64>>::new();
 
@@ -53,20 +90,10 @@ impl PreparedGraph {
             }
         }
 
-        if let Some(dims) = input_dims {
-            let initializer_names = graph
-                .get_initializer()
-                .iter()
-                .map(|tensor| tensor.get_name())
-                .collect::<std::collections::HashSet<_>>();
-            let input_name = graph
-                .get_input()
-                .iter()
-                .map(|value| value.get_name())
-                .find(|name| !initializer_names.contains(name))
-                .context("model has no non-initializer input to stamp dims onto")?
-                .to_owned();
-            annotated_shapes.insert(input_name, dims.to_vec());
+        if let Some(named) = named_shapes {
+            for (name, dims) in named {
+                annotated_shapes.insert(name.clone(), dims.clone());
+            }
         }
 
         let mut tensor_consts = HashMap::<String, TensorConst>::new();
@@ -75,15 +102,17 @@ impl PreparedGraph {
         for tensor in graph.get_initializer() {
             known_shapes.insert(tensor.get_name().to_owned(), tensor.get_dims().to_vec());
             if let Some(value) = tensor_const(tensor) {
-                if let TensorConst::Float32(values) = &value {
-                    constants.insert(
-                        tensor.get_name().to_owned(),
-                        crate::vision::reference::Tensor::new(
-                            shape_i64_to_usize(tensor.get_dims())?,
-                            values.clone(),
-                        )?,
-                    );
-                }
+                let float_values: Vec<f32> = match &value {
+                    TensorConst::Float32(values) => values.clone(),
+                    TensorConst::Int64(values) => values.iter().map(|&v| v as f32).collect(),
+                };
+                constants.insert(
+                    tensor.get_name().to_owned(),
+                    crate::vision::reference::Tensor::new(
+                        shape_i64_to_usize(tensor.get_dims())?,
+                        float_values,
+                    )?,
+                );
                 tensor_consts.insert(tensor.get_name().to_owned(), value);
             }
         }
@@ -118,16 +147,17 @@ impl PreparedGraph {
             if constants.contains_key(name) || !kept_inputs.contains(name.as_str()) {
                 continue;
             }
-            if let Some(TensorConst::Float32(values)) = tensor_consts.get(name) {
+            if let Some(cval) = tensor_consts.get(name) {
                 let shape = known_shapes
                     .get(name)
                     .with_context(|| format!("folded constant `{name}` has no shape"))?;
+                let values: Vec<f32> = match cval {
+                    TensorConst::Float32(v) => v.clone(),
+                    TensorConst::Int64(v) => v.iter().map(|&x| x as f32).collect(),
+                };
                 constants.insert(
                     name.clone(),
-                    crate::vision::reference::Tensor::new(
-                        shape_i64_to_usize(shape)?,
-                        values.clone(),
-                    )?,
+                    crate::vision::reference::Tensor::new(shape_i64_to_usize(shape)?, values)?,
                 );
             }
         }
@@ -163,6 +193,7 @@ impl PreparedGraph {
             inputs: graph
                 .get_input()
                 .iter()
+                .filter(|value| !initializer_names.contains(value.get_name()))
                 .map(|value| value.get_name().to_owned())
                 .collect(),
             outputs: graph
@@ -180,9 +211,17 @@ impl PreparedGraph {
         &self,
         input: &crate::vision::reference::Tensor,
     ) -> Result<HashMap<String, crate::vision::reference::Tensor>> {
-        use crate::vision::reference::{Tensor, run_op};
-
         let input_name = self.inputs.first().context("graph has no input")?.clone();
+        let mut map = HashMap::with_capacity(1);
+        map.insert(input_name, input.clone());
+        self.run_cpu_named(&map)
+    }
+
+    pub(crate) fn run_cpu_named(
+        &self,
+        inputs_map: &HashMap<String, crate::vision::reference::Tensor>,
+    ) -> Result<HashMap<String, crate::vision::reference::Tensor>> {
+        use crate::vision::reference::{Tensor, run_op};
 
         let mut last_use = HashMap::<&str, usize>::new();
         for (index, op) in self.planned_ops.iter().enumerate() {
@@ -192,7 +231,24 @@ impl PreparedGraph {
         }
 
         let mut computed = HashMap::<String, Tensor>::new();
-        computed.insert(input_name, input.clone());
+        for input_name in &self.inputs {
+            let tensor = inputs_map
+                .get(input_name)
+                .with_context(|| format!("missing runtime input `{input_name}`"))?;
+            let expected_shape = shape_i64_to_usize(
+                self.known_shapes
+                    .get(input_name)
+                    .with_context(|| format!("missing known shape for input `{input_name}`"))?,
+            )?;
+            if tensor.shape != expected_shape {
+                bail!(
+                    "CPU input `{input_name}` shape mismatch: expected {:?}, got {:?}",
+                    expected_shape,
+                    tensor.shape
+                );
+            }
+            computed.insert(input_name.clone(), tensor.clone());
+        }
 
         for (index, op) in self.planned_ops.iter().enumerate() {
             let outputs = {

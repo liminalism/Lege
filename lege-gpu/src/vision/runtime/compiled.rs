@@ -198,8 +198,9 @@ pub(crate) struct CompiledGraph {
     _dummy_bias_buffer: crate::vision::wgpu::Buffer,
     aliases: HashMap<String, String>,
     input_name: String,
-    input_shape: Vec<usize>,
-    input_elements: usize,
+    input_names: Vec<String>,
+    input_shapes: Vec<Vec<usize>>,
+    input_elements_list: Vec<usize>,
     steps: Vec<CompiledStep>,
     output_names: Vec<String>,
     output_buf_names: Vec<String>,
@@ -287,6 +288,18 @@ impl CompiledGraph {
 
     pub(crate) fn resident_bytes(&self) -> u64 {
         self.resident_bytes
+    }
+
+    pub(crate) fn adapter_name(&self) -> &str {
+        &self.ctx.adapter_name
+    }
+
+    pub(crate) fn supports_coop_gemm(&self) -> bool {
+        self.ctx.supports_coop_gemm
+    }
+
+    pub(crate) fn is_cpu_adapter(&self) -> bool {
+        self.ctx.is_cpu_adapter
     }
 
     pub(crate) fn estimate_resident_bytes(graph: &PreparedGraph) -> Result<u64> {
@@ -611,18 +624,27 @@ impl CompiledGraph {
             t0.elapsed().as_millis()
         );
 
-        let input_name = graph.inputs.first().context("model has no inputs")?.clone();
-        let input_shape = shape_i64_to_usize(
-            graph
-                .known_shapes
-                .get(&input_name)
-                .with_context(|| format!("missing shape for input `{input_name}`"))?,
-        )?;
-        let input_elements = input_shape.iter().try_fold(1usize, |elements, &dim| {
-            elements.checked_mul(dim).with_context(|| {
-                format!("compiled input `{input_name}` element count overflows usize")
-            })
-        })?;
+        let mut input_names = Vec::with_capacity(graph.inputs.len());
+        let mut input_shapes = Vec::with_capacity(graph.inputs.len());
+        let mut input_elements_list = Vec::with_capacity(graph.inputs.len());
+        for name in &graph.inputs {
+            let shape_u = shape_i64_to_usize(
+                graph
+                    .known_shapes
+                    .get(name)
+                    .with_context(|| format!("missing shape for input `{name}`"))?,
+            )?;
+            let elems = shape_u.iter().try_fold(1usize, |elements, &dim| {
+                elements.checked_mul(dim).with_context(|| {
+                    format!("compiled input `{name}` element count overflows usize")
+                })
+            })?;
+            input_names.push(name.clone());
+            input_shapes.push(shape_u);
+            input_elements_list.push(elems);
+        }
+
+        let input_name = input_names.first().context("model has no inputs")?.clone();
 
         let mut output_names = Vec::new();
         let mut output_buf_names = Vec::new();
@@ -688,8 +710,9 @@ impl CompiledGraph {
             _dummy_bias_buffer: dummy_bias_buffer,
             aliases,
             input_name,
-            input_shape,
-            input_elements,
+            input_names,
+            input_shapes,
+            input_elements_list,
             steps,
             output_names,
             output_buf_names,
@@ -710,10 +733,19 @@ impl CompiledGraph {
 
     // Single-flight: resident and readback buffers are reused, so no new run until await_result completes.
     pub(crate) fn submit(&self, input: &reference::Tensor) -> Result<SubmittedRun<'_>> {
+        let mut map = HashMap::with_capacity(1);
+        map.insert(self.input_name.clone(), input.clone());
+        self.submit_named(&map)
+    }
+
+    pub(crate) fn submit_named(
+        &self,
+        inputs: &HashMap<String, reference::Tensor>,
+    ) -> Result<SubmittedRun<'_>> {
         #[cfg(feature = "debug-logging")]
-        let submit_elapsed = self.submit_steps(input)?;
+        let submit_elapsed = self.submit_steps_named(inputs)?;
         #[cfg(not(feature = "debug-logging"))]
-        self.submit_steps(input)?;
+        self.submit_steps_named(inputs)?;
         #[cfg(feature = "debug-logging")]
         let t0 = std::time::Instant::now();
         let mut encoder = self.ctx.device.create_command_encoder(
@@ -747,34 +779,44 @@ impl CompiledGraph {
     }
 
     fn submit_steps(&self, input: &reference::Tensor) -> Result<Duration> {
-        let t0 = std::time::Instant::now();
-        if input.shape != self.input_shape {
-            bail!(
-                "compiled input shape mismatch: expected {:?}, got {:?}",
-                self.input_shape,
-                input.shape
-            );
-        }
-        if input.data.len() != self.input_elements {
-            bail!(
-                "compiled input data length mismatch: expected {}, got {}",
-                self.input_elements,
-                input.data.len()
-            );
-        }
+        let mut map = HashMap::with_capacity(1);
+        map.insert(self.input_name.clone(), input.clone());
+        self.submit_steps_named(&map)
+    }
 
-        let input_canonical = resolve_alias(&self.input_name, &self.aliases);
-        let input_slot = *self
-            .tensor_slots
-            .get(&input_canonical)
-            .context("compiled: missing resident slot for input buffer")?;
-        let input_buf = self
-            .slot_buffers
-            .get(input_slot)
-            .with_context(|| format!("compiled: missing resident slot buffer {input_slot}"))?;
-        self.ctx
-            .queue
-            .write_buffer(input_buf, 0, bytemuck::cast_slice(&input.data));
+    fn submit_steps_named(&self, inputs: &HashMap<String, reference::Tensor>) -> Result<Duration> {
+        let t0 = std::time::Instant::now();
+        for (idx, name) in self.input_names.iter().enumerate() {
+            let input = inputs
+                .get(name)
+                .with_context(|| format!("missing runtime GPU input `{name}`"))?;
+            if input.shape != self.input_shapes[idx] {
+                bail!(
+                    "compiled input `{name}` shape mismatch: expected {:?}, got {:?}",
+                    self.input_shapes[idx],
+                    input.shape
+                );
+            }
+            if input.data.len() != self.input_elements_list[idx] {
+                bail!(
+                    "compiled input `{name}` data length mismatch: expected {}, got {}",
+                    self.input_elements_list[idx],
+                    input.data.len()
+                );
+            }
+            let input_canonical = resolve_alias(name, &self.aliases);
+            let input_slot = *self
+                .tensor_slots
+                .get(&input_canonical)
+                .with_context(|| format!("compiled: missing resident slot for input `{name}`"))?;
+            let input_buf = self
+                .slot_buffers
+                .get(input_slot)
+                .with_context(|| format!("compiled: missing resident slot buffer {input_slot}"))?;
+            self.ctx
+                .queue
+                .write_buffer(input_buf, 0, bytemuck::cast_slice(&input.data));
+        }
 
         let chunk_size = compiled_chunk_size(self.ctx.is_cpu_adapter, self.steps.len());
         for chunk in self.steps.chunks(chunk_size) {
@@ -939,6 +981,14 @@ impl CompiledGraph {
         input: &reference::Tensor,
     ) -> Result<HashMap<String, reference::Tensor>> {
         let submitted = self.submit(input)?;
+        self.await_result(submitted).await
+    }
+
+    pub(crate) async fn run_named(
+        &self,
+        inputs: &HashMap<String, reference::Tensor>,
+    ) -> Result<HashMap<String, reference::Tensor>> {
+        let submitted = self.submit_named(inputs)?;
         self.await_result(submitted).await
     }
 

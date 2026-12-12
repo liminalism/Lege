@@ -118,6 +118,14 @@ fn lower_node(
         "Sub" => PlannedOpKind::Elementwise(ElementwiseKind::Sub),
         "Div" => PlannedOpKind::Elementwise(ElementwiseKind::Div),
         "Max" => PlannedOpKind::Elementwise(ElementwiseKind::Max),
+        "Min" => PlannedOpKind::Elementwise(ElementwiseKind::Min),
+        "Equal" => PlannedOpKind::Elementwise(ElementwiseKind::Equal),
+        "Less" => PlannedOpKind::Elementwise(ElementwiseKind::Less),
+        "LessOrEqual" => PlannedOpKind::Elementwise(ElementwiseKind::LessOrEqual),
+        "Greater" => PlannedOpKind::Elementwise(ElementwiseKind::Greater),
+        "GreaterOrEqual" => PlannedOpKind::Elementwise(ElementwiseKind::GreaterOrEqual),
+        "And" => PlannedOpKind::Elementwise(ElementwiseKind::And),
+        "Or" => PlannedOpKind::Elementwise(ElementwiseKind::Or),
         "Identity" => PlannedOpKind::Unary(UnaryKind::Identity),
         "Sigmoid" => PlannedOpKind::Unary(UnaryKind::Sigmoid),
         "Relu" => PlannedOpKind::Unary(UnaryKind::Relu),
@@ -126,6 +134,75 @@ fn lower_node(
         "Exp" => PlannedOpKind::Unary(UnaryKind::Exp),
         "Sin" => PlannedOpKind::Unary(UnaryKind::Sin),
         "Cos" => PlannedOpKind::Unary(UnaryKind::Cos),
+        "Neg" => PlannedOpKind::Unary(UnaryKind::Neg),
+        "Abs" => PlannedOpKind::Unary(UnaryKind::Abs),
+        "Tanh" => PlannedOpKind::Unary(UnaryKind::Tanh),
+        "Not" => PlannedOpKind::Unary(UnaryKind::Not),
+        "Gelu" => match attr_string(node, "approximate")
+            .as_deref()
+            .unwrap_or("none")
+        {
+            "none" => PlannedOpKind::Unary(UnaryKind::Gelu),
+            "tanh" => PlannedOpKind::Unary(UnaryKind::GeluTanh),
+            other => bail!("Gelu approximate `{other}` is not supported"),
+        },
+        "Cast" => PlannedOpKind::Unary(UnaryKind::Cast {
+            to: attr_i64(node, "to").context("Cast missing `to` attribute")?,
+        }),
+        "Clip" => {
+            let scalar_const = |idx: usize| -> Option<f32> {
+                let name = node.get_input().get(idx).filter(|s| !s.is_empty())?;
+                const_f32(tensor_consts, name)
+                    .and_then(|v| v.first().copied())
+                    .or_else(|| {
+                        const_i64(tensor_consts, name)
+                            .and_then(|v| v.first().copied().map(|x| x as f32))
+                    })
+            };
+            let min = scalar_const(1)
+                .or_else(|| attr_f32(node, "min"))
+                .unwrap_or(-f32::MAX);
+            let max = scalar_const(2)
+                .or_else(|| attr_f32(node, "max"))
+                .unwrap_or(f32::MAX);
+            PlannedOpKind::Unary(UnaryKind::Clip { min, max })
+        }
+        "Flatten" => PlannedOpKind::Reshape {
+            target: output_shapes[0].clone(),
+        },
+        "Trilu" => {
+            if input_shapes[0].len() < 2 {
+                bail!("Trilu expects rank >= 2");
+            }
+            let upper = attr_i64(node, "upper").unwrap_or(1) != 0;
+            let k = if let Some(k_name) = node.get_input().get(1).filter(|s| !s.is_empty()) {
+                const_i64(tensor_consts, k_name)
+                    .and_then(|v| v.first().copied())
+                    .context("Trilu k input must be a constant scalar")?
+            } else {
+                0
+            };
+            PlannedOpKind::Trilu { upper, k }
+        }
+        "LayerNormalization" => {
+            if outputs.len() > 1 {
+                bail!("LayerNormalization lowering only supports single-output inference form");
+            }
+            let axis = normalize_axis(attr_i64(node, "axis").unwrap_or(-1), input_shapes[0].len())?;
+            let dim = input_shapes[0][axis];
+            if input_shapes[1].iter().product::<i64>() != dim {
+                bail!("LayerNormalization scale size does not match normalized axis");
+            }
+            if let Some(bias_shape) = input_shapes.get(2)
+                && bias_shape.iter().product::<i64>() != dim
+            {
+                bail!("LayerNormalization bias size does not match normalized axis");
+            }
+            PlannedOpKind::LayerNorm {
+                axis,
+                epsilon: attr_f32(node, "epsilon").unwrap_or(1e-5),
+            }
+        }
         "Tile" => PlannedOpKind::Tile {
             out_shape: usize_shape(&output_shapes[0])?,
         },
@@ -139,21 +216,27 @@ fn lower_node(
         "Gather" => {
             let axis = normalize_axis(attr_i64(node, "axis").unwrap_or(0), input_shapes[0].len())?;
             let dim = input_shapes[0][axis];
-            let indices = const_i64(tensor_consts, &node.get_input()[1])
-                .context("runtime Gather needs constant indices")?
-                .iter()
-                .map(|&i| {
-                    let j = if i < 0 { i + dim } else { i };
-                    if j < 0 || j >= dim {
-                        bail!("Gather index {i} out of range for axis length {dim}");
-                    }
-                    Ok(j as usize)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            PlannedOpKind::Gather {
-                axis,
-                indices,
-                out_shape: usize_shape(&output_shapes[0])?,
+            if let Some(raw_indices) = const_i64(tensor_consts, &node.get_input()[1]) {
+                let indices = raw_indices
+                    .iter()
+                    .map(|&i| {
+                        let j = if i < 0 { i + dim } else { i };
+                        if j < 0 || j >= dim {
+                            bail!("Gather index {i} out of range for axis length {dim}");
+                        }
+                        Ok(j as usize)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                PlannedOpKind::Gather {
+                    axis,
+                    indices,
+                    out_shape: usize_shape(&output_shapes[0])?,
+                }
+            } else {
+                if dim <= 0 {
+                    bail!("GatherDynamic axis length must be positive");
+                }
+                PlannedOpKind::GatherDynamic { axis }
             }
         }
         "TopK" => {
@@ -416,8 +499,13 @@ fn lower_node(
             }
         }
         "ReduceSum" => {
-            let axes = const_i64(tensor_consts, &node.get_input()[1])
-                .context("ReduceSum axes must be constant for lowering")?;
+            let axes = if node.get_input().len() > 1 && !node.get_input()[1].is_empty() {
+                const_i64(tensor_consts, &node.get_input()[1])
+                    .context("ReduceSum axes must be constant for lowering")?
+                    .to_vec()
+            } else {
+                attr_i64s(node, "axes").context("ReduceSum axes are required for lowering")?
+            };
             if axes.len() != 1 {
                 bail!("ReduceSum only supports a single reduction axis");
             }
@@ -428,8 +516,14 @@ fn lower_node(
             }
         }
         "ReduceMean" => {
-            let axes = attr_i64s(node, "axes")
-                .context("ReduceMean axes attribute is required for lowering")?;
+            let axes = if node.get_input().len() > 1 && !node.get_input()[1].is_empty() {
+                const_i64(tensor_consts, &node.get_input()[1])
+                    .context("ReduceMean axes must be constant for lowering")?
+                    .to_vec()
+            } else {
+                attr_i64s(node, "axes")
+                    .context("ReduceMean axes attribute is required for lowering")?
+            };
             if axes.len() != 1 {
                 bail!("ReduceMean only supports a single reduction axis");
             }
@@ -473,12 +567,14 @@ fn lower_node(
         | PlannedOpKind::Unsqueeze { .. }
         | PlannedOpKind::Squeeze { .. }
         | PlannedOpKind::Unary(UnaryKind::Pow { .. })
+        | PlannedOpKind::Unary(UnaryKind::Clip { .. })
         | PlannedOpKind::CumSum { .. }
         | PlannedOpKind::ReduceSum { .. }
         | PlannedOpKind::ReduceMax { .. }
         | PlannedOpKind::Tile { .. }
         | PlannedOpKind::Expand { .. }
         | PlannedOpKind::Gather { .. }
+        | PlannedOpKind::Trilu { .. }
         | PlannedOpKind::TopK { .. } => {
             let mut inp = inputs;
             let mut sh = input_shapes;
@@ -535,15 +631,17 @@ fn usize_shape(shape: &[i64]) -> Result<Vec<usize>> {
 fn validate_lowering_arity(node: &NodeProto) -> Result<()> {
     let op = node.get_op_type();
     let required_positions: &[usize] = match op {
-        "Conv" | "Add" | "Mul" | "Sub" | "Div" | "Max" | "Pow" | "PRelu" | "MatMul" | "Gemm"
-        | "GridSample" | "CumSum" | "ReduceSum" | "Reshape" | "Pad" | "Tile" | "Expand"
-        | "Gather" | "GatherElements" | "TopK" => &[0, 1],
+        "Conv" | "Add" | "Mul" | "Sub" | "Div" | "Max" | "Min" | "Equal" | "Less"
+        | "LessOrEqual" | "Greater" | "GreaterOrEqual" | "And" | "Or" | "Pow" | "PRelu"
+        | "MatMul" | "Gemm" | "GridSample" | "CumSum" | "Reshape" | "Pad" | "Tile" | "Expand"
+        | "Gather" | "GatherElements" | "TopK" | "LayerNormalization" => &[0, 1],
         "Where" => &[0, 1, 2],
         "Slice" => &[0, 1, 2],
-        "Identity" | "Sigmoid" | "Relu" | "Sqrt" | "Erf" | "Exp" | "Sin" | "Cos" | "ReduceMax"
-        | "HardSwish" | "HardSigmoid" | "GlobalAveragePool" | "Unsqueeze" | "Squeeze"
-        | "Concat" | "Split" | "Transpose" | "MaxPool" | "AveragePool" | "Resize" | "Softmax"
-        | "ReduceMean" | "SpaceToDepth" | "DepthToSpace" => &[0],
+        "Identity" | "Sigmoid" | "Relu" | "Sqrt" | "Erf" | "Exp" | "Sin" | "Cos" | "Neg"
+        | "Abs" | "Tanh" | "Not" | "Gelu" | "Cast" | "Clip" | "Flatten" | "Trilu" | "ReduceMax"
+        | "ReduceSum" | "HardSwish" | "HardSigmoid" | "GlobalAveragePool" | "Unsqueeze"
+        | "Squeeze" | "Concat" | "Split" | "Transpose" | "MaxPool" | "AveragePool" | "Resize"
+        | "Softmax" | "ReduceMean" | "SpaceToDepth" | "DepthToSpace" => &[0],
         _ => &[],
     };
     for &index in required_positions {

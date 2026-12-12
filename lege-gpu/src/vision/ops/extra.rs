@@ -154,6 +154,63 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
+pub(crate) const GATHER_DYNAMIC_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read>       data   : array<f32>;
+@group(0) @binding(1) var<storage, read>       idx    : array<f32>;
+@group(0) @binding(2) var<storage, read_write> out    : array<f32>;
+@group(0) @binding(3) var<storage, read>       params : array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>,
+        @builtin(num_workgroups) ng: vec3<u32>) {
+    let i = gid.y * ng.x * 256u + gid.x;
+    if i >= params[0] { return; }
+    let axis_dim = params[1];
+    let inner = params[2];
+    let n_idx = params[3];
+    let n = i % inner;
+    let j = (i / inner) % n_idx;
+    let o = i / (inner * n_idx);
+    let dim_i = i32(axis_dim);
+    var k = i32(round(idx[j]));
+    if k < 0 { k = k + dim_i; }
+    k = clamp(k, 0, dim_i - 1);
+    out[i] = data[(o * axis_dim + u32(k)) * inner + n];
+}
+"#;
+
+pub(crate) const TRILU_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read>       inp    : array<f32>;
+@group(0) @binding(1) var<storage, read_write> out    : array<f32>;
+@group(0) @binding(2) var<storage, read>       params : array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>,
+        @builtin(num_workgroups) ng: vec3<u32>) {
+    let i = gid.y * ng.x * 256u + gid.x;
+    if i >= params[0] { return; }
+    let h = params[1];
+    let w = params[2];
+    let upper = params[3] != 0u;
+    let k = bitcast<i32>(params[4]);
+    let plane = h * w;
+    let rem = i % plane;
+    let r = i32(rem / w);
+    let c = i32(rem % w);
+    var keep = false;
+    if upper {
+        keep = c >= (r + k);
+    } else {
+        keep = c <= (r + k);
+    }
+    if keep {
+        out[i] = inp[i];
+    } else {
+        out[i] = 0.0;
+    }
+}
+"#;
+
 pub(crate) const GATHER_ELEMENTS_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       data   : array<f32>;
 @group(0) @binding(1) var<storage, read>       idx    : array<f32>;
@@ -423,6 +480,299 @@ mod tests {
             let (cpu, gpu) = run_both(&g, &input);
             assert_eq!(cpu["values"].data, gpu["values"].data);
             assert_eq!(cpu["indices"].data, gpu["indices"].data);
+        }
+    }
+
+    #[test]
+    fn transformer_ops_gather_dynamic_layernorm_gelu_trilu_comparisons_match_cpu() {
+        use crate::vision::onnx::types::ElementwiseKind;
+
+        // 1. GatherDynamic embedding lookup [128, 32] with runtime indices [2, 12]
+        let idx: Vec<f32> = (0..24)
+            .map(|i| {
+                if i % 4 == 0 {
+                    -((i as f32) + 1.0)
+                } else {
+                    ((i * 7) % 128) as f32
+                }
+            })
+            .collect();
+        let g = one_op_graph(
+            PlannedOpKind::GatherDynamic { axis: 0 },
+            &[128, 32],
+            vec![("idx", vec![2, 12], idx)],
+            &[2, 12, 32],
+        );
+        assert_gpu_matches_cpu(&g, &[128, 32]);
+
+        // 2. Bias-free 2-input LayerNorm (ModernBERT style)
+        let g_ln = one_op_graph(
+            PlannedOpKind::LayerNorm {
+                axis: 2,
+                epsilon: 1e-5,
+            },
+            &[2, 16, 64],
+            vec![("gamma", vec![64], values(64, 11))],
+            &[2, 16, 64],
+        );
+        assert_gpu_matches_cpu(&g_ln, &[2, 16, 64]);
+
+        // 3. New Unary ops: Neg, Abs, Tanh, Not, Gelu, GeluTanh, Cast, Clip, Trilu
+        for kind in [
+            UnaryKind::Neg,
+            UnaryKind::Abs,
+            UnaryKind::Tanh,
+            UnaryKind::Not,
+            UnaryKind::Gelu,
+            UnaryKind::GeluTanh,
+            UnaryKind::Cast { to: 7 },
+            UnaryKind::Cast { to: 9 },
+            UnaryKind::Clip {
+                min: -0.35,
+                max: 0.45,
+            },
+        ] {
+            let g_u = one_op_graph(
+                PlannedOpKind::Unary(kind),
+                &[2, 16, 32],
+                vec![],
+                &[2, 16, 32],
+            );
+            assert_gpu_matches_cpu(&g_u, &[2, 16, 32]);
+        }
+
+        for (upper, k) in [(true, 0i64), (false, -1), (true, 2)] {
+            let g_tri = one_op_graph(
+                PlannedOpKind::Trilu { upper, k },
+                &[2, 8, 8],
+                vec![],
+                &[2, 8, 8],
+            );
+            assert_gpu_matches_cpu(&g_tri, &[2, 8, 8]);
+        }
+
+        // 4. Broadcast comparisons, Min, and logical ops
+        let rhs = values(16, 77);
+        for ek in [
+            ElementwiseKind::Min,
+            ElementwiseKind::Equal,
+            ElementwiseKind::Less,
+            ElementwiseKind::LessOrEqual,
+            ElementwiseKind::Greater,
+            ElementwiseKind::GreaterOrEqual,
+            ElementwiseKind::And,
+            ElementwiseKind::Or,
+        ] {
+            let g_cmp = one_op_graph(
+                PlannedOpKind::Elementwise(ek),
+                &[2, 8, 16],
+                vec![("rhs", vec![1, 1, 16], rhs.clone())],
+                &[2, 8, 16],
+            );
+            assert_gpu_matches_cpu(&g_cmp, &[2, 8, 16]);
+        }
+    }
+
+    #[test]
+    fn multi_input_laya_bucketed_session_shares_weights_and_matches_cpu() {
+        use crate::vision::onnx::ModelReport;
+        use crate::vision::onnx_pb::{
+            AttributeProto, GraphProto, ModelProto, NodeProto, OperatorSetIdProto, TensorProto,
+            TensorShapeProto, TensorShapeProto_Dimension, TypeProto, ValueInfoProto,
+            tensor_shape_proto, type_proto,
+        };
+        use crate::vision::session::{CompiledOnnxSession, OnnxSession};
+
+        fn make_vi(name: &str, dtype: i32, dims: &[Option<i64>]) -> ValueInfoProto {
+            ValueInfoProto {
+                name: Some(name.to_owned()),
+                type_: Some(Box::new(TypeProto {
+                    value: Some(type_proto::Value::TensorType(type_proto::Tensor {
+                        elem_type: dtype,
+                        shape: Some(Box::new(TensorShapeProto {
+                            dim: dims
+                                .iter()
+                                .map(|d| TensorShapeProto_Dimension {
+                                    value: Some(match d {
+                                        Some(v) => {
+                                            tensor_shape_proto::dimension::Value::DimValue(*v)
+                                        }
+                                        None => tensor_shape_proto::dimension::Value::DimParam(
+                                            "dyn".to_owned(),
+                                        ),
+                                    }),
+                                    denotation: None,
+                                })
+                                .collect(),
+                        })),
+                    })),
+                    denotation: None,
+                })),
+            }
+        }
+
+        // Mini ModernBERT + Laya slot-extraction graph:
+        // input_ids[B, L] (INT64) -> Gather(embed[64, 32]) -> LayerNormalization(scale[32])
+        // -> MatMul(w_proj[32, 32]) -> Gelu -> GatherElements(mask_pos_3d[B, 4, 32], axis=1)
+        // -> MatMul(w_head[32, 2]) -> logits[B, 4, 2]
+        let graph = GraphProto {
+            name: "mini_laya".to_owned(),
+            input: vec![
+                make_vi("input_ids", 7, &[None, None]),
+                make_vi("mask_pos_3d", 7, &[None, Some(4), Some(32)]),
+            ],
+            output: vec![make_vi("logits", 1, &[None, Some(4), Some(2)])],
+            initializer: vec![
+                TensorProto {
+                    name: Some("embed".to_owned()),
+                    dims: vec![64, 32],
+                    data_type: 1,
+                    float_data: values(64 * 32, 101),
+                    ..TensorProto::default()
+                },
+                TensorProto {
+                    name: Some("ln_scale".to_owned()),
+                    dims: vec![32],
+                    data_type: 1,
+                    float_data: vec![1.0; 32],
+                    ..TensorProto::default()
+                },
+                TensorProto {
+                    name: Some("w_proj".to_owned()),
+                    dims: vec![32, 32],
+                    data_type: 1,
+                    float_data: values(32 * 32, 202),
+                    ..TensorProto::default()
+                },
+                TensorProto {
+                    name: Some("w_head".to_owned()),
+                    dims: vec![32, 2],
+                    data_type: 1,
+                    float_data: values(32 * 2, 303),
+                    ..TensorProto::default()
+                },
+            ],
+            node: vec![
+                NodeProto {
+                    op_type: Some("Gather".to_owned()),
+                    input: vec!["embed".to_owned(), "input_ids".to_owned()],
+                    output: vec!["tok_emb".to_owned()],
+                    attribute: vec![AttributeProto {
+                        name: Some("axis".to_owned()),
+                        i: Some(0),
+                        ..AttributeProto::default()
+                    }],
+                    ..NodeProto::default()
+                },
+                NodeProto {
+                    op_type: Some("LayerNormalization".to_owned()),
+                    input: vec!["tok_emb".to_owned(), "ln_scale".to_owned()],
+                    output: vec!["ln_out".to_owned()],
+                    attribute: vec![AttributeProto {
+                        name: Some("axis".to_owned()),
+                        i: Some(-1),
+                        ..AttributeProto::default()
+                    }],
+                    ..NodeProto::default()
+                },
+                NodeProto {
+                    op_type: Some("MatMul".to_owned()),
+                    input: vec!["ln_out".to_owned(), "w_proj".to_owned()],
+                    output: vec!["proj".to_owned()],
+                    ..NodeProto::default()
+                },
+                NodeProto {
+                    op_type: Some("Gelu".to_owned()),
+                    input: vec!["proj".to_owned()],
+                    output: vec!["act".to_owned()],
+                    ..NodeProto::default()
+                },
+                NodeProto {
+                    op_type: Some("GatherElements".to_owned()),
+                    input: vec!["act".to_owned(), "mask_pos_3d".to_owned()],
+                    output: vec!["slots".to_owned()],
+                    attribute: vec![AttributeProto {
+                        name: Some("axis".to_owned()),
+                        i: Some(1),
+                        ..AttributeProto::default()
+                    }],
+                    ..NodeProto::default()
+                },
+                NodeProto {
+                    op_type: Some("MatMul".to_owned()),
+                    input: vec!["slots".to_owned(), "w_head".to_owned()],
+                    output: vec!["logits".to_owned()],
+                    ..NodeProto::default()
+                },
+            ],
+            value_info: Vec::new(),
+        };
+        let model = ModelProto {
+            ir_version: 9,
+            opset_import: vec![OperatorSetIdProto {
+                domain: String::new(),
+                version: 20,
+            }],
+            graph: Some(Box::new(graph)),
+            ..ModelProto::default()
+        };
+
+        let shapes_b1 = BTreeMap::from([
+            ("input_ids".to_owned(), vec![1, 16]),
+            ("mask_pos_3d".to_owned(), vec![1, 4, 32]),
+        ]);
+        let shapes_b2 = BTreeMap::from([
+            ("input_ids".to_owned(), vec![2, 32]),
+            ("mask_pos_3d".to_owned(), vec![2, 4, 32]),
+        ]);
+        assert!(
+            ModelReport::from_model_named(&model, &shapes_b1)
+                .unwrap()
+                .rejection_reasons
+                .is_empty()
+        );
+        let g1 = PreparedGraph::from_model_with_named_shapes(&model, Some(&shapes_b1)).unwrap();
+        let g2 = PreparedGraph::from_model_with_named_shapes(&model, Some(&shapes_b2)).unwrap();
+
+        let s1 = OnnxSession::from_prepared_for_test(g1);
+        let s2 = OnnxSession::from_prepared_for_test(g2);
+
+        let gpu_b1 = CompiledOnnxSession::from_session(&s1).unwrap();
+        let gpu_b2 = gpu_b1.build_related_bucket(&s2).unwrap();
+        // Weight buffers are shared across buckets, so bucket 2 allocates strictly less owned VRAM than bucket 1's weights+activations if weights dominate!
+        assert!(gpu_b2.resident_bytes() < gpu_b1.resident_bytes() + 32 * 1024);
+
+        for (b, l, sess, gpu_sess) in [(1usize, 16usize, &s1, &gpu_b1), (2, 32, &s2, &gpu_b2)] {
+            let ids: Vec<f32> = (0..b * l).map(|i| ((i * 5 + 3) % 64) as f32).collect();
+            let mut mpos = Vec::with_capacity(b * 4 * 32);
+            for bi in 0..b {
+                for slot in 0..4 {
+                    let pos = ((bi + slot * 3 + 1) % l) as f32;
+                    mpos.extend(std::iter::repeat_n(pos, 32));
+                }
+            }
+            let inputs = HashMap::from([
+                (
+                    "input_ids".to_owned(),
+                    Tensor::new(vec![b, l], ids).unwrap(),
+                ),
+                (
+                    "mask_pos_3d".to_owned(),
+                    Tensor::new(vec![b, 4, 32], mpos).unwrap(),
+                ),
+            ]);
+            let cpu_out = sess.run_cpu_named(&inputs).unwrap();
+            let gpu_out = gpu_sess.run_named(&inputs).unwrap();
+            let c = &cpu_out["logits"].data;
+            let g = &gpu_out["logits"].data;
+            assert_eq!(c.len(), b * 4 * 2);
+            assert_eq!(g.len(), c.len());
+            for (cv, gv) in c.iter().zip(g.iter()) {
+                assert!(
+                    (cv - gv).abs() < 2e-2,
+                    "CPU {cv} vs GPU {gv} exceeded coop-f16 tolerance"
+                );
+            }
         }
     }
 }

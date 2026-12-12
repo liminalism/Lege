@@ -48,7 +48,9 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
 
     for (var d = tid; d < dim; d = d + 64u) {
         let i = base + d * inner;
-        out[i] = (inp[i] - mean) * inv * gamma[d] + beta[d];
+        var b = 0.0f;
+        if params[4] != 0u { b = beta[d]; }
+        out[i] = (inp[i] - mean) * inv * gamma[d] + b;
     }
 }
 "#;

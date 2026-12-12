@@ -139,6 +139,88 @@ impl ModelReport {
 
         Ok(Self { rejection_reasons })
     }
+
+    pub(crate) fn from_model_named(
+        model: &ModelProto,
+        named_shapes: &BTreeMap<String, Vec<i64>>,
+    ) -> Result<Self> {
+        let graph = if model.has_graph() {
+            model.get_graph()
+        } else {
+            bail!("model has no graph")
+        };
+
+        let mut op_histogram = BTreeMap::new();
+        for node in graph.get_node() {
+            *op_histogram
+                .entry(node.get_op_type().to_owned())
+                .or_insert(0) += 1;
+        }
+
+        let initializer_names: BTreeSet<&str> = graph
+            .get_initializer()
+            .iter()
+            .map(|t| t.get_name())
+            .collect();
+
+        let mut rejection_reasons = Vec::new();
+        for value in graph.get_input() {
+            if initializer_names.contains(value.get_name()) {
+                continue;
+            }
+            let tensor = match &value.get_field_type().value {
+                Some(TypeValue::TensorType(tensor)) => tensor,
+                _ => {
+                    rejection_reasons.push(format!("input `{}` is not a tensor", value.get_name()));
+                    continue;
+                }
+            };
+            let dtype = tensor_dtype_name(tensor.get_elem_type());
+            if dtype == "UNKNOWN" {
+                rejection_reasons.push(format!(
+                    "input `{}` has unsupported dtype {}",
+                    value.get_name(),
+                    tensor.get_elem_type()
+                ));
+            }
+            if let Some(provided) = named_shapes.get(value.get_name()) {
+                if provided.is_empty() || provided.iter().any(|&d| d <= 0) {
+                    rejection_reasons.push(format!(
+                        "input `{}` override shape {:?} must be non-empty and positive",
+                        value.get_name(),
+                        provided
+                    ));
+                }
+            } else {
+                let dims: Vec<DimReport> = tensor
+                    .get_shape()
+                    .get_dim()
+                    .iter()
+                    .map(dim_report)
+                    .collect();
+                if dims
+                    .iter()
+                    .any(|d| !matches!(d, DimReport::Static(v) if *v > 0))
+                {
+                    rejection_reasons.push(format!(
+                        "input `{}` has unresolved dynamic shape {}; provide it in named_shapes",
+                        value.get_name(),
+                        format_shape(&dims)
+                    ));
+                }
+            }
+        }
+
+        for value in graph.get_output() {
+            match &value.get_field_type().value {
+                Some(TypeValue::TensorType(_)) => {}
+                _ => bail!("output {} is not a tensor", value.get_name()),
+            }
+        }
+
+        validate_op_set(None, &op_histogram, &mut rejection_reasons);
+        Ok(Self { rejection_reasons })
+    }
 }
 
 fn validate_target_input(
@@ -196,7 +278,7 @@ fn validate_op_set(
     op_histogram: &BTreeMap<String, usize>,
     rejection_reasons: &mut Vec<String>,
 ) {
-    let hard_reject = ["QuantizeLinear", "DequantizeLinear", "Range"];
+    let hard_reject = ["QuantizeLinear", "DequantizeLinear"];
     for op in hard_reject {
         if let Some(count) = op_histogram.get(op) {
             rejection_reasons.push(format!(
@@ -206,40 +288,58 @@ fn validate_op_set(
     }
 
     let supported = BTreeSet::from([
-        "AveragePool",
+        "Abs",
         "Add",
+        "And",
+        "AveragePool",
+        "Cast",
+        "Clip",
         "Concat",
         "Constant",
+        "ConstantOfShape",
         "Conv",
         "Cos",
         "CumSum",
         "DepthToSpace",
         "Div",
+        "Equal",
         "Erf",
         "Exp",
         "Expand",
         "Flatten",
         "Gather",
         "GatherElements",
+        "Gelu",
         "Gemm",
-        "GridSample",
         "GlobalAveragePool",
+        "Greater",
+        "GreaterOrEqual",
+        "GridSample",
         "HardSigmoid",
         "HardSwish",
         "Identity",
+        "LayerNormalization",
+        "Less",
+        "LessOrEqual",
         "MatMul",
         "Max",
         "MaxPool",
+        "Min",
         "Mul",
+        "Neg",
+        "Not",
+        "Or",
         "PRelu",
         "Pad",
         "Pow",
+        "Range",
         "ReduceMax",
         "ReduceMean",
         "ReduceSum",
         "Relu",
-        "Resize",
         "Reshape",
+        "Resize",
+        "Shape",
         "Sigmoid",
         "Sin",
         "Slice",
@@ -247,32 +347,19 @@ fn validate_op_set(
         "SpaceToDepth",
         "Split",
         "Sqrt",
-        "Sub",
         "Squeeze",
+        "Sub",
+        "Tanh",
         "Tile",
         "TopK",
         "Transpose",
+        "Trilu",
         "Unsqueeze",
         "Where",
     ]);
     for op in op_histogram.keys() {
         let op = op.as_str();
-        if !supported.contains(op)
-            && ![
-                "Cast",
-                "ConstantOfShape",
-                "Equal",
-                "Gather",
-                "Neg",
-                "Not",
-                "Shape",
-                "Squeeze",
-                "Unsqueeze",
-                // Rejected above with a clearer message; listed so it skips the generic unsupported-op path.
-                "Range",
-            ]
-            .contains(&op)
-        {
+        if !supported.contains(op) && !hard_reject.contains(&op) {
             rejection_reasons.push(format!("unsupported op `{op}` for v1"));
         }
     }

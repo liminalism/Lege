@@ -199,16 +199,20 @@ impl ResidentMemoryPlan {
         }
 
         for entry in &mut entries {
-            entry.first_use = if initializer_names.contains(&entry.name) {
-                Some(0)
-            } else {
-                first_use.get(&entry.name).copied()
-            };
+            entry.first_use =
+                if initializer_names.contains(&entry.name) || input_names.contains(&entry.name) {
+                    Some(0)
+                } else {
+                    first_use.get(&entry.name).copied()
+                };
             entry.last_use =
                 if initializer_names.contains(&entry.name) || output_names.contains(&entry.name) {
                     graph.planned_ops.len().checked_sub(1)
                 } else {
-                    last_use.get(&entry.name).copied()
+                    last_use
+                        .get(&entry.name)
+                        .copied()
+                        .or_else(|| input_names.contains(&entry.name).then_some(0))
                 };
         }
 

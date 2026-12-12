@@ -31,7 +31,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
         case 1u:      { out[i] = a * b; }
         case 2u:      { out[i] = a - b; }
         case 3u:      { out[i] = a / b; }
-        default:      { out[i] = max(a, b); }
+        case 4u:      { out[i] = max(a, b); }
+        case 5u:      { out[i] = min(a, b); }
+        case 6u:      { out[i] = select(0.0, 1.0, a == b); }
+        case 7u:      { out[i] = select(0.0, 1.0, a < b); }
+        case 8u:      { out[i] = select(0.0, 1.0, a <= b); }
+        case 9u:      { out[i] = select(0.0, 1.0, a > b); }
+        case 10u:     { out[i] = select(0.0, 1.0, a >= b); }
+        case 11u:     { out[i] = select(0.0, 1.0, (a != 0.0) && (b != 0.0)); }
+        default:      { out[i] = select(0.0, 1.0, (a != 0.0) || (b != 0.0)); }
     }
 }
 "#;
@@ -55,7 +63,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
         case 1u:  { out[i] = a * b; }
         case 2u:  { out[i] = a - b; }
         case 3u:  { out[i] = a / b; }
-        default:  { out[i] = max(a, b); }
+        case 4u:  { out[i] = max(a, b); }
+        default:  { out[i] = min(a, b); }
     }
 }
 "#;

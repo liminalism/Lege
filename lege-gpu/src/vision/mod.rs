@@ -28,4 +28,4 @@ pub use api::{
 };
 pub use decode::db::PpOcrGeneration;
 pub use reference::Tensor;
-pub use session::OnnxSession;
+pub use session::{CompiledOnnxSession, OnnxSession};

@@ -116,9 +116,13 @@ pub(crate) fn run_op(kind: &PlannedOpKind, inputs: &[&Tensor]) -> Result<Vec<Ten
             t.shape = out_shape.clone();
             Ok(vec![t])
         }
+        PlannedOpKind::GatherDynamic { axis } => {
+            Ok(vec![gather_dynamic(inputs[0], inputs[1], *axis)?])
+        }
         PlannedOpKind::GatherElements { axis } => {
             Ok(vec![gather_elements(inputs[0], inputs[1], *axis)?])
         }
+        PlannedOpKind::Trilu { upper, k } => Ok(vec![trilu(inputs[0], *upper, *k)?]),
         PlannedOpKind::TopK { axis, k, largest } => top_k(inputs[0], *axis, *k, *largest),
         PlannedOpKind::FusedMatMul {
             alpha,
@@ -212,15 +216,19 @@ fn fused_matmul(
 }
 
 fn layer_norm(inputs: &[&Tensor], axis: usize, epsilon: f32) -> Result<Tensor> {
+    if inputs.len() < 2 || inputs.len() > 3 {
+        bail!("LayerNorm expects 2 or 3 inputs, got {}", inputs.len());
+    }
     let x = inputs[0];
-    let (gamma, beta) = (inputs[1], inputs[2]);
+    let gamma = inputs[1];
+    let beta = inputs.get(2).copied();
     if axis >= x.shape.len() {
         bail!("LayerNorm axis {axis} out of range for {:?}", x.shape);
     }
     let dim = x.shape[axis];
     let inner: usize = x.shape[axis + 1..].iter().product();
     let outer: usize = x.shape[..axis].iter().product();
-    if gamma.data.len() != dim || beta.data.len() != dim {
+    if gamma.data.len() != dim || beta.is_some_and(|b| b.data.len() != dim) {
         bail!("LayerNorm gamma/beta length != {dim}");
     }
     let mut out = vec![0.0f32; x.data.len()];
@@ -237,7 +245,8 @@ fn layer_norm(inputs: &[&Tensor], axis: usize, epsilon: f32) -> Result<Tensor> {
                 / dim as f32;
             let inv = 1.0 / (var + epsilon).sqrt();
             for d in 0..dim {
-                out[at(d)] = (x.data[at(d)] - mean) * inv * gamma.data[d] + beta.data[d];
+                let b_val = beta.map_or(0.0, |b| b.data[d]);
+                out[at(d)] = (x.data[at(d)] - mean) * inv * gamma.data[d] + b_val;
             }
         }
     }
@@ -332,6 +341,69 @@ fn gather(input: &Tensor, axis: usize, indices: &[usize]) -> Result<Tensor> {
     let mut shape = input.shape.clone();
     shape[axis] = indices.len();
     Tensor::new(shape, data)
+}
+
+fn gather_dynamic(data: &Tensor, indices: &Tensor, axis: usize) -> Result<Tensor> {
+    if axis >= data.rank() {
+        bail!(
+            "GatherDynamic axis {axis} out of range for rank {}",
+            data.rank()
+        );
+    }
+    let (outer, axis_dim, inner) = axis_split(&data.shape, axis);
+    if axis_dim == 0 {
+        bail!("GatherDynamic axis length must be positive");
+    }
+    let dim_i = axis_dim as i64;
+    let idx_elems = indices.data.len();
+    let mut out = Vec::with_capacity(outer * idx_elems * inner);
+    for o in 0..outer {
+        for &raw in &indices.data {
+            let mut k = raw.round() as i64;
+            if k < 0 {
+                k += dim_i;
+            }
+            let j = k.clamp(0, dim_i - 1) as usize;
+            let base = (o * axis_dim + j) * inner;
+            out.extend_from_slice(&data.data[base..base + inner]);
+        }
+    }
+    let mut out_shape = data.shape[..axis].to_vec();
+    out_shape.extend_from_slice(&indices.shape);
+    out_shape.extend_from_slice(&data.shape[axis + 1..]);
+    Tensor::new(out_shape, out)
+}
+
+fn trilu(input: &Tensor, upper: bool, k: i64) -> Result<Tensor> {
+    if input.rank() < 2 {
+        bail!("Trilu expects rank >= 2, got {}", input.rank());
+    }
+    let h = input.shape[input.rank() - 2];
+    let w = input.shape[input.rank() - 1];
+    let plane = h * w;
+    let batches = if plane == 0 {
+        0
+    } else {
+        input.data.len() / plane
+    };
+    let mut out = vec![0.0f32; input.data.len()];
+    for b in 0..batches {
+        let base = b * plane;
+        for r in 0..h {
+            for c in 0..w {
+                let keep = if upper {
+                    (c as i64) >= (r as i64).saturating_add(k)
+                } else {
+                    (c as i64) <= (r as i64).saturating_add(k)
+                };
+                if keep {
+                    let idx = base + r * w + c;
+                    out[idx] = input.data[idx];
+                }
+            }
+        }
+    }
+    Tensor::new(input.shape.clone(), out)
 }
 
 fn gather_elements(data: &Tensor, indices: &Tensor, axis: usize) -> Result<Tensor> {
@@ -782,6 +854,27 @@ fn erf(x: f32) -> f32 {
     if x >= 0.0 { magnitude } else { -magnitude }
 }
 
+fn safe_tanh(x: f32) -> f32 {
+    let c = x.clamp(-20.0, 20.0);
+    let e = (-2.0 * c.abs()).exp();
+    let m = (1.0 - e) / (1.0 + e);
+    if x >= 0.0 { m } else { -m }
+}
+
+fn cast_elem(x: f32, to: i64) -> f32 {
+    match to {
+        2..=7 | 12 | 13 => x.trunc(),
+        9 => {
+            if x != 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        _ => x,
+    }
+}
+
 fn unary(kind: &UnaryKind, inputs: &[&Tensor]) -> Result<Tensor> {
     let input = exactly_one(inputs)?;
     let data = match kind {
@@ -808,6 +901,26 @@ fn unary(kind: &UnaryKind, inputs: &[&Tensor]) -> Result<Tensor> {
         UnaryKind::Exp => input.data.iter().map(|x| x.exp()).collect(),
         UnaryKind::Sin => input.data.iter().map(|x| x.sin()).collect(),
         UnaryKind::Cos => input.data.iter().map(|x| x.cos()).collect(),
+        UnaryKind::Neg => input.data.iter().map(|x| -x).collect(),
+        UnaryKind::Abs => input.data.iter().map(|x| x.abs()).collect(),
+        UnaryKind::Tanh => input.data.iter().copied().map(safe_tanh).collect(),
+        UnaryKind::Not => input
+            .data
+            .iter()
+            .map(|&x| if x == 0.0 { 1.0 } else { 0.0 })
+            .collect(),
+        UnaryKind::Gelu => input
+            .data
+            .iter()
+            .map(|&x| 0.5 * x * (1.0 + erf(x * std::f32::consts::FRAC_1_SQRT_2)))
+            .collect(),
+        UnaryKind::GeluTanh => input
+            .data
+            .iter()
+            .map(|&x| 0.5 * x * (1.0 + safe_tanh(0.797_884_6 * (x + 0.044_715 * x * x * x))))
+            .collect(),
+        UnaryKind::Cast { to } => input.data.iter().map(|&x| cast_elem(x, *to)).collect(),
+        UnaryKind::Clip { min, max } => input.data.iter().map(|x| x.clamp(*min, *max)).collect(),
     };
     Tensor::new(input.shape.clone(), data)
 }
@@ -825,6 +938,56 @@ fn elementwise(kind: &ElementwiseKind, inputs: &[&Tensor]) -> Result<Tensor> {
         ElementwiseKind::Sub => lhs - rhs,
         ElementwiseKind::Div => lhs / rhs,
         ElementwiseKind::Max => lhs.max(rhs),
+        ElementwiseKind::Min => lhs.min(rhs),
+        ElementwiseKind::Equal => {
+            if lhs == rhs {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        ElementwiseKind::Less => {
+            if lhs < rhs {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        ElementwiseKind::LessOrEqual => {
+            if lhs <= rhs {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        ElementwiseKind::Greater => {
+            if lhs > rhs {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        ElementwiseKind::GreaterOrEqual => {
+            if lhs >= rhs {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        ElementwiseKind::And => {
+            if lhs != 0.0 && rhs != 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        ElementwiseKind::Or => {
+            if lhs != 0.0 || rhs != 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
     };
 
     if a.shape == shape && b.shape == shape {
@@ -1581,25 +1744,48 @@ fn matmul(lhs: &Tensor, rhs: &Tensor) -> Result<Tensor> {
     shape.push(n);
     let mut output = Tensor::zeros(shape.clone());
 
-    for out_index in 0..output.data.len() {
-        let out = unravel(out_index, &shape);
-        let batch = &out[..batch_shape.len()];
-        let row = out[batch_shape.len()];
-        let col = out[batch_shape.len() + 1];
-        let mut lhs_coords = broadcast_coords(batch, &batch_shape, &lhs_shape[..lr - 2]);
-        lhs_coords.push(row);
+    let batch_count: usize = batch_shape.iter().product::<usize>().max(1);
+    let mut batch_offsets = Vec::with_capacity(batch_count);
+    for b_idx in 0..batch_count {
+        let batch = if batch_shape.is_empty() {
+            Vec::new()
+        } else {
+            unravel(b_idx, &batch_shape)
+        };
+        let mut lhs_coords = broadcast_coords(&batch, &batch_shape, &lhs_shape[..lr - 2]);
         lhs_coords.push(0);
-        let mut rhs_coords = broadcast_coords(batch, &batch_shape, &rhs_shape[..rr - 2]);
+        lhs_coords.push(0);
+        let mut rhs_coords = broadcast_coords(&batch, &batch_shape, &rhs_shape[..rr - 2]);
         rhs_coords.push(0);
-        rhs_coords.push(col);
-        let mut sum = 0.0;
-        for kk in 0..k {
-            lhs_coords[lr - 1] = kk;
-            rhs_coords[rr - 2] = kk;
-            sum +=
-                lhs.data[ravel(&lhs_coords, &lhs_shape)] * rhs.data[ravel(&rhs_coords, &rhs_shape)];
-        }
-        output.data[out_index] = sum;
+        rhs_coords.push(0);
+        batch_offsets.push((
+            ravel(&lhs_coords, &lhs_shape),
+            ravel(&rhs_coords, &rhs_shape),
+        ));
+    }
+
+    if m > 0 && n > 0 && k > 0 {
+        let mn = m * n;
+        output
+            .data
+            .par_chunks_mut(n)
+            .enumerate()
+            .for_each(|(global_row, out_row)| {
+                let b_idx = if mn > 0 { (global_row * n) / mn } else { 0 };
+                let row = if m > 0 { global_row % m } else { 0 };
+                let (lhs_b_off, rhs_b_off) = batch_offsets[b_idx];
+                let lhs_row = &lhs.data[lhs_b_off + row * k..lhs_b_off + (row + 1) * k];
+                let rhs_mat = &rhs.data[rhs_b_off..rhs_b_off + k * n];
+                for (kk, &a_val) in lhs_row.iter().enumerate() {
+                    if a_val == 0.0 {
+                        continue;
+                    }
+                    let rhs_row = &rhs_mat[kk * n..(kk + 1) * n];
+                    for (dst, &b_val) in out_row.iter_mut().zip(rhs_row.iter()) {
+                        *dst += a_val * b_val;
+                    }
+                }
+            });
     }
 
     if drop_n {

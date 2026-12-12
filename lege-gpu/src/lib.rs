@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 #[cfg(all(target_os = "android", not(feature = "android")))]
 compile_error!(
     "building lege-gpu for Android requires the `android` feature \
