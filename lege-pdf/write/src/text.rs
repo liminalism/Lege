@@ -1,11 +1,16 @@
-//! Runs arrive positioned in PDF user space; the font is selected at size 1.0 and each run's `size`
-//! scales the text matrix, as the old writer's `emit_invisible_text` did.
+//! Runs arrive positioned in PDF user space with the font selected at size 1.0.
 
 use crate::artifact::{PreparedGlyphLayer, PreparedTextLayer, TextFont, glyph_font_resource};
 use crate::content::ContentWriter;
+use crate::font::DEFAULT_CID_WIDTH;
 use crate::types::Affine;
 
-pub fn emit_text_layer(content: &mut ContentWriter, layer: &PreparedTextLayer) {
+pub fn emit_text_layer(
+    content: &mut ContentWriter,
+    layer: &PreparedTextLayer,
+    right_edge: f64,
+    cid_widths: &[u16],
+) {
     if layer.runs.is_empty() {
         return;
     }
@@ -21,8 +26,34 @@ pub fn emit_text_layer(content: &mut ContentWriter, layer: &PreparedTextLayer) {
         if run.text.is_empty() {
             continue;
         }
-        content.set_text_matrix(Affine::scale_translate(run.size, run.size, run.x, run.y));
         let encoded = encode(&run.text, layer.font);
+        let mut width_scale = run.size;
+        if let Some(width) = run.max_width {
+            let advance = match layer.font {
+                TextFont::Embedded => encoded
+                    .chunks_exact(2)
+                    .map(|cid| {
+                        let cid = u16::from_be_bytes([cid[0], cid[1]]) as usize;
+                        f64::from(cid_widths.get(cid).copied().unwrap_or(DEFAULT_CID_WIDTH))
+                            / 1000.0
+                    })
+                    .sum::<f64>(),
+                // Helvetica's widest glyph advances 1015 units per em.
+                TextFont::HelveticaFallback => encoded.len() as f64 * 1.015,
+            };
+            let remaining = right_edge - run.x;
+            // Leave room for coordinate rounding in the PDF and in readers.
+            let page_width = remaining - 0.01_f64.min(remaining * 0.5);
+            let available = if width > 0.0 {
+                width.min(page_width)
+            } else {
+                page_width
+            };
+            if advance > 0.0 && available > 0.0 {
+                width_scale = width_scale.min(available / advance);
+            }
+        }
+        content.set_text_matrix(Affine::scale_translate(width_scale, run.size, run.x, run.y));
         content.show_text_hex(&encoded);
     }
 
@@ -107,7 +138,7 @@ mod tests {
     #[test]
     fn empty_layer_emits_nothing() {
         let mut c = ContentWriter::new();
-        emit_text_layer(&mut c, &layer(TextFont::Embedded, vec![]));
+        emit_text_layer(&mut c, &layer(TextFont::Embedded, vec![]), 612.0, &[]);
         assert!(c.is_empty());
     }
 
@@ -123,8 +154,11 @@ mod tests {
                     x: 72.0,
                     y: 700.0,
                     size: 12.0,
+                    max_width: None,
                 }],
             ),
+            612.0,
+            &[],
         );
         let t = String::from_utf8_lossy(c.as_slice()).into_owned();
         assert!(
@@ -148,11 +182,41 @@ mod tests {
                     x: 0.0,
                     y: 0.0,
                     size: 10.0,
+                    max_width: None,
                 }],
             ),
+            612.0,
+            &[],
         );
         let t = String::from_utf8_lossy(c.as_slice()).into_owned();
         assert!(t.contains("<D83DDE00> Tj\n"), "{t}");
+    }
+
+    #[test]
+    fn ocr_run_fits_detected_width_and_page_edge() {
+        let mut c = ContentWriter::new();
+        let runs = [800.0, 880.0].map(|x| TextRun {
+            text: "unconcentrated".to_string(),
+            x,
+            y: 700.0,
+            size: 12.0,
+            max_width: Some(56.0),
+        });
+        emit_text_layer(
+            &mut c,
+            &layer(TextFont::Embedded, Vec::from(runs)),
+            915.0,
+            &[],
+        );
+        let stream = std::str::from_utf8(c.as_slice()).unwrap();
+        assert!(stream.contains("4 0 0 12 800 700 Tm\n"), "{stream}");
+        assert!(stream.contains("2.499286 0 0 12 880 700 Tm\n"), "{stream}");
+        assert_eq!(
+            stream
+                .matches("<0075006E0063006F006E00630065006E007400720061007400650064> Tj")
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -220,8 +284,11 @@ mod tests {
                     x: 0.0,
                     y: 0.0,
                     size: 10.0,
+                    max_width: None,
                 }],
             ),
+            612.0,
+            &[],
         );
         let t = String::from_utf8_lossy(c.as_slice()).into_owned();
         assert!(t.contains("/F1 1 Tf\n"), "{t}");

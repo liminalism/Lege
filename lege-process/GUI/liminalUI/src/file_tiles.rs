@@ -358,7 +358,7 @@ impl Shelf {
         let key = (path.to_owned(), size);
         self.drawn.insert(key.clone());
         let image = self.icons.entry(key).or_insert_with(|| {
-            crate::shell_files::file_icon(path, size)
+            liminalkit_native::shell::file_icon(path, size)
                 .map(|bitmap| PreparedImage::from_bitmap(&bitmap, size, size, Fit::Contain, 0.0))
         });
         match image {

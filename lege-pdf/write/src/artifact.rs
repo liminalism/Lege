@@ -245,6 +245,8 @@ pub struct TextRun {
     pub x: f64,
     pub y: f64,
     pub size: f64,
+    // Detected width in points. None keeps the font's natural advances.
+    pub max_width: Option<f64>,
 }
 
 #[derive(Debug)]

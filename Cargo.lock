@@ -199,7 +199,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1078,7 +1078,7 @@ dependencies = [
 [[package]]
 name = "djvu_encoder"
 version = "0.12.0"
-source = "git+https://github.com/liminalism/exprim?branch=main#658a75edfa9926a48cf9551fab1c11e219f0d965"
+source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
 dependencies = [
  "bytemuck",
  "log",
@@ -1264,7 +1264,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1295,8 +1295,16 @@ dependencies = [
 
 [[package]]
 name = "exprim"
-version = "0.4.5"
-source = "git+https://github.com/liminalism/exprim?branch=main#658a75edfa9926a48cf9551fab1c11e219f0d965"
+version = "0.5.0"
+source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
+dependencies = [
+ "exprim-core",
+]
+
+[[package]]
+name = "exprim-core"
+version = "0.5.0"
+source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
 dependencies = [
  "bitflags 2.13.2",
  "crossbeam-channel",
@@ -2250,8 +2258,8 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jbig2enc-rust"
-version = "0.6.3"
-source = "git+https://github.com/liminalism/exprim?branch=main#658a75edfa9926a48cf9551fab1c11e219f0d965"
+version = "0.6.4"
+source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
 dependencies = [
  "anyhow",
  "fax 0.3.0",
@@ -2384,8 +2392,8 @@ dependencies = [
 
 [[package]]
 name = "jp2lam"
-version = "0.4.0"
-source = "git+https://github.com/liminalism/exprim?branch=main#658a75edfa9926a48cf9551fab1c11e219f0d965"
+version = "0.5.0"
+source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
 dependencies = [
  "jpxl-perceptual",
  "memmap2",
@@ -2600,6 +2608,7 @@ dependencies = [
  "bytemuck",
  "image",
  "log",
+ "memmap2",
  "once_cell",
  "pollster 1.0.1",
  "rayon",
@@ -2619,6 +2628,7 @@ dependencies = [
  "flume",
  "lege-ipc",
  "libc",
+ "liminalkit-native",
  "liminalkit-raster",
  "liminalkit-shell",
  "liminalkit-text",
@@ -2629,7 +2639,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "windows",
  "winit",
 ]
 
@@ -2779,19 +2788,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "liminalkit-effects"
+version = "0.6.5"
+dependencies = [
+ "liminalkit-raster",
+]
+
+[[package]]
+name = "liminalkit-native"
+version = "0.6.5"
+dependencies = [
+ "liminalkit-effects",
+ "liminalkit-raster",
+ "liminalkit-shell",
+ "liminalkit-windowing",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "raw-window-handle",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-plasma",
+ "windows",
+ "winsafe",
+ "x11rb",
+]
+
+[[package]]
 name = "liminalkit-raster"
-version = "0.5.0"
-source = "git+https://github.com/liminalism/liminalkit?branch=main#13f83489096373ff26f3acd9f710c6d1f7a99a76"
+version = "0.6.5"
 dependencies = [
  "wide",
 ]
 
 [[package]]
 name = "liminalkit-shell"
-version = "0.5.0"
-source = "git+https://github.com/liminalism/liminalkit?branch=main#13f83489096373ff26f3acd9f710c6d1f7a99a76"
+version = "0.6.5"
 dependencies = [
  "arboard",
+ "liminalkit-effects",
  "liminalkit-raster",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -2800,17 +2837,16 @@ dependencies = [
 
 [[package]]
 name = "liminalkit-text"
-version = "0.5.0"
-source = "git+https://github.com/liminalism/liminalkit?branch=main#13f83489096373ff26f3acd9f710c6d1f7a99a76"
+version = "0.6.5"
 dependencies = [
  "liminalkit-raster",
 ]
 
 [[package]]
 name = "liminalkit-ui"
-version = "0.5.0"
-source = "git+https://github.com/liminalism/liminalkit?branch=main#13f83489096373ff26f3acd9f710c6d1f7a99a76"
+version = "0.6.5"
 dependencies = [
+ "liminalkit-effects",
  "liminalkit-raster",
  "liminalkit-shell",
  "liminalkit-text",
@@ -2820,12 +2856,20 @@ dependencies = [
 
 [[package]]
 name = "liminalkit-windowing"
-version = "0.5.0"
-source = "git+https://github.com/liminalism/liminalkit?branch=main#13f83489096373ff26f3acd9f710c6d1f7a99a76"
+version = "0.6.5"
 dependencies = [
+ "liminalkit-effects",
  "liminalkit-raster",
  "liminalkit-shell",
+ "liminalkit-winit-compat",
+ "raw-window-handle",
  "softbuffer",
+]
+
+[[package]]
+name = "liminalkit-winit-compat"
+version = "0.6.5"
+dependencies = [
  "winit",
 ]
 
@@ -3322,8 +3366,10 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
 ]
 
 [[package]]
@@ -4024,7 +4070,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4489,7 +4535,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5065,10 +5111,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6085,7 +6131,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

@@ -16,7 +16,6 @@ mod models;
 mod sanzowada;
 #[allow(dead_code)]
 mod settings;
-mod shell_files;
 mod theme;
 mod version;
 #[allow(dead_code)]

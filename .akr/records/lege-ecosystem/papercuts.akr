@@ -4360,6 +4360,17 @@ record lege-ecosystem.papercut.running-cargo-test-p-jp2lam-from-the-workspace/2 
     created_at 2026-08-24
 }
 
+record lege-ecosystem.papercut.running-cargo-test-p-lege-lib-no-default/1 : papercut {
+    title "Running cargo test -p lege --lib --no-default-features --features…"
+    state verified
+    statement """
+        Running cargo test -p lege --lib --no-default-features --features jp2-lam fails to compile because lege-process/pipeline/epub_pipeline_disabled.rs:33 still declares _pdf_bytes: Arc<[u8]> while pipeline/config.rs:183 passes Arc<exprim::RenderSession>. Updating the disabled stub signature fixes --no-default-features builds.
+        """
+    observed_at git:9bcc3f6fda4244e5bd3a63bb2541b9dfed15294f
+    author "antigravity"
+    created_at 2026-12-21
+}
+
 record lege-ecosystem.papercut.sandbox-failed-to-start-a-routine-akr-overlay/1 : papercut {
     title "Sandbox failed to start a routine AKR overlay command with quota…"
     state superseded

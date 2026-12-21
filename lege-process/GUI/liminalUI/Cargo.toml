@@ -20,17 +20,32 @@ debug-logging = []
 dark-mode = []
 
 [dependencies]
-# liminalkit comes from the main branch of its GitHub repository; Cargo.lock
-# records the commit last built with, and `cargo latest` moves it to the
-# newest one before building. To build against a local checkout
-# instead, override in an untracked `.cargo/config.toml`:
+# liminalkit normally comes from the main branch of its GitHub repository:
+#   liminalkit-shell    = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
+#   liminalkit-windowing = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
+#   liminalkit-ui       = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
+#   liminalkit-raster   = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
+#   liminalkit-text     = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
+#   liminalkit-native   = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
+# Development mode: the shell integration (`file_icon`, `drag_out`, ...) lives
+# in liminalkit-native, which liminalkit `main` does not carry yet. Cargo only
+# honours `[patch]` in the workspace root manifest, so this package points at
+# the local checkout directly. Keep this until liminalkit main carries the
+# shell module, then restore the git dependencies above. The documented
+# workspace-root patch (still required while main lacks the module) is:
 #   [patch."https://github.com/liminalism/liminalkit"]
-#   liminalkit-ui = { path = "../liminalkit/crates/liminalkit-ui" }   # etc.
-liminalkit-shell = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
-liminalkit-windowing = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
-liminalkit-ui = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
-liminalkit-raster = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
-liminalkit-text = { git = "https://github.com/liminalism/liminalkit", branch = "main" }
+#   liminalkit-shell = { path = "../../../../liminalkit/crates/liminalkit-shell" }
+#   liminalkit-windowing = { path = "../../../../liminalkit/crates/liminalkit-windowing" }
+#   liminalkit-ui = { path = "../../../../liminalkit/crates/liminalkit-ui" }
+#   liminalkit-raster = { path = "../../../../liminalkit/crates/liminalkit-raster" }
+#   liminalkit-text = { path = "../../../../liminalkit/crates/liminalkit-text" }
+#   liminalkit-native = { path = "../../../../liminalkit/crates/liminalkit-native" }
+liminalkit-shell = { path = "../../../../liminalkit/crates/liminalkit-shell" }
+liminalkit-windowing = { path = "../../../../liminalkit/crates/liminalkit-windowing" }
+liminalkit-ui = { path = "../../../../liminalkit/crates/liminalkit-ui" }
+liminalkit-raster = { path = "../../../../liminalkit/crates/liminalkit-raster" }
+liminalkit-text = { path = "../../../../liminalkit/crates/liminalkit-text" }
+liminalkit-native = { path = "../../../../liminalkit/crates/liminalkit-native" }
 rfd = { path = "../rfd" }
 lege-ipc = { path = "../../lege-ipc" }
 tokio = { version = "1.49", features = ["rt", "sync", "macros", "time"] }
@@ -42,18 +57,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 flume.workspace = true
 winit.workspace = true
 tempfile.workspace = true
-
-# Shell icons and dragging files out of the window (`shell_files`).
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Graphics_Gdi",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Ole",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
-] }
 
 [build-dependencies]
 embed-resource = "3.0"

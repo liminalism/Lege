@@ -28,6 +28,7 @@ fn main() {
             x,
             y,
             size: 12.0,
+            max_width: None,
         });
         x += 12.0 * 0.6 * (word.chars().count() as f64 + 1.0);
     }

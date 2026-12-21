@@ -407,6 +407,7 @@ fn build_text_layer(
                     x: line.x as f64,
                     y: (page_h - line.baseline) as f64,
                     size: line.height.max(1.0) as f64,
+                    max_width: Some(line.width as f64),
                 });
             }
             continue;
@@ -425,6 +426,7 @@ fn build_text_layer(
                 x: word.x as f64,
                 y: (page_h - (word.y + word.height)) as f64,
                 size: word.height.max(1.0) as f64,
+                max_width: Some(word.width as f64),
             });
         }
     }
@@ -666,6 +668,7 @@ mod tests {
             .expect("the uncovered word still needs a text layer");
         let texts: Vec<&str> = layer.runs.iter().map(|r| r.text.trim()).collect();
         assert_eq!(texts, vec!["missing"], "covered words are not duplicated");
+        assert_eq!(layer.runs[0].max_width, Some(35.0));
     }
 
     #[test]

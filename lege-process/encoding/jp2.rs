@@ -251,32 +251,28 @@ pub fn encode_display(
     settings: &crate::encoding::Jp2DisplaySettings,
 ) -> Result<Vec<u8>> {
     validate_input(input, width, height, channels)?;
-    let image = match channels {
-        1 => jp2lam::Image::from_gray_bytes(width, height, input),
-        _ => jp2lam::Image::from_rgb_bytes(width, height, input),
-    }
-    .map_err(|e| EncodingError::InvalidInput(e.to_string()))?;
+    let view = image_view_from_bytes(input, width, height, channels)?;
 
     let profile = display_profile(settings, channels);
     let Ok(options) =
         jp2lam::EncodeOptions::display_photo(f64::from(settings.floor.min(99)), profile)
     else {
-        return encode_image(&image, settings.fallback_quality);
+        return encode_view(&view, settings.fallback_quality);
     };
-    match jp2lam::encode(&image, &options) {
+    match jp2lam::encode_view(view.clone(), &options) {
         Ok(data) => Ok(data),
         Err(error)
             // A refusal keeps the page via the legacy preset; sources under 8x8 encode lossless, not a refusal.
             if error.is_perceptual_target_missed()
                 || matches!(error, jp2lam::Jp2LamError::InvalidInput(_)) =>
         {
-            encode_image(&image, settings.fallback_quality)
+            encode_view(&view, settings.fallback_quality)
         }
         Err(error) => {
             crate::error_log!(
                 "verified JP2 display encode failed ({error}); using the preset fallback"
             );
-            encode_image(&image, settings.fallback_quality)
+            encode_view(&view, settings.fallback_quality)
         }
     }
 }
@@ -288,15 +284,15 @@ pub fn jp2_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
 }
 
 pub fn encode_rgb(data: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>> {
-    let image = jp2lam::Image::from_rgb_bytes(width, height, data)
+    let view = jp2lam::ImageView::from_rgb8_interleaved(width, height, data)
         .map_err(|e| EncodingError::InvalidInput(e.to_string()))?;
-    encode_image(&image, quality)
+    encode_view(&view, quality)
 }
 
 pub fn encode_gray(data: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>> {
-    let image = jp2lam::Image::from_gray_bytes(width, height, data)
+    let view = jp2lam::ImageView::from_gray8(width, height, data)
         .map_err(|e| EncodingError::InvalidInput(e.to_string()))?;
-    encode_image(&image, quality)
+    encode_view(&view, quality)
 }
 
 pub fn encode(
@@ -307,10 +303,10 @@ pub fn encode(
     settings: &Jp2Settings,
 ) -> Result<Vec<u8>> {
     validate_input(input, width, height, channels)?;
-    let image = image_from_bytes(input, width, height, channels)?;
+    let view = image_view_from_bytes(input, width, height, channels)?;
     // An explicit rate is honoured exactly, even below JP2_MIN_QUALITY.
     let options = options_from_settings(settings)?;
-    jp2lam::encode(&image, &options).map_err(|e| EncodingError::EncoderError(e.to_string()))
+    jp2lam::encode_view(view, &options).map_err(|e| EncodingError::EncoderError(e.to_string()))
 }
 
 fn options_from_settings(settings: &Jp2Settings) -> Result<jp2lam::EncodeOptions> {
@@ -406,10 +402,15 @@ fn options_from_settings(settings: &Jp2Settings) -> Result<jp2lam::EncodeOptions
     })
 }
 
-fn image_from_bytes(input: &[u8], width: u32, height: u32, channels: u8) -> Result<jp2lam::Image> {
+fn image_view_from_bytes(
+    input: &[u8],
+    width: u32,
+    height: u32,
+    channels: u8,
+) -> Result<jp2lam::ImageView<'_>> {
     match channels {
-        1 => jp2lam::Image::from_gray_bytes(width, height, input),
-        3 => jp2lam::Image::from_rgb_bytes(width, height, input),
+        1 => jp2lam::ImageView::from_gray8(width, height, input),
+        3 => jp2lam::ImageView::from_rgb8_interleaved(width, height, input),
         _ => {
             return Err(EncodingError::InvalidInput(
                 "JP2 requires 1 (grayscale) or 3 (RGB) channels".to_string(),
@@ -449,9 +450,9 @@ pub fn encode_to_target_size(
             "JP2 target size must be greater than zero".to_string(),
         ));
     }
-    let image = image_from_bytes(input, width, height, channels)?;
+    let view = image_view_from_bytes(input, width, height, channels)?;
     // The quality floor wins over the byte budget.
-    let floor = encode_image(&image, JP2_MIN_QUALITY)?;
+    let floor = encode_view(&view, JP2_MIN_QUALITY)?;
     let data = if floor.len() > target_bytes {
         floor
     } else {
@@ -461,25 +462,26 @@ pub fn encode_to_target_size(
             profile: jp2lam::ContentProfile::General,
             ..jp2lam::EncodeOptions::default()
         };
-        jp2lam::encode(&image, &options).map_err(|e| EncodingError::EncoderError(e.to_string()))?
+        jp2lam::encode_view(view, &options)
+            .map_err(|e| EncodingError::EncoderError(e.to_string()))?
     };
     let source_bytes = width as usize * height as usize * channels as usize;
     Ok((source_bytes as f32 / data.len() as f32, data))
 }
 
-fn encode_image(image: &jp2lam::Image, quality: u8) -> Result<Vec<u8>> {
-    encode_image_with_profile(image, quality, jp2lam::ContentProfile::General)
+fn encode_view(view: &jp2lam::ImageView<'_>, quality: u8) -> Result<Vec<u8>> {
+    encode_view_with_profile(view, quality, jp2lam::ContentProfile::General)
 }
 
 // Below 50 the output is visibly artifacted: unacceptable anywhere in the program.
 pub const JP2_MIN_QUALITY: u8 = 50;
 
-fn encode_image_with_profile(
-    image: &jp2lam::Image,
+fn encode_view_with_profile(
+    view: &jp2lam::ImageView<'_>,
     quality: u8,
     profile: jp2lam::ContentProfile,
 ) -> Result<Vec<u8>> {
-    jp2lam::encode(image, &preset_options(quality, profile))
+    jp2lam::encode_view(view.clone(), &preset_options(quality, profile))
         .map_err(|e| EncodingError::EncoderError(e.to_string()))
 }
 
@@ -495,15 +497,17 @@ fn preset_options(quality: u8, profile: jp2lam::ContentProfile) -> jp2lam::Encod
         }),
         format: jp2lam::OutputFormat::Jp2,
         profile,
+        // Stays single-tile up to 32768px (best size/quality); only tiles above the single-precinct limit.
+        tile_policy: jp2lam::TilePolicy::Auto,
         ..jp2lam::EncodeOptions::default()
     }
 }
 
 // Cleaned text/line-art pages only (~30-35% smaller); not for continuous tone (use encode_gray).
 pub fn encode_gray_document(data: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>> {
-    let image = jp2lam::Image::from_gray_bytes(width, height, data)
+    let view = jp2lam::ImageView::from_gray8(width, height, data)
         .map_err(|e| EncodingError::InvalidInput(e.to_string()))?;
-    encode_image_with_profile(&image, quality, jp2lam::ContentProfile::Document)
+    encode_view_with_profile(&view, quality, jp2lam::ContentProfile::Document)
 }
 
 fn validate_input(input: &[u8], width: u32, height: u32, channels: u8) -> Result<()> {
@@ -658,16 +662,15 @@ pub fn decode_jp2_bytes(bytes: &[u8]) -> crate::encoding::Result<(u32, u32, Vec<
 }
 
 pub struct Jp2BatchEncoder {
-    inner: jp2lam::BatchEncoder,
+    options: jp2lam::EncodeOptions,
+    profile: Option<(u32, u32, u8)>,
 }
 
 impl Jp2BatchEncoder {
     pub fn new(quality: u8) -> Self {
         Self {
-            inner: jp2lam::BatchEncoder::new(preset_options(
-                quality,
-                jp2lam::ContentProfile::General,
-            )),
+            options: preset_options(quality, jp2lam::ContentProfile::General),
+            profile: None,
         }
     }
 
@@ -679,16 +682,20 @@ impl Jp2BatchEncoder {
         channels: u8,
     ) -> Result<Vec<u8>> {
         validate_input(input, width, height, channels)?;
-        let image = match channels {
-            1 => jp2lam::Image::from_gray_bytes(width, height, input)
-                .map_err(|e| EncodingError::InvalidInput(e.to_string()))?,
-            3 => jp2lam::Image::from_rgb_bytes(width, height, input)
-                .map_err(|e| EncodingError::InvalidInput(e.to_string()))?,
-            _ => unreachable!(),
-        };
-        self.inner
-            .encode_one(&image)
-            .map_err(|e| EncodingError::EncoderError(e.to_string()))
+        let view = image_view_from_bytes(input, width, height, channels)?;
+        let current = (width, height, channels);
+        if let Some(expected) = self.profile
+            && expected != current
+        {
+            return Err(EncodingError::InvalidInput(format!(
+                "batch item profile mismatch: expected {}x{} ({}ch), found {}x{} ({}ch)",
+                expected.0, expected.1, expected.2, width, height, channels
+            )));
+        }
+        let encoded = jp2lam::encode_view(view, &self.options)
+            .map_err(|e| EncodingError::EncoderError(e.to_string()))?;
+        self.profile = Some(current);
+        Ok(encoded)
     }
 }
 

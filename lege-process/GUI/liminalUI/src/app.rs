@@ -334,7 +334,10 @@ impl PixelApp for LegeApp {
         // The shell's drag loop is modal: start it here, after the frame, never inside a paint.
         if let Some(paths) = self.dashboard.shelf.pending_drag.take() {
             let allow_move = self.dashboard.may_move(&paths);
-            crate::shell_files::drag_out(self.hwnd, &paths, allow_move);
+            if let Some(window) = liminalkit_native::shell::NativeWindow::from_raw_hwnd(self.hwnd)
+            {
+                liminalkit_native::shell::drag_out(window, &paths, allow_move);
+            }
             self.dashboard.forget_moved_files();
             self.dashboard.shelf.recent_drag = Some((paths, Instant::now()));
             // The button release happened inside the shell's drag loop; the window never saw it.
@@ -3165,7 +3168,7 @@ mod tests {
                     admitted = true;
                     #[cfg(windows)]
                     {
-                        assert!(crate::shell_files::file_icon(&inputs[0].0, 56).is_some());
+                        assert!(liminalkit_native::shell::file_icon(&inputs[0].0, 56).is_some());
                         println!(
                             "first shell icon ready at {:.3} ms",
                             started.elapsed().as_secs_f64() * 1000.0

@@ -417,18 +417,19 @@ fn push_block_text_runs(
 ) {
     for line in &block.lines {
         if line.words.is_empty() {
-            if let Some((left, top, _, bottom)) = polygon_bounds(&line.polygon) {
+            if let Some((left, top, right, bottom)) = polygon_bounds(&line.polygon) {
                 runs.push(TextRun {
                     text: line.text.select(view),
                     x: f64::from(left) * scale_x,
                     y: page.page_size_points.height - f64::from(bottom) * scale_y,
                     size: (f64::from(bottom - top) * scale_y).max(1.0),
+                    max_width: Some(f64::from(right - left) * scale_x),
                 });
             }
             continue;
         }
         for (index, word) in line.words.iter().enumerate() {
-            let Some((left, top, _, bottom)) = polygon_bounds(&word.polygon) else {
+            let Some((left, top, right, bottom)) = polygon_bounds(&word.polygon) else {
                 continue;
             };
             let mut text = word.text.select(view);
@@ -440,6 +441,7 @@ fn push_block_text_runs(
                 x: f64::from(left) * scale_x,
                 y: page.page_size_points.height - f64::from(bottom) * scale_y,
                 size: (f64::from(bottom - top) * scale_y).max(1.0),
+                max_width: Some(f64::from(right - left) * scale_x),
             });
         }
     }

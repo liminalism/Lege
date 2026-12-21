@@ -12,6 +12,8 @@ use crate::serialize::{write_i64, write_name, write_ref, write_u64};
 use crate::sink::{PdfSink, StreamBody};
 use crate::types::{ObjectId, Result};
 
+pub(crate) const DEFAULT_CID_WIDTH: u16 = 1000;
+
 #[derive(Clone, Debug)]
 pub struct EmbeddedFont {
     pub data: Arc<[u8]>,
@@ -153,7 +155,7 @@ fn write_font_graph<W: Write>(
     key(&mut c, b"FontDescriptor");
     write_ref(&mut c, descriptor_id);
     kv_name(&mut c, b"CIDToGIDMap", b"Identity");
-    kv_int(&mut c, b"DW", 1000);
+    kv_int(&mut c, b"DW", i64::from(DEFAULT_CID_WIDTH));
     if let Some(widths) = font.cid_widths.as_deref().filter(|w| !w.is_empty()) {
         key(&mut c, b"W");
         c.extend_from_slice(b"[0 [");

@@ -200,7 +200,12 @@ impl<W: Write> DocumentWriter<W> {
                     fonts.push((ResourceName::Font(1), hid));
                 }
             }
-            emit_text_layer(&mut content, layer);
+            let cid_widths = self
+                .embedded_font
+                .as_ref()
+                .and_then(|font| font.cid_widths.as_deref())
+                .unwrap_or_default();
+            emit_text_layer(&mut content, layer, artifact.media_box.x1, cid_widths);
             self.saw_text = true;
         }
 
@@ -699,6 +704,7 @@ mod tests {
                     x: 72.0,
                     y: 700.0,
                     size: 10.0,
+                    max_width: None,
                 }]),
                 font: TextFont::Embedded,
             }),
