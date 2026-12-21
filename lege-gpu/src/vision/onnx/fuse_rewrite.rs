@@ -1,7 +1,8 @@
-//! Fuses PyTorch transformer op chains into `LayerNorm` and `FusedMatMul`. A value is absorbed only
-//! when its producer is its sole reader and it is not a graph output; the fused op takes the slot of
-//! the last op it absorbs, so every input it reads is produced before it.
+//! Fuses PyTorch transformer op chains into `LayerNorm`, `FlashAttention`, and `FusedMatMul`. A
+//! value is absorbed only when its producer is its sole reader and it is not a graph output; the
+//! fused op takes the slot of the last op it absorbs, so every input it reads is produced before it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
@@ -9,13 +10,14 @@ use anyhow::Result;
 use crate::vision::onnx::types::{
     Activation, ElementwiseKind, PlannedOp, PlannedOpKind, UnaryKind,
 };
-use crate::vision::reference::Tensor;
+use crate::vision::reference::{Tensor, widen_f16_tensor};
 
 pub(crate) fn fuse_transformer_ops(
     ops: Vec<PlannedOp>,
     graph_outputs: &[String],
     known_shapes: &mut BTreeMap<String, Vec<i64>>,
     constants: &mut HashMap<String, Tensor>,
+    constants_f16: &mut HashMap<String, (Vec<usize>, Vec<u16>)>,
 ) -> Result<Vec<PlannedOp>> {
     let mut g = Fuser {
         ops: ops.into_iter().map(Some).collect(),
@@ -24,7 +26,9 @@ pub(crate) fn fuse_transformer_ops(
         outputs: graph_outputs.iter().cloned().collect(),
         known_shapes,
         constants,
+        constants_f16,
         fresh: 0,
+        verified_band_tables: HashMap::new(),
     };
     g.index();
     for i in 0..g.ops.len() {
@@ -33,8 +37,12 @@ pub(crate) fn fuse_transformer_ops(
         }
     }
     for i in 0..g.ops.len() {
+        g.try_flash_attention(i)?;
+    }
+    for i in 0..g.ops.len() {
         g.try_matmul(i)?;
     }
+    g.prune_dead_ops();
     Ok(g.ops.into_iter().flatten().collect())
 }
 
@@ -45,7 +53,9 @@ struct Fuser<'a> {
     outputs: HashSet<String>,
     known_shapes: &'a mut BTreeMap<String, Vec<i64>>,
     constants: &'a mut HashMap<String, Tensor>,
+    constants_f16: &'a mut HashMap<String, (Vec<usize>, Vec<u16>)>,
     fresh: usize,
+    verified_band_tables: HashMap<String, Option<(usize, f32)>>,
 }
 
 struct Mm {
@@ -99,8 +109,12 @@ impl Fuser<'_> {
         }
     }
 
-    fn constant(&self, name: &str) -> Option<&Tensor> {
-        self.constants.get(name)
+    fn constant(&self, name: &str) -> Option<Cow<'_, Tensor>> {
+        if let Some(t) = self.constants.get(name) {
+            return Some(Cow::Borrowed(t));
+        }
+        let (shape, bits) = self.constants_f16.get(name)?;
+        widen_f16_tensor(shape, bits).ok().map(Cow::Owned)
     }
 
     fn other_const(&self, op: &PlannedOp, value: &str) -> Option<Tensor> {
@@ -114,7 +128,7 @@ impl Fuser<'_> {
         } else {
             return None;
         };
-        self.constant(other).cloned()
+        self.constant(other).map(Cow::into_owned)
     }
 
     fn other_input<'b>(op: &'b PlannedOp, value: &str) -> Option<&'b String> {
@@ -288,6 +302,289 @@ impl Fuser<'_> {
             chain,
             tail,
         })
+    }
+
+    fn try_flash_attention(&mut self, i: usize) -> Result<()> {
+        let Some(qk_op) = self.op(i) else {
+            return Ok(());
+        };
+        if !matches!(qk_op.kind, PlannedOpKind::MatMul)
+            || qk_op.input_shapes.len() != 2
+            || qk_op.output_shapes.len() != 1
+        {
+            return Ok(());
+        }
+        let q_shape = qk_op.input_shapes[0].clone();
+        let kt_shape = qk_op.input_shapes[1].clone();
+        let qk_shape = qk_op.output_shapes[0].clone();
+        if q_shape.len() != 4 || kt_shape.len() != 4 || qk_shape.len() != 4 {
+            return Ok(());
+        }
+        let [b, h, l_q, d] = [q_shape[0], q_shape[1], q_shape[2], q_shape[3]];
+        let [kb, kh, kd, l_k] = [kt_shape[0], kt_shape[1], kt_shape[2], kt_shape[3]];
+        if b <= 0 || h <= 0 || l_q <= 0 || l_k <= 0 || d <= 0 || d > 64 {
+            return Ok(());
+        }
+        if (kb, kh, kd) != (b, h, d) || qk_shape != [b, h, l_q, l_k] {
+            return Ok(());
+        }
+
+        let q_name = qk_op.inputs[0].clone();
+        let kt_name = qk_op.inputs[1].clone();
+        let mut cur_val = qk_op.outputs[0].clone();
+        let mut removed = vec![i];
+
+        // Optional post-MatMul scale: Mul(qk, scalar) / Mul(scalar, qk) or Div(qk, scalar).
+        let mut scale = 1.0f32;
+        let mut saw_post_scale = false;
+        if let Some((next_i, next_op)) = self.reader_kind(&cur_val)
+            && next_op.output_shapes[0] == qk_shape
+        {
+            match &next_op.kind {
+                PlannedOpKind::Elementwise(ElementwiseKind::Mul) => {
+                    if let Some(c) = self.other_const(next_op, &cur_val)
+                        && c.data.len() == 1
+                    {
+                        scale = c.data[0];
+                        cur_val = next_op.outputs[0].clone();
+                        removed.push(next_i);
+                        saw_post_scale = true;
+                    }
+                }
+                PlannedOpKind::Elementwise(ElementwiseKind::Div)
+                    if next_op.inputs[0] == cur_val =>
+                {
+                    if let Some(c) = self.constant(&next_op.inputs[1])
+                        && c.data.len() == 1
+                        && c.data[0] != 0.0
+                    {
+                        scale = 1.0 / c.data[0];
+                        cur_val = next_op.outputs[0].clone();
+                        removed.push(next_i);
+                        saw_post_scale = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Optional additive attention bias: Add(cur_val, attn_bias) or Add(attn_bias, cur_val).
+        let mut bias: Option<(String, Vec<i64>)> = None;
+        if let Some((next_i, next_op)) = self.reader_kind(&cur_val)
+            && matches!(next_op.kind, PlannedOpKind::Elementwise(ElementwiseKind::Add))
+            && next_op.output_shapes[0] == qk_shape
+            && let Some(other) = Self::other_input(next_op, &cur_val).cloned()
+            && let Some(other_shape) = self.known_shapes.get(&other).cloned()
+            && is_broadcastable_4d(&other_shape, [b, h, l_q, l_k])
+        {
+            bias = Some((other, other_shape));
+            cur_val = next_op.outputs[0].clone();
+            removed.push(next_i);
+        }
+
+        // Preserve pre-scaled ViT attention (`Mul(Q, s) @ Mul(K, s) -> Softmax`) for `FusedMatMul`.
+        if !saw_post_scale && bias.is_none() {
+            let has_pre_mul = [&q_name, &kt_name].iter().any(|name| {
+                self.producer
+                    .get(*name)
+                    .and_then(|&pi| self.op(pi))
+                    .is_some_and(|pop| {
+                        matches!(pop.kind, PlannedOpKind::Elementwise(ElementwiseKind::Mul))
+                    })
+            });
+            if has_pre_mul {
+                return Ok(());
+            }
+        }
+
+        // Mandatory Softmax(axis = 3).
+        let Some((sm_i, sm_op)) = self.reader_kind(&cur_val) else {
+            return Ok(());
+        };
+        if !matches!(sm_op.kind, PlannedOpKind::Softmax { axis: 3 })
+            || sm_op.output_shapes[0] != qk_shape
+        {
+            return Ok(());
+        }
+        cur_val = sm_op.outputs[0].clone();
+        removed.push(sm_i);
+
+        // Mandatory MatMul(sm, V).
+        let Some((ctx_i, ctx_op)) = self.reader_kind(&cur_val) else {
+            return Ok(());
+        };
+        if !matches!(ctx_op.kind, PlannedOpKind::MatMul)
+            || ctx_op.inputs.len() != 2
+            || ctx_op.inputs[0] != cur_val
+            || ctx_op.input_shapes[1] != [b, h, l_k, d]
+            || ctx_op.output_shapes[0] != [b, h, l_q, d]
+        {
+            return Ok(());
+        }
+
+        let ctx_name = ctx_op.name.clone();
+        let ctx_out = ctx_op.outputs[0].clone();
+        let ctx_out_shape = ctx_op.output_shapes[0].clone();
+        let v_name = ctx_op.inputs[1].clone();
+        let v_shape = ctx_op.input_shapes[1].clone();
+
+        // Absorb K_t = Transpose(K, [0, 1, 3, 2]) when qk is its sole reader.
+        let (k_name, k_shape, k_transposed) = if self.sole_reader(&kt_name) == Some(i)
+            && let Some(&t_i) = self.producer.get(&kt_name)
+            && let Some(t_op) = self.op(t_i)
+            && matches!(t_op.kind, PlannedOpKind::Transpose { ref perm } if perm == &[0, 1, 3, 2])
+            && t_op.input_shapes[0] == [b, h, l_k, d]
+        {
+            removed.push(t_i);
+            (t_op.inputs[0].clone(), t_op.input_shapes[0].clone(), false)
+        } else {
+            (kt_name, kt_shape, true)
+        };
+
+        // Fold local-band bias (`Add(global_bias, Slice(local_band_table))`) into window masking.
+        let mut local_window_radius = None;
+        let mut neg_mask_value = 0.0f32;
+        if let Some((ref bias_name, _)) = bias
+            && let Some((global_name, global_shape, radius, neg_val)) =
+                self.match_local_band_bias(bias_name, [b, h, l_q, l_k])
+        {
+            bias = Some((global_name, global_shape));
+            local_window_radius = Some(radius);
+            neg_mask_value = neg_val;
+        }
+
+        let mut inputs = vec![q_name, k_name, v_name];
+        let mut input_shapes = vec![q_shape, k_shape, v_shape];
+        let has_bias = bias.is_some();
+        if let Some((bias_name, bias_shape)) = bias {
+            inputs.push(bias_name);
+            input_shapes.push(bias_shape);
+        }
+
+        for r in removed {
+            self.ops[r] = None;
+        }
+        self.ops[ctx_i] = Some(PlannedOp {
+            name: format!("{ctx_name}/flash_attn"),
+            inputs,
+            outputs: vec![ctx_out],
+            input_shapes,
+            output_shapes: vec![ctx_out_shape],
+            kind: PlannedOpKind::FlashAttention {
+                scale,
+                k_transposed,
+                local_window_radius,
+                neg_mask_value,
+                has_bias,
+            },
+        });
+        self.index();
+        Ok(())
+    }
+
+    fn match_local_band_bias(
+        &mut self,
+        bias_name: &str,
+        target: [i64; 4],
+    ) -> Option<(String, Vec<i64>, usize, f32)> {
+        let add_i = *self.producer.get(bias_name)?;
+        let add_op = self.op(add_i)?;
+        if !matches!(add_op.kind, PlannedOpKind::Elementwise(ElementwiseKind::Add))
+            || add_op.inputs.len() != 2
+        {
+            return None;
+        }
+        let pairs = [
+            (add_op.inputs[0].clone(), add_op.inputs[1].clone()),
+            (add_op.inputs[1].clone(), add_op.inputs[0].clone()),
+        ];
+        for (global_cand, slice_cand) in pairs {
+            let Some(global_shape) = self.known_shapes.get(&global_cand).cloned() else {
+                continue;
+            };
+            if !is_broadcastable_4d(&global_shape, target) {
+                continue;
+            }
+            if let Some((radius, neg_val)) = self.match_sliced_band_table(&slice_cand, target) {
+                return Some((global_cand, global_shape, radius, neg_val));
+            }
+        }
+        None
+    }
+
+    fn match_sliced_band_table(
+        &mut self,
+        slice_out: &str,
+        target: [i64; 4],
+    ) -> Option<(usize, f32)> {
+        let mut cur = slice_out.to_owned();
+        let mut saw_slice = false;
+        for _ in 0..4 {
+            let Some(&pi) = self.producer.get(&cur) else {
+                break;
+            };
+            let Some(pop) = self.op(pi) else {
+                return None;
+            };
+            let PlannedOpKind::Slice {
+                axes,
+                starts,
+                ends,
+                steps,
+            } = &pop.kind
+            else {
+                return None;
+            };
+            if pop.inputs.len() != 1
+                || steps.iter().any(|&s| s != 1)
+                || starts.iter().any(|&s| s != 0)
+                || axes.iter().any(|&a| a != 2 && a != 3)
+            {
+                return None;
+            }
+            for (&ax, &end) in axes.iter().zip(ends.iter()) {
+                if end < target[ax] {
+                    return None;
+                }
+            }
+            saw_slice = true;
+            cur = pop.inputs[0].clone();
+        }
+        if !saw_slice {
+            return None;
+        }
+        let slice_shape = self.known_shapes.get(slice_out)?;
+        if slice_shape != &[1, 1, target[2], target[3]] {
+            return None;
+        }
+        if let Some(&cached) = self.verified_band_tables.get(&cur) {
+            return cached;
+        }
+        let verified = self
+            .constant(&cur)
+            .and_then(|t| detect_symmetric_band_table(&t, target[2] as usize, target[3] as usize));
+        self.verified_band_tables.insert(cur, verified);
+        verified
+    }
+
+    fn prune_dead_ops(&mut self) {
+        let mut live: HashSet<String> = self.outputs.iter().cloned().collect();
+        for i in (0..self.ops.len()).rev() {
+            let Some(op) = self.ops[i].as_ref() else {
+                continue;
+            };
+            let any_live_out = op.outputs.iter().any(|out| live.contains(out));
+            if !any_live_out {
+                self.ops[i] = None;
+            } else {
+                for inp in &op.inputs {
+                    live.insert(inp.clone());
+                }
+            }
+        }
+        self.constants.retain(|name, _| live.contains(name));
+        self.constants_f16.retain(|name, _| live.contains(name));
+        self.index();
     }
 
     fn start_mm(&self, i: usize) -> Option<Mm> {
@@ -514,20 +811,30 @@ impl Fuser<'_> {
     }
 
     fn scale_columns(&mut self, mm: &mut Mm, col: &[f32]) -> Result<bool> {
-        let Some(w) = self.constant(&mm.b).cloned() else {
+        let Some(w) = self.constant(&mm.b).map(Cow::into_owned) else {
             return Ok(false);
         };
         if w.shape.len() != 2 {
             return Ok(false);
         }
         let (rows, cols) = (w.shape[0], w.shape[1]);
-        let mut data = w.data.clone();
+        let shape = w.shape;
+        let mut data = w.data;
         for r in 0..rows {
             for c in 0..cols {
                 data[r * cols + c] *= if mm.trans_b { col[r] } else { col[c] };
             }
         }
-        mm.b = self.add_constant(&mm.b.clone(), w.shape.clone(), data)?;
+        let old_b = mm.b.clone();
+        mm.b = self.add_constant(&old_b, shape, data)?;
+        let other_readers =
+            self.readers.get(&old_b).is_some_and(|r| r.len() > 1) || mm.a == old_b;
+        if let Some((f16_shape, bits)) = self.constants_f16.remove(&old_b)
+            && other_readers
+        {
+            self.constants
+                .insert(old_b, widen_f16_tensor(&f16_shape, &bits)?);
+        }
         Ok(true)
     }
 
@@ -710,6 +1017,50 @@ fn axis_vector(t: &Tensor, rank: usize, axis: usize, dim: usize) -> Option<Vec<f
     ok.then(|| t.data.clone())
 }
 
+fn is_broadcastable_4d(shape: &[i64], target: [i64; 4]) -> bool {
+    if shape.len() > 4 {
+        return false;
+    }
+    let pad = 4 - shape.len();
+    for (idx, &dim) in shape.iter().enumerate() {
+        if dim <= 0 {
+            return false;
+        }
+        let target_dim = target[pad + idx];
+        if dim != 1 && dim != target_dim {
+            return false;
+        }
+    }
+    true
+}
+
+fn detect_symmetric_band_table(table: &Tensor, min_q: usize, min_k: usize) -> Option<(usize, f32)> {
+    if table.shape.len() != 4 || table.shape[0] != 1 || table.shape[1] != 1 {
+        return None;
+    }
+    let h_t = table.shape[2];
+    let w_t = table.shape[3];
+    if h_t < min_q || w_t < min_k || h_t == 0 || w_t == 0 || table.data[0] != 0.0 {
+        return None;
+    }
+    let first_nonzero = (0..w_t).find(|&k| table.data[k] != 0.0)?;
+    let radius = first_nonzero.checked_sub(1)?;
+    let neg_val = table.data[first_nonzero];
+    if !neg_val.is_finite() || neg_val >= -1e3 {
+        return None;
+    }
+    for q in 0..h_t {
+        let row = &table.data[q * w_t..(q + 1) * w_t];
+        for (k, &val) in row.iter().enumerate() {
+            let expected = if q.abs_diff(k) <= radius { 0.0 } else { neg_val };
+            if (val - expected).abs() > 1e-3 {
+                return None;
+            }
+        }
+    }
+    Some((radius, neg_val))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashMap};
@@ -769,6 +1120,9 @@ mod tests {
                 known_shapes: self.shapes,
                 planned_ops: self.ops,
                 constants: self.consts,
+                constants_f16: HashMap::new(),
+                constants_quant: HashMap::new(),
+                host_gathers: Vec::new(),
             }
         }
     }
@@ -1015,6 +1369,7 @@ mod tests {
             &fused.outputs.clone(),
             &mut fused.known_shapes,
             &mut fused.constants,
+            &mut fused.constants_f16,
         )
         .unwrap();
         assert_eq!(count(&fused, "LayerNorm"), 2);
@@ -1042,5 +1397,329 @@ mod tests {
         // The tensor-core path rounds every GEMM operand to f16 and this block chains seven GEMMs.
         let tol = if coop_gemm_active() { 2e-2 } else { 1e-4 };
         assert_gpu_matches_cpu_with(&fused, input, tol);
+    }
+
+    #[test]
+    fn scale_columns_widens_f16_weight_and_removes_stale_f16_entry() {
+        use crate::vision::ops::test_util::{values_f16, values_f16_bits};
+
+        let (m, k, n) = (4usize, 16usize, 8usize);
+        let mut graph = PreparedGraph {
+            inputs: vec!["x".into()],
+            outputs: vec!["y".into()],
+            known_shapes: BTreeMap::from([
+                ("x".into(), vec![m as i64, k as i64]),
+                ("w".into(), vec![k as i64, n as i64]),
+                ("mm".into(), vec![m as i64, n as i64]),
+                ("col_scale".into(), vec![n as i64]),
+                ("y".into(), vec![m as i64, n as i64]),
+            ]),
+            planned_ops: vec![
+                PlannedOp {
+                    name: "mm".into(),
+                    inputs: vec!["x".into(), "w".into()],
+                    outputs: vec!["mm".into()],
+                    input_shapes: vec![vec![m as i64, k as i64], vec![k as i64, n as i64]],
+                    output_shapes: vec![vec![m as i64, n as i64]],
+                    kind: PlannedOpKind::MatMul,
+                },
+                PlannedOp {
+                    name: "mul".into(),
+                    inputs: vec!["mm".into(), "col_scale".into()],
+                    outputs: vec!["y".into()],
+                    input_shapes: vec![vec![m as i64, n as i64], vec![n as i64]],
+                    output_shapes: vec![vec![m as i64, n as i64]],
+                    kind: PlannedOpKind::Elementwise(ElementwiseKind::Mul),
+                },
+            ],
+            constants: HashMap::from([(
+                "col_scale".into(),
+                Tensor::new(vec![n], values(n, 77)).unwrap(),
+            )]),
+            constants_f16: HashMap::from([("w".into(), (vec![k, n], values_f16_bits(k * n, 31)))]),
+            constants_quant: HashMap::new(),
+            host_gathers: Vec::new(),
+        };
+
+        let input = Tensor::new(vec![m, k], values_f16(m * k, 5)).unwrap();
+        let want = graph.run_cpu(&input).unwrap()["y"].clone();
+
+        graph.planned_ops = fuse_transformer_ops(
+            std::mem::take(&mut graph.planned_ops),
+            &graph.outputs.clone(),
+            &mut graph.known_shapes,
+            &mut graph.constants,
+            &mut graph.constants_f16,
+        )
+        .unwrap();
+
+        assert!(
+            !graph.constants_f16.contains_key("w"),
+            "stale F16 entry `w` must be removed after scale_columns"
+        );
+        assert_eq!(count(&graph, "FusedMatMul"), 1);
+        let fused_w = &graph.planned_ops[0].inputs[1];
+        assert!(
+            graph.constants.contains_key(fused_w),
+            "widened scaled weight `{fused_w}` must live in F32 constants"
+        );
+        let got = graph.run_cpu(&input).unwrap()["y"].clone();
+        let worst = want
+            .data
+            .iter()
+            .zip(&got.data)
+            .map(|(a, b)| (a - b).abs() / (1.0 + a.abs()))
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1e-5, "CPU parity mismatch: {worst}");
+        let tol = if coop_gemm_active() { 2e-2 } else { 1e-4 };
+        assert_gpu_matches_cpu_with(&graph, input, tol);
+    }
+
+    #[test]
+    fn modernbert_attention_fuses_folds_local_band_prunes_dead_ops_and_matches_cpu() {
+        use crate::vision::ops::test_util::assert_gpu_matches_cpu_named;
+
+        let (bsz, h, seq, d) = (2usize, 4usize, 40usize, 64usize);
+        let max_seq = 96usize;
+        let radius = 16usize;
+        let mut band_data = Vec::with_capacity(max_seq * max_seq);
+        for q in 0..max_seq {
+            for k in 0..max_seq {
+                band_data.push(if q.abs_diff(k) <= radius { 0.0 } else { -10000.0 });
+            }
+        }
+
+        let mut b = B::new(&[bsz, h, seq, d]);
+        b.shapes.insert(
+            "k_in".into(),
+            vec![bsz as i64, h as i64, seq as i64, d as i64],
+        );
+        b.shapes.insert(
+            "v_in".into(),
+            vec![bsz as i64, h as i64, seq as i64, d as i64],
+        );
+        b.shapes
+            .insert("global_bias".into(), vec![bsz as i64, 1, 1, seq as i64]);
+
+        let table = b.c("local_band_table", &[1, 1, max_seq, max_seq], band_data);
+        let s1 = b.op(
+            PlannedOpKind::Slice {
+                axes: vec![2],
+                starts: vec![0],
+                ends: vec![seq as i64],
+                steps: vec![1],
+            },
+            &[&table],
+            "local_band_s1",
+            &[1, 1, seq, max_seq],
+        );
+        let s2 = b.op(
+            PlannedOpKind::Slice {
+                axes: vec![3],
+                starts: vec![0],
+                ends: vec![seq as i64],
+                steps: vec![1],
+            },
+            &[&s1],
+            "local_band_ll",
+            &[1, 1, seq, seq],
+        );
+        let local_bias = b.op(
+            ew(ElementwiseKind::Add),
+            &["global_bias", &s2],
+            "local_attn_bias",
+            &[bsz, 1, seq, seq],
+        );
+        let scale0 = b.c("scale0", &[], vec![0.125]);
+        let kt0 = b.op(
+            PlannedOpKind::Transpose {
+                perm: vec![0, 1, 3, 2],
+            },
+            &["k_in"],
+            "kt0",
+            &[bsz, h, d, seq],
+        );
+        let qk0 = b.op(PlannedOpKind::MatMul, &["x", &kt0], "qk0", &[bsz, h, seq, seq]);
+        let qk_sc0 = b.op(
+            ew(ElementwiseKind::Mul),
+            &[&qk0, &scale0],
+            "qk_sc0",
+            &[bsz, h, seq, seq],
+        );
+        let qk_m0 = b.op(
+            ew(ElementwiseKind::Add),
+            &[&qk_sc0, &local_bias],
+            "qk_m0",
+            &[bsz, h, seq, seq],
+        );
+        let sm0 = b.op(
+            PlannedOpKind::Softmax { axis: 3 },
+            &[&qk_m0],
+            "sm0",
+            &[bsz, h, seq, seq],
+        );
+        let ctx0 = b.op(
+            PlannedOpKind::MatMul,
+            &[&sm0, "v_in"],
+            "ctx0",
+            &[bsz, h, seq, d],
+        );
+
+        // Second layer consumes `local_attn_bias` with reversed Add operands and shares `kt1` externally.
+        let scale1 = b.c("scale1", &[], vec![0.125]);
+        let kt1 = b.op(
+            PlannedOpKind::Transpose {
+                perm: vec![0, 1, 3, 2],
+            },
+            &["k_in"],
+            "kt1",
+            &[bsz, h, d, seq],
+        );
+        let qk1 = b.op(
+            PlannedOpKind::MatMul,
+            &[&ctx0, &kt1],
+            "qk1",
+            &[bsz, h, seq, seq],
+        );
+        let qk_sc1 = b.op(
+            ew(ElementwiseKind::Mul),
+            &[&scale1, &qk1],
+            "qk_sc1",
+            &[bsz, h, seq, seq],
+        );
+        let qk_m1 = b.op(
+            ew(ElementwiseKind::Add),
+            &[&local_bias, &qk_sc1],
+            "qk_m1",
+            &[bsz, h, seq, seq],
+        );
+        let sm1 = b.op(
+            PlannedOpKind::Softmax { axis: 3 },
+            &[&qk_m1],
+            "sm1",
+            &[bsz, h, seq, seq],
+        );
+        let _out = b.op(
+            PlannedOpKind::MatMul,
+            &[&sm1, "v_in"],
+            "out",
+            &[bsz, h, seq, d],
+        );
+
+        let mut plain = b.graph("out");
+        plain.inputs = vec![
+            "x".into(),
+            "k_in".into(),
+            "v_in".into(),
+            "global_bias".into(),
+        ];
+
+        let runtime_inputs = HashMap::from([
+            (
+                "x".into(),
+                Tensor::new(vec![bsz, h, seq, d], values(bsz * h * seq * d, 3)).unwrap(),
+            ),
+            (
+                "k_in".into(),
+                Tensor::new(vec![bsz, h, seq, d], values(bsz * h * seq * d, 19)).unwrap(),
+            ),
+            (
+                "v_in".into(),
+                Tensor::new(vec![bsz, h, seq, d], values(bsz * h * seq * d, 41)).unwrap(),
+            ),
+            (
+                "global_bias".into(),
+                Tensor::new(vec![bsz, 1, 1, seq], vec![0.0; bsz * seq]).unwrap(),
+            ),
+        ]);
+        let want = plain.run_cpu_named(&runtime_inputs).unwrap()["out"].clone();
+
+        let mut fused = plain;
+        fused.planned_ops = fuse_transformer_ops(
+            std::mem::take(&mut fused.planned_ops),
+            &fused.outputs.clone(),
+            &mut fused.known_shapes,
+            &mut fused.constants,
+            &mut fused.constants_f16,
+        )
+        .unwrap();
+
+        assert_eq!(count(&fused, "FlashAttention"), 2);
+        assert_eq!(count(&fused, "Transpose"), 0);
+        assert_eq!(count(&fused, "Slice"), 0);
+        assert_eq!(count(&fused, "Add"), 0);
+        assert_eq!(count(&fused, "Mul"), 0);
+        assert_eq!(count(&fused, "Softmax"), 0);
+        assert_eq!(count(&fused, "MatMul"), 0);
+        assert_eq!(count(&fused, "FusedMatMul"), 0);
+        assert!(
+            !fused.constants.contains_key("local_band_table"),
+            "dead local_band_table must be pruned"
+        );
+        for op in &fused.planned_ops {
+            assert!(
+                matches!(
+                    op.kind,
+                    PlannedOpKind::FlashAttention {
+                        scale,
+                        k_transposed: false,
+                        local_window_radius: Some(r),
+                        neg_mask_value,
+                        has_bias: true,
+                    } if (scale - 0.125).abs() < 1e-6
+                        && r == radius
+                        && (neg_mask_value + 10000.0).abs() < 1e-3
+                ),
+                "unexpected fused op: {:?}",
+                op.kind
+            );
+            assert_eq!(op.inputs[3], "global_bias");
+        }
+
+        let got = fused.run_cpu_named(&runtime_inputs).unwrap()["out"].clone();
+        let worst = want
+            .data
+            .iter()
+            .zip(&got.data)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1e-5, "fused FlashAttention CPU differs from unfused: {worst}");
+        assert_gpu_matches_cpu_named(&fused, &runtime_inputs, 1e-4);
+    }
+
+    #[test]
+    fn flash_attention_skips_d_gt_64_and_falls_back_cleanly() {
+        let (bsz, h, seq, d) = (1usize, 2usize, 16usize, 80usize);
+        let mut b = B::new(&[bsz, h, seq, d]);
+        b.shapes.insert("kt".into(), vec![bsz as i64, h as i64, d as i64, seq as i64]);
+        b.shapes.insert("v".into(), vec![bsz as i64, h as i64, seq as i64, d as i64]);
+        let s = b.c("scale", &[], vec![0.125]);
+        let qk = b.op(PlannedOpKind::MatMul, &["x", "kt"], "qk", &[bsz, h, seq, seq]);
+        let qk_sc = b.op(
+            ew(ElementwiseKind::Mul),
+            &[&qk, &s],
+            "qk_sc",
+            &[bsz, h, seq, seq],
+        );
+        let sm = b.op(
+            PlannedOpKind::Softmax { axis: 3 },
+            &[&qk_sc],
+            "sm",
+            &[bsz, h, seq, seq],
+        );
+        let _out = b.op(PlannedOpKind::MatMul, &[&sm, "v"], "out", &[bsz, h, seq, d]);
+
+        let mut g = b.graph("out");
+        g.inputs = vec!["x".into(), "kt".into(), "v".into()];
+        g.planned_ops = fuse_transformer_ops(
+            std::mem::take(&mut g.planned_ops),
+            &g.outputs.clone(),
+            &mut g.known_shapes,
+            &mut g.constants,
+            &mut g.constants_f16,
+        )
+        .unwrap();
+        assert_eq!(count(&g, "FlashAttention"), 0);
+        assert_eq!(count(&g, "Softmax"), 1);
     }
 }

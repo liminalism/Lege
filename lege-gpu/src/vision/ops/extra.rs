@@ -179,6 +179,33 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 }
 "#;
 
+pub(crate) const GATHER_DYNAMIC_F16_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read>       data   : array<u32>;
+@group(0) @binding(1) var<storage, read>       idx    : array<f32>;
+@group(0) @binding(2) var<storage, read_write> out    : array<f32>;
+@group(0) @binding(3) var<storage, read>       params : array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>,
+        @builtin(num_workgroups) ng: vec3<u32>) {
+    let i = gid.y * ng.x * 256u + gid.x;
+    if i >= params[0] { return; }
+    let axis_dim = params[1];
+    let inner = params[2];
+    let n_idx = params[3];
+    let n = i % inner;
+    let j = (i / inner) % n_idx;
+    let o = i / (inner * n_idx);
+    let dim_i = i32(axis_dim);
+    var k = i32(round(idx[j]));
+    if k < 0 { k = k + dim_i; }
+    k = clamp(k, 0, dim_i - 1);
+    let data_idx = (o * axis_dim + u32(k)) * inner + n;
+    let p = unpack2x16float(data[data_idx >> 1u]);
+    out[i] = select(p.x, p.y, (data_idx & 1u) != 0u);
+}
+"#;
+
 pub(crate) const TRILU_WGSL: &str = r#"
 @group(0) @binding(0) var<storage, read>       inp    : array<f32>;
 @group(0) @binding(1) var<storage, read_write> out    : array<f32>;
@@ -439,6 +466,9 @@ mod tests {
                 kind: PlannedOpKind::TopK { axis, k, largest },
             }],
             constants: HashMap::new(),
+            constants_f16: HashMap::new(),
+            constants_quant: HashMap::new(),
+            host_gathers: Vec::new(),
         }
     }
 
@@ -771,6 +801,69 @@ mod tests {
                 assert!(
                     (cv - gv).abs() < 2e-2,
                     "CPU {cv} vs GPU {gv} exceeded coop-f16 tolerance"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_f16_gather_dynamic_matches_cpu_bit_exact() {
+        use crate::vision::ops::test_util::values_f16_bits;
+
+        for (rows, width, idx_shape) in [
+            (128usize, 32usize, vec![2usize, 12]),
+            (128, 33, vec![2, 11]),
+            (33, 1, vec![1, 9]),
+        ] {
+            let n_idx: usize = idx_shape.iter().product();
+            let idx_data: Vec<f32> = (0..n_idx)
+                .map(|i| {
+                    if i % 4 == 0 {
+                        -(((i % rows) + 1) as f32)
+                    } else {
+                        ((i * 7) % rows) as f32
+                    }
+                })
+                .collect();
+            let mut out_shape = idx_shape.clone();
+            out_shape.push(width);
+            let i64s = |s: &[usize]| s.iter().map(|&d| d as i64).collect::<Vec<_>>();
+            let graph = PreparedGraph {
+                inputs: vec!["idx".to_owned()],
+                outputs: vec!["out".to_owned()],
+                known_shapes: BTreeMap::from([
+                    ("table".to_owned(), i64s(&[rows, width])),
+                    ("idx".to_owned(), i64s(&idx_shape)),
+                    ("out".to_owned(), i64s(&out_shape)),
+                ]),
+                planned_ops: vec![PlannedOp {
+                    name: "gather_f16".to_owned(),
+                    inputs: vec!["table".to_owned(), "idx".to_owned()],
+                    outputs: vec!["out".to_owned()],
+                    input_shapes: vec![i64s(&[rows, width]), i64s(&idx_shape)],
+                    output_shapes: vec![i64s(&out_shape)],
+                    kind: PlannedOpKind::GatherDynamic { axis: 0 },
+                }],
+                constants: HashMap::new(),
+                constants_f16: HashMap::from([(
+                    "table".to_owned(),
+                    (vec![rows, width], values_f16_bits(rows * width, 42)),
+                )]),
+                constants_quant: HashMap::new(),
+                host_gathers: Vec::new(),
+            };
+            let idx_tensor = Tensor::new(idx_shape, idx_data).unwrap();
+            let cpu = graph.run_cpu(&idx_tensor).expect("cpu gather");
+            let compiled = pollster::block_on(CompiledGraph::build(&graph)).expect("compile");
+            let gpu = pollster::block_on(compiled.run(&idx_tensor)).expect("gpu gather");
+            let c = &cpu["out"].data;
+            let g = &gpu["out"].data;
+            assert_eq!(c.len(), g.len());
+            for (k, (&cv, &gv)) in c.iter().zip(g.iter()).enumerate() {
+                assert_eq!(
+                    cv.to_bits(),
+                    gv.to_bits(),
+                    "GatherDynamic F16 bit mismatch at {k} for [{rows}, {width}]: cpu={cv} gpu={gv}"
                 );
             }
         }

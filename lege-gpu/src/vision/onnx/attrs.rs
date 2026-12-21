@@ -1,6 +1,7 @@
 //! ONNX proto helper functions and formatting utilities.
 //! Pure functions over proto types — no graph state.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -77,9 +78,12 @@ pub(crate) fn const_i64<'a>(
 pub(crate) fn const_f32<'a>(
     tensor_consts: &'a HashMap<String, TensorConst>,
     name: &str,
-) -> Option<&'a [f32]> {
+) -> Option<Cow<'a, [f32]>> {
     match tensor_consts.get(name) {
-        Some(TensorConst::Float32(values)) => Some(values),
+        Some(TensorConst::Float32(values)) => Some(Cow::Borrowed(values.as_slice())),
+        Some(TensorConst::Float16(bits)) => {
+            Some(Cow::Owned(bits.iter().map(|&b| f16_bits_to_f32(b)).collect()))
+        }
         _ => None,
     }
 }
@@ -90,13 +94,13 @@ pub(crate) fn tensor_const(tensor: &TensorProto) -> Option<TensorConst> {
         6 => Some(TensorConst::Int64(tensor_i32(tensor))),
         7 => Some(TensorConst::Int64(tensor_i64(tensor))),
         9 => Some(TensorConst::Float32(tensor_bool_as_f32(tensor))),
-        10 => Some(TensorConst::Float32(tensor_f16_as_f32(tensor))),
+        10 => Some(TensorConst::Float16(tensor_f16_bits(tensor))),
         _ => None,
     }
 }
 
 // Bit-field widening on purpose: powi lowered to __powisf2 per weight, 31% of CPU cycles on OCR runs.
-fn f16_bits_to_f32(bits: u16) -> f32 {
+pub(crate) fn f16_bits_to_f32(bits: u16) -> f32 {
     let sign = (bits as u32 & 0x8000) << 16;
     let exp = (bits >> 10) & 0x1f;
     let mant = (bits & 0x3ff) as u32;
@@ -112,6 +116,56 @@ fn f16_bits_to_f32(bits: u16) -> f32 {
     }
 }
 
+pub(crate) fn f32_to_f16_bits(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let mant = bits & 0x007f_ffff;
+    if exp == 0xff {
+        if mant == 0 {
+            return sign | 0x7c00;
+        }
+        return sign | 0x7e00 | ((mant >> 13) as u16).max(1);
+    }
+    let exp_f16 = exp - 127 + 15;
+    if exp_f16 >= 0x1f {
+        return sign | 0x7c00;
+    }
+    if exp_f16 <= 0 {
+        if exp_f16 < -10 {
+            return sign;
+        }
+        let m = mant | 0x0080_0000;
+        let shift = 14 - exp_f16;
+        let half_m = (m >> shift) as u16;
+        let rem = m & ((1u32 << shift) - 1);
+        let halfway = 1u32 << (shift - 1);
+        let round_up = rem > halfway || (rem == halfway && (half_m & 1) != 0);
+        return sign | (half_m + u16::from(round_up));
+    }
+    let half_m = (mant >> 13) as u16;
+    let rem = mant & 0x1fff;
+    let round_up = rem > 0x1000 || (rem == 0x1000 && (half_m & 1) != 0);
+    let rounded = ((exp_f16 as u16) << 10) | half_m;
+    sign | (rounded + u16::from(round_up))
+}
+
+pub(crate) fn tensor_f16_bits(tensor: &TensorProto) -> Vec<u16> {
+    if !tensor.get_int32_data().is_empty() {
+        return tensor
+            .get_int32_data()
+            .iter()
+            .map(|&v| v as u16)
+            .collect();
+    }
+    tensor
+        .get_raw_data()
+        .chunks_exact(2)
+        .map(|bytes| u16::from_le_bytes(bytes.try_into().expect("chunks_exact yields 2 bytes")))
+        .collect()
+}
+
+#[allow(dead_code)]
 pub(crate) fn tensor_f16_as_f32(tensor: &TensorProto) -> Vec<f32> {
     if !tensor.get_int32_data().is_empty() {
         return tensor
@@ -300,6 +354,16 @@ pub(crate) fn load_model(path: &Path) -> Result<ModelProto> {
         .into();
     ModelProto::parse_from_arc(&bytes)
         .with_context(|| format!("failed to parse ONNX protobuf {}", path.display()))
+}
+
+pub(crate) fn map_onnx_file(path: &Path) -> Result<std::sync::Arc<memmap2::Mmap>> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open ONNX model {}", path.display()))?;
+    // SAFETY: ONNX model files mapped by verified artifact loaders are immutable for the
+    // lifetime of the mapping.
+    let mmap = unsafe { memmap2::Mmap::map(&file) }
+        .with_context(|| format!("failed to mmap ONNX model {}", path.display()))?;
+    Ok(std::sync::Arc::new(mmap))
 }
 
 pub(crate) fn load_model_from_bytes(bytes: &[u8]) -> Result<ModelProto> {

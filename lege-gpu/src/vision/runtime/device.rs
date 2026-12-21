@@ -1,6 +1,6 @@
 //! wgpu device context and core GPU dispatch primitives.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
@@ -102,6 +102,7 @@ pub(crate) struct GpuContext {
     pub(crate) adapter_device_type: crate::vision::wgpu::DeviceType,
     poller: GpuPoller,
     health: Arc<DeviceHealth>,
+    unflushed_staging_bytes: Arc<AtomicU64>,
 }
 
 impl GpuContext {
@@ -203,7 +204,7 @@ impl GpuContext {
                     label: Some("wgpu-layout"),
                     required_features,
                     required_limits: adapter.limits(),
-                    memory_hints: crate::vision::wgpu::MemoryHints::Performance,
+                    memory_hints: crate::vision::wgpu::MemoryHints::MemoryUsage,
                     experimental_features,
                     ..Default::default()
                 })
@@ -248,6 +249,7 @@ impl GpuContext {
                         adapter_device_type: info.device_type,
                         poller,
                         health,
+                        unflushed_staging_bytes: Arc::new(AtomicU64::new(0)),
                     });
                 }
                 Err(e) => {
@@ -317,6 +319,38 @@ impl GpuContext {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    pub(crate) fn write_buffer_tracked(
+        &self,
+        buffer: &crate::vision::wgpu::Buffer,
+        offset: u64,
+        data: &[u8],
+    ) {
+        self.queue.write_buffer(buffer, offset, data);
+        self.unflushed_staging_bytes
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn flush_staging(&self) -> Result<()> {
+        let submission = self.queue.submit([]);
+        self.wait_for_submission(submission)?;
+        self.unflushed_staging_bytes.store(0, Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn reset_unflushed_staging(&self) {
+        self.unflushed_staging_bytes.store(0, Ordering::Release);
+    }
+
+    pub(crate) fn unflushed_staging_bytes(&self) -> u64 {
+        self.unflushed_staging_bytes.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn allocator_report_summary(&self) -> Option<(u64, u64)> {
+        self.device
+            .generate_allocator_report()
+            .map(|report| (report.total_allocated_bytes, report.total_reserved_bytes))
     }
 }
 

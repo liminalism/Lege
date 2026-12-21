@@ -13,24 +13,57 @@ use wire::{
     read_repeated_i64,
 };
 
+#[derive(Clone)]
+enum BlobBacking {
+    Bytes(Arc<[u8]>),
+    Mmap(Arc<memmap2::Mmap>),
+}
+
+impl BlobBacking {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Bytes(buffer) => buffer,
+            Self::Mmap(mmap) => mmap,
+        }
+    }
+}
+
+impl PartialEq for BlobBacking {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for BlobBacking {}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Blob {
-    buffer: Option<Arc<[u8]>>,
+    backing: Option<BlobBacking>,
     range: Range<usize>,
 }
 
 impl Blob {
-    fn new(buffer: &Arc<[u8]>, range: Range<usize>) -> Self {
+    fn new(backing: &BlobBacking, range: Range<usize>) -> Self {
         Self {
-            buffer: Some(Arc::clone(buffer)),
+            backing: Some(backing.clone()),
             range,
         }
     }
 
     pub fn as_slice(&self) -> &[u8] {
-        match &self.buffer {
-            Some(buffer) => buffer.get(self.range.clone()).unwrap_or(&[]),
+        match &self.backing {
+            Some(backing) => backing.as_slice().get(self.range.clone()).unwrap_or(&[]),
             None => &[],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_vec(bytes: Vec<u8>) -> Self {
+        let len = bytes.len();
+        let buffer: Arc<[u8]> = bytes.into();
+        Self {
+            backing: Some(BlobBacking::Bytes(buffer)),
+            range: 0..len,
         }
     }
 }
@@ -156,11 +189,18 @@ pub use tensor_shape_proto::Dimension as TensorShapeProto_Dimension;
 impl ModelProto {
     // `buffer` must be the whole-file Arc: every raw_data Blob records an absolute range into it.
     pub fn parse_from_arc(buffer: &Arc<[u8]>) -> Result<Self, WireError> {
-        let mut reader = Reader::new(buffer);
-        Self::parse(&mut reader, buffer)
+        let backing = BlobBacking::Bytes(Arc::clone(buffer));
+        let mut reader = Reader::new(backing.as_slice());
+        Self::parse(&mut reader, &backing)
     }
 
-    fn parse(reader: &mut Reader<'_>, buffer: &Arc<[u8]>) -> Result<Self, WireError> {
+    pub fn parse_from_mmap(mmap: Arc<memmap2::Mmap>) -> Result<Self, WireError> {
+        let backing = BlobBacking::Mmap(mmap);
+        let mut reader = Reader::new(backing.as_slice());
+        Self::parse(&mut reader, &backing)
+    }
+
+    fn parse(reader: &mut Reader<'_>, backing: &BlobBacking) -> Result<Self, WireError> {
         let mut out = Self::new();
         while let Some((field, wire)) = reader.tag()? {
             match (field, wire) {
@@ -171,7 +211,7 @@ impl ModelProto {
                 (5, WIRE_VARINT) => out.model_version = reader.varint()? as i64,
                 (7, WIRE_LEN) => {
                     let mut nested = reader.nested()?;
-                    out.graph = Some(Box::new(GraphProto::parse(&mut nested, buffer)?));
+                    out.graph = Some(Box::new(GraphProto::parse(&mut nested, backing)?));
                 }
                 (8, WIRE_LEN) => {
                     let mut nested = reader.nested()?;
@@ -186,19 +226,19 @@ impl ModelProto {
 }
 
 impl GraphProto {
-    fn parse(reader: &mut Reader<'_>, buffer: &Arc<[u8]>) -> Result<Self, WireError> {
+    fn parse(reader: &mut Reader<'_>, backing: &BlobBacking) -> Result<Self, WireError> {
         let mut out = Self::new();
         while let Some((field, wire)) = reader.tag()? {
             match (field, wire) {
                 (1, WIRE_LEN) => {
                     let mut nested = reader.nested()?;
-                    out.node.push(NodeProto::parse(&mut nested, buffer)?);
+                    out.node.push(NodeProto::parse(&mut nested, backing)?);
                 }
                 (2, WIRE_LEN) => out.name = reader.string()?,
                 (5, WIRE_LEN) => {
                     let mut nested = reader.nested()?;
                     out.initializer
-                        .push(TensorProto::parse(&mut nested, buffer)?);
+                        .push(TensorProto::parse(&mut nested, backing)?);
                 }
                 (11, WIRE_LEN) => {
                     let mut nested = reader.nested()?;
@@ -220,7 +260,7 @@ impl GraphProto {
 }
 
 impl NodeProto {
-    fn parse(reader: &mut Reader<'_>, buffer: &Arc<[u8]>) -> Result<Self, WireError> {
+    fn parse(reader: &mut Reader<'_>, backing: &BlobBacking) -> Result<Self, WireError> {
         let mut out = Self::new();
         while let Some((field, wire)) = reader.tag()? {
             match (field, wire) {
@@ -231,7 +271,7 @@ impl NodeProto {
                 (5, WIRE_LEN) => {
                     let mut nested = reader.nested()?;
                     out.attribute
-                        .push(AttributeProto::parse(&mut nested, buffer)?);
+                        .push(AttributeProto::parse(&mut nested, backing)?);
                 }
                 (7, WIRE_LEN) => out.domain = Some(reader.string()?),
                 _ => reader.skip(field, wire)?,
@@ -242,7 +282,7 @@ impl NodeProto {
 }
 
 impl AttributeProto {
-    fn parse(reader: &mut Reader<'_>, buffer: &Arc<[u8]>) -> Result<Self, WireError> {
+    fn parse(reader: &mut Reader<'_>, backing: &BlobBacking) -> Result<Self, WireError> {
         let mut out = Self::new();
         while let Some((field, wire)) = reader.tag()? {
             match (field, wire) {
@@ -252,7 +292,7 @@ impl AttributeProto {
                 (4, WIRE_LEN) => out.s = Some(reader.bytes()?.to_vec()),
                 (5, WIRE_LEN) => {
                     let mut nested = reader.nested()?;
-                    out.t = Some(Box::new(TensorProto::parse(&mut nested, buffer)?));
+                    out.t = Some(Box::new(TensorProto::parse(&mut nested, backing)?));
                 }
                 (7, _) => read_repeated_f32(reader, field, wire, &mut out.floats)?,
                 (8, _) => read_repeated_i64(reader, field, wire, &mut out.ints)?,
@@ -265,7 +305,7 @@ impl AttributeProto {
 }
 
 impl TensorProto {
-    fn parse(reader: &mut Reader<'_>, buffer: &Arc<[u8]>) -> Result<Self, WireError> {
+    fn parse(reader: &mut Reader<'_>, backing: &BlobBacking) -> Result<Self, WireError> {
         let mut out = Self::new();
         while let Some((field, wire)) = reader.tag()? {
             match (field, wire) {
@@ -277,7 +317,7 @@ impl TensorProto {
                 (8, WIRE_LEN) => out.name = Some(reader.string()?),
                 (9, WIRE_LEN) => {
                     let (_, range) = reader.bytes_range()?;
-                    out.raw_data = Blob::new(buffer, range);
+                    out.raw_data = Blob::new(backing, range);
                 }
                 _ => reader.skip(field, wire)?,
             }
@@ -483,6 +523,9 @@ impl TensorProto {
     }
     pub fn get_raw_data(&self) -> &[u8] {
         self.raw_data.as_slice()
+    }
+    pub fn get_raw_blob(&self) -> &Blob {
+        &self.raw_data
     }
 }
 

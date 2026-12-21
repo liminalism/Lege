@@ -27,5 +27,7 @@ pub use api::{
     is_layout_software_adapter_error,
 };
 pub use decode::db::PpOcrGeneration;
+pub use memmap2::Mmap;
+pub use onnx::types::WeightQuantMode;
 pub use reference::Tensor;
-pub use session::{CompiledOnnxSession, OnnxSession};
+pub use session::{CompiledOnnxSession, OnnxSession, ParsedOnnxModel, map_onnx_file};

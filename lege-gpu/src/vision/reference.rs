@@ -43,6 +43,14 @@ impl Tensor {
     }
 }
 
+pub(crate) fn widen_f16_tensor(shape: &[usize], bits: &[u16]) -> Result<Tensor> {
+    let data = bits
+        .iter()
+        .map(|&b| crate::vision::onnx::attrs::f16_bits_to_f32(b))
+        .collect();
+    Tensor::new(shape.to_vec(), data)
+}
+
 pub(crate) fn run_op(kind: &PlannedOpKind, inputs: &[&Tensor]) -> Result<Vec<Tensor>> {
     match kind {
         PlannedOpKind::Conv2d(plan) => Ok(vec![conv2d(plan, inputs)?]),
@@ -143,6 +151,20 @@ pub(crate) fn run_op(kind: &PlannedOpKind, inputs: &[&Tensor]) -> Result<Vec<Ten
         PlannedOpKind::LayerNorm { axis, epsilon } => {
             Ok(vec![layer_norm(inputs, *axis, *epsilon)?])
         }
+        PlannedOpKind::FlashAttention {
+            scale,
+            k_transposed,
+            local_window_radius,
+            neg_mask_value,
+            has_bias,
+        } => Ok(vec![flash_attention(
+            inputs,
+            *scale,
+            *k_transposed,
+            *local_window_radius,
+            *neg_mask_value,
+            *has_bias,
+        )?]),
     }
 }
 
@@ -251,6 +273,150 @@ fn layer_norm(inputs: &[&Tensor], axis: usize, epsilon: f32) -> Result<Tensor> {
         }
     }
     Tensor::new(x.shape.clone(), out)
+}
+
+fn flash_attention(
+    inputs: &[&Tensor],
+    scale: f32,
+    k_transposed: bool,
+    local_window_radius: Option<usize>,
+    neg_mask_value: f32,
+    has_bias: bool,
+) -> Result<Tensor> {
+    let expected_inputs = if has_bias { 4 } else { 3 };
+    if inputs.len() != expected_inputs {
+        bail!(
+            "FlashAttention expects {expected_inputs} inputs, got {}",
+            inputs.len()
+        );
+    }
+    let q = inputs[0];
+    let k = inputs[1];
+    let v = inputs[2];
+    if q.shape.len() != 4 || k.shape.len() != 4 || v.shape.len() != 4 {
+        bail!(
+            "FlashAttention expects rank-4 Q/K/V, got {:?}, {:?}, {:?}",
+            q.shape,
+            k.shape,
+            v.shape
+        );
+    }
+    let [b, h, l_q, d] = [q.shape[0], q.shape[1], q.shape[2], q.shape[3]];
+    let (k_b, k_h, l_k, k_d) = if k_transposed {
+        (k.shape[0], k.shape[1], k.shape[3], k.shape[2])
+    } else {
+        (k.shape[0], k.shape[1], k.shape[2], k.shape[3])
+    };
+    if (k_b, k_h, k_d) != (b, h, d) {
+        bail!(
+            "FlashAttention K shape {:?} incompatible with Q shape {:?} (k_transposed={k_transposed})",
+            k.shape,
+            q.shape
+        );
+    }
+    if v.shape != [b, h, l_k, d] {
+        bail!(
+            "FlashAttention V shape {:?} expected [{b}, {h}, {l_k}, {d}]",
+            v.shape
+        );
+    }
+
+    let bias_info = if has_bias {
+        let bias = inputs[3];
+        if bias.shape.len() > 4 {
+            bail!(
+                "FlashAttention bias rank {} exceeds 4 ({:?})",
+                bias.shape.len(),
+                bias.shape
+            );
+        }
+        let target = [b, h, l_q, l_k];
+        let pad = 4 - bias.shape.len();
+        let mut padded = [1usize; 4];
+        for (idx, &dim) in bias.shape.iter().enumerate() {
+            padded[pad + idx] = dim;
+        }
+        for axis in 0..4 {
+            if padded[axis] != 1 && padded[axis] != target[axis] {
+                bail!(
+                    "FlashAttention bias shape {:?} cannot broadcast to {:?}",
+                    bias.shape,
+                    target
+                );
+            }
+        }
+        let mut strides = [0usize; 4];
+        let mut running = 1usize;
+        for axis in (0..4).rev() {
+            strides[axis] = if padded[axis] == 1 { 0 } else { running };
+            running *= padded[axis];
+        }
+        Some((&bias.data[..], strides))
+    } else {
+        None
+    };
+
+    let mut out = vec![0.0f32; b * h * l_q * d];
+    if l_k == 0 || d == 0 {
+        return Tensor::new(vec![b, h, l_q, d], out);
+    }
+
+    out.par_chunks_mut(l_q * d)
+        .enumerate()
+        .for_each(|(bh_idx, out_bh)| {
+            let b_idx = bh_idx / h;
+            let h_idx = bh_idx % h;
+            let q_bh = &q.data[bh_idx * l_q * d..(bh_idx + 1) * l_q * d];
+            let k_bh = &k.data[bh_idx * l_k * d..(bh_idx + 1) * l_k * d];
+            let v_bh = &v.data[bh_idx * l_k * d..(bh_idx + 1) * l_k * d];
+            let mut scores = vec![0.0f32; l_k];
+            for q_pos in 0..l_q {
+                let q_row = &q_bh[q_pos * d..(q_pos + 1) * d];
+                let mut row_max = f32::NEG_INFINITY;
+                for k_pos in 0..l_k {
+                    let mut dot = 0.0f32;
+                    if k_transposed {
+                        for dd in 0..d {
+                            dot += q_row[dd] * k_bh[dd * l_k + k_pos];
+                        }
+                    } else {
+                        let k_row = &k_bh[k_pos * d..(k_pos + 1) * d];
+                        for dd in 0..d {
+                            dot += q_row[dd] * k_row[dd];
+                        }
+                    }
+                    let mut s = dot * scale;
+                    if let Some((b_data, [sb, sh, sq, sk])) = bias_info {
+                        s += b_data[b_idx * sb + h_idx * sh + q_pos * sq + k_pos * sk];
+                    }
+                    if let Some(radius) = local_window_radius
+                        && q_pos.abs_diff(k_pos) > radius
+                    {
+                        s += neg_mask_value;
+                    }
+                    s = s.max(-3.4028234663852886e38f32);
+                    scores[k_pos] = s;
+                    row_max = row_max.max(s);
+                }
+                let mut sum = 0.0f32;
+                for score in &mut scores {
+                    let w = (*score - row_max).exp();
+                    *score = w;
+                    sum += w;
+                }
+                let inv_sum = if sum > 0.0 { 1.0 / sum } else { 0.0 };
+                let out_row = &mut out_bh[q_pos * d..(q_pos + 1) * d];
+                for (k_pos, &w) in scores.iter().enumerate() {
+                    let p = w * inv_sum;
+                    let v_row = &v_bh[k_pos * d..(k_pos + 1) * d];
+                    for dd in 0..d {
+                        out_row[dd] += p * v_row[dd];
+                    }
+                }
+            }
+        });
+
+    Tensor::new(vec![b, h, l_q, d], out)
 }
 
 fn run_index_map(input: &Tensor, out_shape: &[usize]) -> Result<Tensor> {

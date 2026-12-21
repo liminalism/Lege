@@ -10,7 +10,8 @@ use anyhow::{Context, Result, bail};
 use crate::vision::onnx_pb::NodeProto;
 
 use super::attrs::{
-    attr_f32, attr_i64, attr_i64s, attr_tensor, normalize_axis, normalize_index, tensor_const,
+    attr_f32, attr_i64, attr_i64s, attr_tensor, f16_bits_to_f32, normalize_axis, normalize_index,
+    tensor_const,
 };
 use super::types::TensorConst;
 
@@ -270,9 +271,12 @@ fn fold_concat(
     tensor_consts: &HashMap<String, TensorConst>,
     outputs: &[String],
 ) -> Result<Folded> {
-    let any_float = inputs
-        .iter()
-        .any(|name| matches!(tensor_consts[*name], TensorConst::Float32(_)));
+    let any_float = inputs.iter().any(|name| {
+        matches!(
+            tensor_consts[*name],
+            TensorConst::Float32(_) | TensorConst::Float16(_)
+        )
+    });
     let value = if any_float {
         let mut values = Vec::new();
         for name in inputs {
@@ -482,6 +486,9 @@ fn fold_neg(
                 .collect::<Result<Vec<_>>>()?,
         ),
         TensorConst::Float32(values) => TensorConst::Float32(values.iter().map(|v| -v).collect()),
+        TensorConst::Float16(bits) => {
+            TensorConst::Float16(bits.iter().map(|&b| b ^ 0x8000).collect())
+        }
     };
     Ok(Folded {
         name: outputs[0].clone(),
@@ -579,6 +586,9 @@ fn fold_abs(
         TensorConst::Float32(values) => {
             TensorConst::Float32(values.iter().map(|v| v.abs()).collect())
         }
+        TensorConst::Float16(bits) => {
+            TensorConst::Float16(bits.iter().map(|&b| b & 0x7fff).collect())
+        }
     };
     Ok(Folded {
         name: outputs[0].clone(),
@@ -592,9 +602,12 @@ fn fold_range(
     tensor_consts: &HashMap<String, TensorConst>,
     outputs: &[String],
 ) -> Result<Folded> {
-    let any_float = inputs
-        .iter()
-        .any(|name| matches!(tensor_consts[*name], TensorConst::Float32(_)));
+    let any_float = inputs.iter().any(|name| {
+        matches!(
+            tensor_consts[*name],
+            TensorConst::Float32(_) | TensorConst::Float16(_)
+        )
+    });
     if any_float {
         let start = *as_f32(&tensor_consts[inputs[0]])
             .first()
@@ -662,8 +675,13 @@ fn fold_compare(
     tensor_consts: &HashMap<String, TensorConst>,
     outputs: &[String],
 ) -> Result<Folded> {
-    let any_float = matches!(tensor_consts[inputs[0]], TensorConst::Float32(_))
-        || matches!(tensor_consts[inputs[1]], TensorConst::Float32(_));
+    let any_float = matches!(
+        tensor_consts[inputs[0]],
+        TensorConst::Float32(_) | TensorConst::Float16(_)
+    ) || matches!(
+        tensor_consts[inputs[1]],
+        TensorConst::Float32(_) | TensorConst::Float16(_)
+    );
     if any_float {
         let lhs = as_f32(&tensor_consts[inputs[0]]);
         let rhs = as_f32(&tensor_consts[inputs[1]]);
@@ -770,6 +788,15 @@ fn fold_constant_of_shape(
         Some(TensorConst::Float32(values)) => {
             TensorConst::Float32(fill_f32(values.first().copied().unwrap_or(0.0))?)
         }
+        Some(TensorConst::Float16(bits)) => {
+            let fill = bits.first().copied().unwrap_or(0);
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(count)
+                .context("ConstantOfShape allocation failed")?;
+            values.resize(count, fill);
+            TensorConst::Float16(values)
+        }
         Some(TensorConst::Int64(values)) => {
             TensorConst::Int64(fill_i64(values.first().copied().unwrap_or(0))?)
         }
@@ -810,8 +837,8 @@ fn fold_binary(
 ) -> Result<Folded> {
     let lhs = &tensor_consts[inputs[0]];
     let rhs = &tensor_consts[inputs[1]];
-    let any_float =
-        matches!(lhs, TensorConst::Float32(_)) || matches!(rhs, TensorConst::Float32(_));
+    let any_float = matches!(lhs, TensorConst::Float32(_) | TensorConst::Float16(_))
+        || matches!(rhs, TensorConst::Float32(_) | TensorConst::Float16(_));
     let (la, ra) = (as_i64(lhs), as_i64(rhs));
     let len = la.len().max(ra.len());
     if la.is_empty() != ra.is_empty() {
@@ -920,12 +947,14 @@ fn as_i64(value: &TensorConst) -> Vec<i64> {
     match value {
         TensorConst::Int64(values) => values.clone(),
         TensorConst::Float32(values) => values.iter().map(|v| *v as i64).collect(),
+        TensorConst::Float16(bits) => bits.iter().map(|&b| f16_bits_to_f32(b) as i64).collect(),
     }
 }
 
 fn as_f32(value: &TensorConst) -> Vec<f32> {
     match value {
         TensorConst::Float32(values) => values.clone(),
+        TensorConst::Float16(bits) => bits.iter().map(|&b| f16_bits_to_f32(b)).collect(),
         TensorConst::Int64(values) => values.iter().map(|v| *v as f32).collect(),
     }
 }
@@ -934,6 +963,7 @@ fn const_len(value: &TensorConst) -> usize {
     match value {
         TensorConst::Int64(values) => values.len(),
         TensorConst::Float32(values) => values.len(),
+        TensorConst::Float16(bits) => bits.len(),
     }
 }
 

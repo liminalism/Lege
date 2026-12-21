@@ -1,10 +1,76 @@
 //! Plan-time types: op kinds, conv/pool params, elementwise ops.
 //! These are leaf types; nothing in this module imports other crate submodules.
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(non_camel_case_types)]
+pub enum WeightQuantMode {
+    F16,
+    Q8_0,
+    Q4_0,
+    Q4_1,
+    Q4_K,
+}
+
+impl WeightQuantMode {
+    pub fn from_env() -> Self {
+        match std::env::var("LEGE_WEIGHT_QUANT")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some(v) if v.eq_ignore_ascii_case("f16") => Self::F16,
+            Some(v) if v.eq_ignore_ascii_case("q8_0") => Self::Q8_0,
+            Some(v) if v.eq_ignore_ascii_case("q4_0") => Self::Q4_0,
+            Some(v) if v.eq_ignore_ascii_case("q4_1") => Self::Q4_1,
+            Some(v) if v.eq_ignore_ascii_case("q4_k") => Self::Q4_K,
+            _ => Self::Q8_0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(non_camel_case_types)]
+pub(crate) enum QuantizedWeightData {
+    Q8_0 {
+        shape: Vec<usize>,
+        words: Vec<u32>,
+    },
+    Q4_0 {
+        shape: Vec<usize>,
+        words: Vec<u32>,
+    },
+    Q4_K {
+        shape: Vec<usize>,
+        k_pad: usize,
+        words: Vec<u32>,
+    },
+}
+
+impl QuantizedWeightData {
+    pub(crate) fn words(&self) -> &[u32] {
+        match self {
+            Self::Q8_0 { words, .. } | Self::Q4_0 { words, .. } | Self::Q4_K { words, .. } => words,
+        }
+    }
+
+    pub(crate) fn byte_len(&self) -> u64 {
+        (self.words().len() * std::mem::size_of::<u32>()) as u64
+    }
+
+    pub(crate) fn mode(&self) -> WeightQuantMode {
+        match self {
+            Self::Q8_0 { .. } => WeightQuantMode::Q8_0,
+            Self::Q4_0 { .. } => WeightQuantMode::Q4_0,
+            Self::Q4_K { .. } => WeightQuantMode::Q4_K,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum TensorConst {
     Int64(Vec<i64>),
     Float32(Vec<f32>),
+    Float16(Vec<u16>),
 }
 
 #[derive(Debug)]
@@ -143,6 +209,14 @@ pub(crate) enum PlannedOpKind {
         axis: usize,
         epsilon: f32,
     },
+    /// Fused scaled dot-product attention (`Q @ K^T * scale + bias -> Softmax -> @ V`).
+    FlashAttention {
+        scale: f32,
+        k_transposed: bool,
+        local_window_radius: Option<usize>,
+        neg_mask_value: f32,
+        has_bias: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +309,7 @@ impl PlannedOpKind {
             PlannedOpKind::TopK { .. } => "TopK",
             PlannedOpKind::FusedMatMul { .. } => "FusedMatMul",
             PlannedOpKind::LayerNorm { .. } => "LayerNorm",
+            PlannedOpKind::FlashAttention { .. } => "FlashAttention",
         }
     }
 }

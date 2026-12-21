@@ -24,7 +24,16 @@ pub(crate) struct StepSpec {
     pub dispatch: [u32; 3],
 }
 
+#[cfg(test)]
 pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<StepSpec>> {
+    op_steps_with_f16(op, dummy_bias_name, &|_| false)
+}
+
+pub(crate) fn op_steps_with_f16(
+    op: &PlannedOp,
+    dummy_bias_name: &str,
+    is_f16: &dyn Fn(&str) -> bool,
+) -> Result<Vec<StepSpec>> {
     let in_shapes: Vec<Vec<usize>> = op
         .input_shapes
         .iter()
@@ -232,6 +241,7 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             *trans_a,
             *trans_b,
             dummy_bias_name,
+            is_f16(&op.inputs[1]),
         ),
 
         PlannedOpKind::Elementwise(k) => {
@@ -522,7 +532,9 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
             }])
         }
 
-        PlannedOpKind::MatMul => matmul_steps(op, &in_shapes, dummy_bias_name),
+        PlannedOpKind::MatMul => {
+            matmul_steps(op, &in_shapes, dummy_bias_name, is_f16(&op.inputs[1]))
+        }
 
         PlannedOpKind::FusedMatMul {
             alpha,
@@ -573,6 +585,65 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
                 output_buf_name: op.outputs[0].clone(),
                 params: bytemuck::cast_slice(&p).to_vec(),
                 dispatch: grid(rows),
+            }])
+        }
+
+        PlannedOpKind::FlashAttention {
+            scale,
+            k_transposed,
+            local_window_radius,
+            neg_mask_value,
+            has_bias,
+        } => {
+            let q = &in_shapes[0];
+            let k = &in_shapes[1];
+            let (b, h, l_q, d) = (q[0], q[1], q[2], q[3]);
+            let l_k = if *k_transposed { k[3] } else { k[2] };
+            let (bias_name, bias_strides) = if *has_bias {
+                let s = broadcast_strides_u32(&[b, h, l_q, l_k], &in_shapes[3]);
+                (op.inputs[3].clone(), [s[0], s[1], s[2], s[3]])
+            } else {
+                (dummy_bias_name.to_owned(), [0u32; 4])
+            };
+            let (has_window, window_radius) = match local_window_radius {
+                Some(r) => (1u32, *r as u32),
+                None => (0u32, 0u32),
+            };
+            let p: [u32; 16] = [
+                b as u32,
+                h as u32,
+                l_q as u32,
+                l_k as u32,
+                d as u32,
+                scale.to_bits(),
+                u32::from(*k_transposed),
+                u32::from(*has_bias),
+                bias_strides[0],
+                bias_strides[1],
+                bias_strides[2],
+                bias_strides[3],
+                has_window,
+                window_radius,
+                neg_mask_value.to_bits(),
+                0u32,
+            ];
+            let wgsl = if !*k_transposed && d % 4 == 0 && d <= 64 {
+                super::flash_attn::FLASH_ATTENTION_VEC4_WGSL
+            } else {
+                super::flash_attn::FLASH_ATTENTION_WGSL
+            };
+            Ok(vec![StepSpec {
+                wgsl,
+                n_read_inputs: 4,
+                input_buf_names: vec![
+                    op.inputs[0].clone(),
+                    op.inputs[1].clone(),
+                    op.inputs[2].clone(),
+                    bias_name,
+                ],
+                output_buf_name: op.outputs[0].clone(),
+                params: bytemuck::cast_slice(&p).to_vec(),
+                dispatch: [l_q.div_ceil(16) as u32, h as u32, b as u32],
             }])
         }
 
@@ -838,8 +909,13 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
                 inner as u32,
                 idx_elems as u32,
             ];
+            let wgsl = if is_f16(&op.inputs[0]) {
+                super::extra::GATHER_DYNAMIC_F16_WGSL
+            } else {
+                super::extra::GATHER_DYNAMIC_WGSL
+            };
             Ok(vec![StepSpec {
-                wgsl: super::extra::GATHER_DYNAMIC_WGSL,
+                wgsl,
                 n_read_inputs: 2,
                 input_buf_names: vec![op.inputs[0].clone(), op.inputs[1].clone()],
                 output_buf_name: op.outputs[0].clone(),
@@ -956,6 +1032,7 @@ pub(crate) fn op_steps(op: &PlannedOp, dummy_bias_name: &str) -> Result<Vec<Step
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn gemm_steps(
     op: &PlannedOp,
     in_shapes: &[Vec<usize>],
@@ -964,6 +1041,7 @@ fn gemm_steps(
     trans_a: bool,
     trans_b: bool,
     dummy_bias_name: &str,
+    rhs_f16: bool,
 ) -> Result<Vec<StepSpec>> {
     let a = &in_shapes[0];
     let b = &in_shapes[1];
@@ -1037,7 +1115,11 @@ fn gemm_steps(
         beta.to_bits(),
     ];
     Ok(vec![StepSpec {
-        wgsl: super::gemm::GEMM_WGSL,
+        wgsl: if rhs_f16 {
+            super::gemm::GEMM_F16_WGSL
+        } else {
+            super::gemm::GEMM_WGSL
+        },
         n_read_inputs: 3,
         input_buf_names: vec![op.inputs[0].clone(), op.inputs[1].clone(), bias_name],
         output_buf_name: op.outputs[0].clone(),
@@ -1470,6 +1552,7 @@ fn matmul_steps(
     op: &PlannedOp,
     in_shapes: &[Vec<usize>],
     dummy_bias_name: &str,
+    rhs_f16: bool,
 ) -> Result<Vec<StepSpec>> {
     let (lhs, rhs) = {
         let l = &in_shapes[0];
@@ -1523,7 +1606,11 @@ fn matmul_steps(
     p[28] = n as u32;
     p[29] = 1;
     Ok(vec![StepSpec {
-        wgsl: super::matmul::MATMUL_WGSL,
+        wgsl: if rhs_f16 {
+            super::matmul::MATMUL_F16_WGSL
+        } else {
+            super::matmul::MATMUL_WGSL
+        },
         n_read_inputs: 2,
         input_buf_names: op.inputs.clone(),
         output_buf_name: op.outputs[0].clone(),
@@ -1559,6 +1646,41 @@ impl TiledEpilogue {
             act: Activation::None,
         }
     }
+}
+
+pub(crate) fn can_use_tiled_matmul(op: &PlannedOp) -> bool {
+    let trans_b = match &op.kind {
+        PlannedOpKind::MatMul => false,
+        PlannedOpKind::FusedMatMul { trans_b, .. } => *trans_b,
+        _ => return false,
+    };
+    if op.input_shapes.len() < 2 {
+        return false;
+    }
+    let l: Vec<usize> = op.input_shapes[0].iter().map(|&d| d as usize).collect();
+    let r: Vec<usize> = op.input_shapes[1].iter().map(|&d| d as usize).collect();
+    let lhs = if l.len() == 1 { vec![1, l[0]] } else { l };
+    let rhs = if r.len() == 1 {
+        vec![r[0], 1]
+    } else if trans_b {
+        let mut t = r;
+        let len = t.len();
+        t.swap(len - 2, len - 1);
+        t
+    } else {
+        r
+    };
+    let m = lhs[lhs.len() - 2];
+    let n = rhs[rhs.len() - 1];
+    let Ok(batch_shape) = reference::broadcast_shape(&lhs[..lhs.len() - 2], &rhs[..rhs.len() - 2])
+    else {
+        return false;
+    };
+    if batch_shape.len() > 4 {
+        return false;
+    }
+    let batch: usize = batch_shape.iter().product();
+    super::matmul_tiled::tiled_dispatch(m, n, batch).is_some()
 }
 
 fn tiled_matmul_step(

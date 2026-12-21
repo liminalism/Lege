@@ -2,14 +2,51 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
 use crate::vision::onnx::ModelReport;
-use crate::vision::onnx::{PreparedGraph, load_model, load_model_from_bytes};
+use crate::vision::onnx::{
+    PreparedGraph, load_model, load_model_from_bytes, map_onnx_file as map_onnx_file_inner,
+};
+use crate::vision::onnx_pb::ModelProto;
 use crate::vision::reference::Tensor;
 use crate::vision::runtime::compiled::CompiledGraph;
+
+pub fn map_onnx_file(path: impl AsRef<Path>) -> Result<Arc<memmap2::Mmap>> {
+    map_onnx_file_inner(path.as_ref())
+}
+
+/// Parsed ONNX protobuf handle (`ModelProto` backed by `Arc<[u8]>` or `Arc<memmap2::Mmap>`),
+/// allowing multiple shape buckets to be prepared from one parse and then dropped.
+pub struct ParsedOnnxModel {
+    model: ModelProto,
+}
+
+impl std::fmt::Debug for ParsedOnnxModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedOnnxModel").finish_non_exhaustive()
+    }
+}
+
+impl ParsedOnnxModel {
+    pub fn parse_bytes(bytes: &[u8]) -> Result<Self> {
+        let model = load_model_from_bytes(bytes).context("failed to parse ONNX bytes")?;
+        Ok(Self { model })
+    }
+
+    pub fn parse_arc(bytes: Arc<[u8]>) -> Result<Self> {
+        let model = ModelProto::parse_from_arc(&bytes).context("failed to parse ONNX bytes")?;
+        Ok(Self { model })
+    }
+
+    pub fn parse_mmap(mmap: Arc<memmap2::Mmap>) -> Result<Self> {
+        let model = ModelProto::parse_from_mmap(mmap)
+            .context("failed to parse mmap-backed ONNX protobuf")?;
+        Ok(Self { model })
+    }
+}
 
 #[derive(Debug)]
 pub struct OnnxSession {
@@ -47,7 +84,7 @@ impl OnnxSession {
         let path = path.as_ref();
         let model =
             load_model(path).with_context(|| format!("failed to load {}", path.display()))?;
-        Self::from_model_named(model, named_shapes)
+        Self::from_model_named(&model, named_shapes)
     }
 
     pub fn from_bytes_with_named_shapes(
@@ -55,7 +92,23 @@ impl OnnxSession {
         named_shapes: &BTreeMap<String, Vec<i64>>,
     ) -> Result<Self> {
         let model = load_model_from_bytes(bytes).context("failed to load ONNX bytes")?;
-        Self::from_model_named(model, named_shapes)
+        Self::from_model_named(&model, named_shapes)
+    }
+
+    pub fn from_mmap_with_named_shapes(
+        mmap: Arc<memmap2::Mmap>,
+        named_shapes: &BTreeMap<String, Vec<i64>>,
+    ) -> Result<Self> {
+        let model = ModelProto::parse_from_mmap(mmap)
+            .context("failed to parse mmap-backed ONNX protobuf")?;
+        Self::from_model_named(&model, named_shapes)
+    }
+
+    pub fn from_parsed_with_named_shapes(
+        parsed: &ParsedOnnxModel,
+        named_shapes: &BTreeMap<String, Vec<i64>>,
+    ) -> Result<Self> {
+        Self::from_model_named(&parsed.model, named_shapes)
     }
 
     fn from_model(
@@ -77,10 +130,10 @@ impl OnnxSession {
     }
 
     fn from_model_named(
-        model: crate::vision::onnx_pb::ModelProto,
+        model: &crate::vision::onnx_pb::ModelProto,
         named_shapes: &BTreeMap<String, Vec<i64>>,
     ) -> Result<Self> {
-        let report = ModelReport::from_model_named(&model, named_shapes)
+        let report = ModelReport::from_model_named(model, named_shapes)
             .context("failed to inspect model")?;
         if !report.rejection_reasons.is_empty() {
             bail!(
@@ -88,7 +141,7 @@ impl OnnxSession {
                 report.rejection_reasons.join("; ")
             );
         }
-        let graph = PreparedGraph::from_model_with_named_shapes(&model, Some(named_shapes))
+        let graph = PreparedGraph::from_model_with_named_shapes(model, Some(named_shapes))
             .context("failed to prepare multi-input graph")?;
         Ok(Self {
             graph: Arc::new(graph),
@@ -154,6 +207,10 @@ impl OnnxSession {
         CompiledOnnxSession::from_session(self)
     }
 
+    pub fn compile_gpu_with_shared_pool(&self) -> Result<CompiledOnnxSession> {
+        CompiledOnnxSession::from_session_with_shared_pool(self)
+    }
+
     #[cfg(test)]
     pub(crate) fn from_prepared_for_test(graph: PreparedGraph) -> Self {
         Self {
@@ -217,7 +274,7 @@ impl OnnxSession {
 /// Persistent thread-safe resident GPU executor over a [`PreparedGraph`], supporting
 /// zero-duplication weight sharing across shape-bucket siblings via [`Self::build_related_bucket`].
 pub struct CompiledOnnxSession {
-    compiled: Mutex<CompiledGraph>,
+    compiled: CompiledGraph,
     adapter_name: String,
     supports_coop_gemm: bool,
     is_cpu_adapter: bool,
@@ -242,18 +299,50 @@ impl CompiledOnnxSession {
         Ok(Self::wrap(compiled))
     }
 
+    /// Compile an anchor bucket with an opt-in [`SharedActivationPool`] so shape-bucket
+    /// siblings created via [`Self::build_related_bucket`] share both weights and activation slots.
+    pub fn from_session_with_shared_pool(session: &OnnxSession) -> Result<Self> {
+        let compiled = pollster::block_on(CompiledGraph::build_with_shared_pool(&session.graph))
+            .context("failed to compile ONNX session with shared activation pool")?;
+        Ok(Self::wrap(compiled))
+    }
+
     /// Build a sibling shape-bucket executor sharing 100% of constant weight buffers
-    /// and precompiled shader pipelines in VRAM with `self`.
+    /// and precompiled shader pipelines in VRAM (plus activation pool slots if enabled on `self`).
     pub fn build_related_bucket(&self, session: &OnnxSession) -> Result<Self> {
-        let guard = self
+        let sibling = self
             .compiled
-            .lock()
-            .map_err(|_| anyhow::anyhow!("CompiledOnnxSession mutex poisoned"))?;
-        let sibling = guard
             .build_related(&session.graph)
             .context("failed to build weight-sharing sibling bucket")?;
-        drop(guard);
         Ok(Self::wrap(sibling))
+    }
+
+    /// Refresh stale activation `slot_buffers` and step bind groups if a sibling bucket grew
+    /// the shared activation pool. Returns `true` if bindings were updated.
+    pub fn refresh_shared_pool_bindings(&self) -> Result<bool> {
+        self.compiled.refresh_pool_bindings()
+    }
+
+    /// Record every live `wgpu::Buffer` (`Arc::as_ptr(buf) as usize -> buf.size()`) owned or
+    /// referenced by this session into `out` for deduplicated VRAM telemetry.
+    pub fn collect_unique_buffers(&self, out: &mut HashMap<usize, u64>) {
+        self.compiled.collect_unique_buffers(out);
+    }
+
+    /// Poll the underlying `wgpu::Device` once so recently dropped buffers can be reclaimed.
+    pub fn poll_device(&self) {
+        self.compiled.poll_device();
+    }
+
+    /// Bytes of `queue.write_buffer` staging writes currently queued and not yet submitted/flushed.
+    pub fn unflushed_staging_bytes(&self) -> u64 {
+        self.compiled.unflushed_staging_bytes()
+    }
+
+    /// Returns `(total_allocated_bytes, total_reserved_bytes)` from `wgpu::Device::generate_allocator_report`
+    /// when supported by the active backend.
+    pub fn allocator_report_summary(&self) -> Option<(u64, u64)> {
+        self.compiled.allocator_report_summary()
     }
 
     fn wrap(compiled: CompiledGraph) -> Self {
@@ -262,7 +351,7 @@ impl CompiledOnnxSession {
         let is_cpu_adapter = compiled.is_cpu_adapter();
         let resident_bytes = compiled.resident_bytes();
         Self {
-            compiled: Mutex::new(compiled),
+            compiled,
             adapter_name,
             supports_coop_gemm,
             is_cpu_adapter,
@@ -271,11 +360,7 @@ impl CompiledOnnxSession {
     }
 
     pub fn run_named(&self, inputs: &HashMap<String, Tensor>) -> Result<HashMap<String, Tensor>> {
-        let guard = self
-            .compiled
-            .lock()
-            .map_err(|_| anyhow::anyhow!("CompiledOnnxSession mutex poisoned"))?;
-        pollster::block_on(guard.run_named(inputs)).context("resident GPU inference failed")
+        pollster::block_on(self.compiled.run_named(inputs)).context("resident GPU inference failed")
     }
 
     pub fn adapter_name(&self) -> &str {

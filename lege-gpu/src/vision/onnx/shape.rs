@@ -574,7 +574,8 @@ fn infer_resize(
                 .then(|| values.to_vec())
         })
     } else if node.get_input().len() > 2 && !node.get_input()[2].is_empty() {
-        const_f32(tensor_consts, &node.get_input()[2]).and_then(|scales| scaled_dims(&inp, scales))
+        const_f32(tensor_consts, &node.get_input()[2])
+            .and_then(|scales| scaled_dims(&inp, &scales))
     } else {
         None
     };

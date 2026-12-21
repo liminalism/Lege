@@ -53,6 +53,7 @@ pub(crate) struct BufferPlanEntry {
     pub(crate) name: String,
     pub(crate) role: BufferRole,
     pub(crate) reuse_slot: Option<usize>,
+    pub(crate) activation_slot: Option<usize>,
     #[cfg(feature = "debug-logging")]
     pub(crate) shape: Vec<usize>,
     #[cfg(feature = "debug-logging")]
@@ -69,6 +70,7 @@ pub(crate) struct ResidentMemoryPlan {
     total_bytes: u64,
     #[cfg(feature = "debug-logging")]
     peak_live_bytes: u64,
+    activation_slot_count: usize,
     reuse_slot_count: usize,
     #[cfg(feature = "debug-logging")]
     reuse_total_bytes: u64,
@@ -87,26 +89,39 @@ impl ResidentMemoryPlan {
         let aliases = build_alias_map(&graph.planned_ops);
         let canon = |name: &str| resolve_alias(name, &aliases);
 
-        let input_names = graph
-            .inputs
-            .iter()
-            .map(|n| canon(n))
-            .collect::<BTreeSet<_>>();
+        let mut op_referenced = BTreeSet::<String>::new();
+        for op in &graph.planned_ops {
+            for name in op.inputs.iter().chain(op.outputs.iter()) {
+                op_referenced.insert(canon(name));
+            }
+        }
         let output_names = graph
             .outputs
             .iter()
             .map(|n| canon(n))
             .collect::<BTreeSet<_>>();
-        let initializer_names = graph.constants.keys().cloned().collect::<BTreeSet<_>>();
+        // Graph inputs consumed exclusively by host_gathers do not need a GPU storage buffer.
+        let input_names = graph
+            .inputs
+            .iter()
+            .map(|n| canon(n))
+            .filter(|name| op_referenced.contains(name) || output_names.contains(name))
+            .collect::<BTreeSet<_>>();
+        let host_gather_output_names = graph
+            .host_gathers
+            .iter()
+            .map(|g| canon(&g.output_buf_name))
+            .collect::<BTreeSet<_>>();
+        let mut initializer_names = graph.constants.keys().cloned().collect::<BTreeSet<_>>();
+        initializer_names.extend(graph.constants_f16.keys().cloned());
+        initializer_names.extend(graph.constants_quant.keys().cloned());
 
         let mut buffer_names = BTreeSet::<String>::new();
         buffer_names.extend(input_names.iter().cloned());
+        buffer_names.extend(host_gather_output_names.iter().cloned());
         buffer_names.extend(output_names.iter().cloned());
         buffer_names.extend(initializer_names.iter().cloned());
-        for op in &graph.planned_ops {
-            buffer_names.extend(op.inputs.iter().map(|n| canon(n)));
-            buffer_names.extend(op.outputs.iter().map(|n| canon(n)));
-        }
+        buffer_names.extend(op_referenced.iter().cloned());
 
         let mut first_use = HashMap::<String, usize>::new();
         let mut last_use = HashMap::<String, usize>::new();
@@ -141,9 +156,19 @@ impl ResidentMemoryPlan {
                     format!("resident buffer `{name}` element count overflows usize")
                 })
             })?;
-            let bytes = (elements as u64)
-                .checked_mul(std::mem::size_of::<f32>() as u64)
-                .with_context(|| format!("resident buffer `{name}` byte size overflow"))?;
+            let bytes = if graph.constants_f16.contains_key(&name) {
+                (elements as u64)
+                    .checked_mul(2)
+                    .and_then(|b| b.checked_add(3))
+                    .map(|b| (b / 4) * 4)
+                    .with_context(|| format!("resident F16 buffer `{name}` byte size overflow"))?
+            } else if let Some(q) = graph.constants_quant.get(&name) {
+                q.byte_len()
+            } else {
+                (elements as u64)
+                    .checked_mul(std::mem::size_of::<f32>() as u64)
+                    .with_context(|| format!("resident buffer `{name}` byte size overflow"))?
+            };
             if bytes == 0 {
                 if initializer_names.contains(&name) {
                     continue;
@@ -188,6 +213,7 @@ impl ResidentMemoryPlan {
                 name,
                 role,
                 reuse_slot: None,
+                activation_slot: None,
                 #[cfg(feature = "debug-logging")]
                 shape,
                 #[cfg(feature = "debug-logging")]
@@ -199,26 +225,29 @@ impl ResidentMemoryPlan {
         }
 
         for entry in &mut entries {
-            entry.first_use =
-                if initializer_names.contains(&entry.name) || input_names.contains(&entry.name) {
-                    Some(0)
-                } else {
-                    first_use.get(&entry.name).copied()
-                };
+            entry.first_use = if initializer_names.contains(&entry.name)
+                || input_names.contains(&entry.name)
+                || host_gather_output_names.contains(&entry.name)
+            {
+                Some(0)
+            } else {
+                first_use.get(&entry.name).copied()
+            };
             entry.last_use =
                 if initializer_names.contains(&entry.name) || output_names.contains(&entry.name) {
                     graph.planned_ops.len().checked_sub(1)
                 } else {
-                    last_use
-                        .get(&entry.name)
-                        .copied()
-                        .or_else(|| input_names.contains(&entry.name).then_some(0))
+                    last_use.get(&entry.name).copied().or_else(|| {
+                        (input_names.contains(&entry.name)
+                            || host_gather_output_names.contains(&entry.name))
+                        .then_some(0)
+                    })
                 };
         }
 
         #[cfg(feature = "debug-logging")]
         let peak_live_bytes = peak_live_bytes(&entries, graph.planned_ops.len());
-        let reuse_slots = assign_reuse_slots(&mut entries);
+        let (activation_slot_count, reuse_slots) = partition_and_assign_slots(&mut entries);
         #[cfg(feature = "debug-logging")]
         let reuse_total_bytes = reuse_slots.iter().map(|slot| slot.bytes).sum::<u64>();
 
@@ -228,6 +257,7 @@ impl ResidentMemoryPlan {
             total_bytes,
             #[cfg(feature = "debug-logging")]
             peak_live_bytes,
+            activation_slot_count,
             reuse_slot_count: reuse_slots.len(),
             #[cfg(feature = "debug-logging")]
             reuse_total_bytes,
@@ -321,6 +351,10 @@ impl ResidentMemoryPlan {
         }
     }
 
+    pub(crate) fn activation_slot_count(&self) -> usize {
+        self.activation_slot_count
+    }
+
     pub(crate) fn slot_sizes(&self) -> Vec<u64> {
         let mut sizes = vec![0u64; self.reuse_slot_count];
         for entry in &self.entries {
@@ -384,17 +418,66 @@ fn peak_live_bytes(entries: &[BufferPlanEntry], step_count: usize) -> u64 {
 #[derive(Debug)]
 struct ReuseSlot {
     bytes: u64,
-    last_use: usize,
+    intervals: Vec<(usize, usize)>,
 }
 
+// Partition activation slots (`0..activation_slot_count`) from initializer slots
+// (`activation_slot_count..total_slots`) so SharedActivationPool indices never shift or
+// collide with Initializer buffers across buckets.
+fn partition_and_assign_slots(entries: &mut [BufferPlanEntry]) -> (usize, Vec<ReuseSlot>) {
+    let mut act_indices = Vec::new();
+    let mut init_indices = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.role == BufferRole::Initializer {
+            init_indices.push(index);
+        } else {
+            act_indices.push(index);
+        }
+    }
+
+    let mut slots = assign_reuse_slots_for_indices(entries, &act_indices, 0);
+    let activation_slot_count = slots.len();
+    for &idx in &act_indices {
+        entries[idx].activation_slot = entries[idx].reuse_slot;
+    }
+
+    init_indices.sort_by_key(|&index| (entries[index].bytes, entries[index].id));
+    for idx in init_indices {
+        if entries[idx].first_use.is_none() {
+            continue;
+        }
+        let first_use = entries[idx].first_use.unwrap();
+        let last_use = entries[idx].last_use.unwrap_or(first_use);
+        let slot_index = slots.len();
+        slots.push(ReuseSlot {
+            bytes: entries[idx].bytes,
+            intervals: vec![(first_use, last_use)],
+        });
+        entries[idx].reuse_slot = Some(slot_index);
+        entries[idx].activation_slot = None;
+    }
+
+    (activation_slot_count, slots)
+}
+
+#[cfg(test)]
 fn assign_reuse_slots(entries: &mut [BufferPlanEntry]) -> Vec<ReuseSlot> {
-    let mut sorted = (0..entries.len()).collect::<Vec<_>>();
+    let indices: Vec<usize> = (0..entries.len()).collect();
+    assign_reuse_slots_for_indices(entries, &indices, 0)
+}
+
+fn assign_reuse_slots_for_indices(
+    entries: &mut [BufferPlanEntry],
+    indices: &[usize],
+    slot_offset: usize,
+) -> Vec<ReuseSlot> {
+    let mut sorted = indices.to_vec();
     sorted.sort_by_key(|&index| {
         let entry = &entries[index];
         (
+            std::cmp::Reverse(entry.bytes),
             entry.first_use.unwrap_or(usize::MAX),
             entry.last_use.unwrap_or(0),
-            entry.bytes,
             entry.id,
         )
     });
@@ -411,23 +494,30 @@ fn assign_reuse_slots(entries: &mut [BufferPlanEntry]) -> Vec<ReuseSlot> {
         let best_slot = slots
             .iter()
             .enumerate()
-            .filter(|(_, slot)| slot.last_use < first_use)
+            .filter(|(_, slot)| {
+                slot.intervals
+                    .iter()
+                    .all(|&(a, b)| last_use < a || b < first_use)
+            })
             .min_by_key(|(_, slot)| {
                 let growth = bytes.saturating_sub(slot.bytes);
                 let waste = slot.bytes.saturating_sub(bytes);
-                (growth, waste, slot.last_use)
+                (growth, waste, slot.intervals.len())
             })
             .map(|(index, _)| index);
 
-        let slot_index = if let Some(slot_index) = best_slot {
-            slots[slot_index].last_use = last_use;
+        let local_slot = if let Some(slot_index) = best_slot {
+            slots[slot_index].intervals.push((first_use, last_use));
             slots[slot_index].bytes = slots[slot_index].bytes.max(bytes);
             slot_index
         } else {
-            slots.push(ReuseSlot { bytes, last_use });
+            slots.push(ReuseSlot {
+                bytes,
+                intervals: vec![(first_use, last_use)],
+            });
             slots.len() - 1
         };
-        entries[entry_index].reuse_slot = Some(slot_index);
+        entries[entry_index].reuse_slot = Some(slot_offset + local_slot);
     }
     slots
 }
@@ -442,6 +532,7 @@ mod tests {
             name: format!("tensor_{id}"),
             role: BufferRole::Intermediate,
             reuse_slot: None,
+            activation_slot: None,
             #[cfg(feature = "debug-logging")]
             shape: vec![bytes as usize / std::mem::size_of::<f32>()],
             #[cfg(feature = "debug-logging")]
@@ -469,5 +560,107 @@ mod tests {
 
         assert_eq!(slots.len(), 2);
         assert_ne!(entries[0].reuse_slot, entries[1].reuse_slot);
+    }
+
+    #[test]
+    fn f16_initializer_buffer_bytes_aligns_odd_element_counts_to_4_bytes() {
+        use std::collections::BTreeMap;
+
+        use crate::vision::onnx::types::PlannedOp;
+
+        let graph = PreparedGraph {
+            inputs: vec!["x".to_owned()],
+            outputs: vec!["y".to_owned()],
+            known_shapes: BTreeMap::from([
+                ("x".to_owned(), vec![1, 3]),
+                ("w1".to_owned(), vec![1, 1]),
+                ("w2".to_owned(), vec![1, 2]),
+                ("w3".to_owned(), vec![3, 1]),
+                ("w768".to_owned(), vec![768, 1]),
+                ("y".to_owned(), vec![1, 1]),
+            ]),
+            planned_ops: vec![PlannedOp {
+                name: "mm".to_owned(),
+                inputs: vec!["x".to_owned(), "w3".to_owned()],
+                outputs: vec!["y".to_owned()],
+                input_shapes: vec![vec![1, 3], vec![3, 1]],
+                output_shapes: vec![vec![1, 1]],
+                kind: PlannedOpKind::MatMul,
+            }],
+            constants: HashMap::new(),
+            constants_f16: HashMap::from([
+                ("w1".to_owned(), (vec![1, 1], vec![0x3c00])),
+                ("w2".to_owned(), (vec![1, 2], vec![0x3c00, 0x4000])),
+                ("w3".to_owned(), (vec![3, 1], vec![0x3c00; 3])),
+                ("w768".to_owned(), (vec![768, 1], vec![0x3c00; 768])),
+            ]),
+            constants_quant: HashMap::new(),
+            host_gathers: Vec::new(),
+        };
+
+        let plan = ResidentMemoryPlan::from_graph(&graph).expect("memory plan");
+        let bytes_for = |name: &str| {
+            plan.entries()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("missing entry {name}"))
+                .bytes
+        };
+        assert_eq!(bytes_for("w1"), 4);
+        assert_eq!(bytes_for("w2"), 4);
+        assert_eq!(bytes_for("w3"), 8);
+        assert_eq!(bytes_for("w768"), 1536);
+    }
+
+    #[test]
+    fn largest_first_interval_coloring_uses_two_large_slots_instead_of_three() {
+        // Models ModernBERT attention: a small long-lived tensor [0, 100] starts before
+        // three large [B,12,L,L] attention matrices [10, 12], [11, 14], [13, 15].
+        // Chronological placement let the small tensor steal an idle large slot; largest-first
+        // keeps the three large buffers in strictly 2 large slots.
+        let small_long_lived = intermediate(0, 0, 100, 1024);
+        let large_a = intermediate(1, 10, 12, 48 * 1024 * 1024);
+        let large_b = intermediate(2, 11, 14, 48 * 1024 * 1024);
+        let large_c = intermediate(3, 13, 15, 48 * 1024 * 1024);
+        let mut entries = vec![small_long_lived, large_a, large_b, large_c];
+
+        let slots = assign_reuse_slots(&mut entries);
+        let large_slot_count = slots.iter().filter(|s| s.bytes >= 48 * 1024 * 1024).count();
+        assert_eq!(large_slot_count, 2, "expected 2 large slots, got {slots:?}");
+        assert_eq!(entries[1].reuse_slot, entries[3].reuse_slot);
+        assert_ne!(entries[1].reuse_slot, entries[2].reuse_slot);
+        assert_ne!(entries[0].reuse_slot, entries[1].reuse_slot);
+        assert_ne!(entries[0].reuse_slot, entries[2].reuse_slot);
+    }
+
+    #[test]
+    fn initializer_and_activation_slots_are_strictly_partitioned() {
+        let mut entries = vec![
+            BufferPlanEntry {
+                id: 0,
+                name: "weight_big".to_owned(),
+                role: BufferRole::Initializer,
+                reuse_slot: None,
+                activation_slot: None,
+                #[cfg(feature = "debug-logging")]
+                shape: vec![1024],
+                #[cfg(feature = "debug-logging")]
+                elements: 1024,
+                bytes: 4096,
+                first_use: Some(0),
+                last_use: Some(4),
+            },
+            intermediate(1, 0, 2, 128),
+            intermediate(2, 3, 4, 256),
+        ];
+
+        let (act_slots, slots) = partition_and_assign_slots(&mut entries);
+        assert_eq!(act_slots, 1);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(entries[1].activation_slot, Some(0));
+        assert_eq!(entries[2].activation_slot, Some(0));
+        assert_eq!(entries[1].reuse_slot, Some(0));
+        assert_eq!(entries[2].reuse_slot, Some(0));
+        assert_eq!(entries[0].activation_slot, None);
+        assert_eq!(entries[0].reuse_slot, Some(1));
     }
 }

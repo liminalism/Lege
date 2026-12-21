@@ -18,10 +18,10 @@ impl SimtCfg {
     pub fn threads(&self) -> u32 {
         self.tr * self.tc
     }
-    fn rm(&self) -> u32 {
+    pub(crate) fn rm(&self) -> u32 {
         self.bm / (4 * self.tr)
     }
-    fn rn(&self) -> u32 {
+    pub(crate) fn rn(&self) -> u32 {
         self.bn / (4 * self.tc)
     }
     pub fn valid(&self) -> bool {
@@ -90,13 +90,32 @@ impl CoopCfg {
     }
 }
 
-const BINDINGS: &str = r#"
+pub(crate) fn bindings_str(b_type: &str, f16_unpack_helper: bool) -> String {
+    let mut out = format!(
+        r#"
 @group(0) @binding(0) var<storage, read>       a      : array<f32>;
-@group(0) @binding(1) var<storage, read>       b      : array<f32>;
+@group(0) @binding(1) var<storage, read>       b      : {b_type};
 @group(0) @binding(2) var<storage, read>       c      : array<f32>;
 @group(0) @binding(3) var<storage, read>       res    : array<f32>;
 @group(0) @binding(4) var<storage, read_write> out    : array<f32>;
 @group(0) @binding(5) var<storage, read>       params : array<u32>;
+"#
+    );
+    if f16_unpack_helper {
+        out.push_str(
+            r#"
+fn load_b_f16(idx: u32) -> f32 {
+    let p = unpack2x16float(b[idx >> 1u]);
+    return select(p.x, p.y, (idx & 1u) != 0u);
+}
+"#,
+        );
+    }
+    out.push_str(EPILOGUE_HELPERS);
+    out
+}
+
+const EPILOGUE_HELPERS: &str = r#"
 
 // Epilogue activation; `reference::activation` mirrors it term for term
 // (erf is Abramowitz & Stegun 7.1.26, as ERF_WGSL).
@@ -136,7 +155,7 @@ fn emit(out_off: u32, row: u32, col: u32, v: f32) {
 }
 "#;
 
-const PROLOGUE: &str = r#"
+pub(crate) const PROLOGUE: &str = r#"
     let M = params[0];
     let N = params[1];
     let K = params[2];
@@ -160,11 +179,20 @@ const PROLOGUE: &str = r#"
     let out_off = z * M * N;
 "#;
 
+pub fn simt_wgsl(cfg: &SimtCfg) -> String {
+    simt_wgsl_inner(cfg, false)
+}
+
+#[allow(dead_code)]
+pub fn simt_f16_wgsl(cfg: &SimtCfg) -> String {
+    simt_wgsl_inner(cfg, true)
+}
+
 #[allow(
     clippy::excessive_nesting,
     reason = "unrolls the register-tile epilogue into WGSL; the loops mirror the emitted row/column/lane structure"
 )]
-pub fn simt_wgsl(cfg: &SimtCfg) -> String {
+fn simt_wgsl_inner(cfg: &SimtCfg, rhs_f16: bool) -> String {
     assert!(cfg.valid(), "invalid SIMT config {cfg:?}");
     let (bm, bn, bk, tr, tc) = (cfg.bm, cfg.bn, cfg.bk, cfg.tr, cfg.tc);
     let nt = cfg.threads();
@@ -179,7 +207,11 @@ pub fn simt_wgsl(cfg: &SimtCfg) -> String {
         bk * bm / 4,
         bk * bn / 4
     );
-    s.push_str(BINDINGS);
+    if rhs_f16 {
+        s.push_str(&bindings_str("array<u32>", true));
+    } else {
+        s.push_str(&bindings_str("array<f32>", false));
+    }
     s.push_str(
         "\n@compute @workgroup_size(NT)\nfn main(\n    @builtin(workgroup_id) wg : vec3<u32>,\n    @builtin(local_invocation_index) tid : u32,\n) {",
     );
@@ -194,6 +226,29 @@ pub fn simt_wgsl(cfg: &SimtCfg) -> String {
             }
         }
     }
+    let b_load_vec4 = if rhs_f16 {
+        "vec4<f32>(load_b_f16(base), load_b_f16(base + b_cs), load_b_f16(base + 2u * b_cs), load_b_f16(base + 3u * b_cs))"
+    } else {
+        "vec4<f32>(b[base], b[base + b_cs], b[base + 2u * b_cs], b[base + 3u * b_cs])"
+    };
+    let b_load_scalar = if rhs_f16 {
+        "load_b_f16"
+    } else {
+        ""
+    };
+    let (b0, b1, b2) = if rhs_f16 {
+        (
+            format!("{b_load_scalar}(base)"),
+            format!("{b_load_scalar}(base + b_cs)"),
+            format!("{b_load_scalar}(base + 2u * b_cs)"),
+        )
+    } else {
+        (
+            "b[base]".to_owned(),
+            "b[base + b_cs]".to_owned(),
+            "b[base + 2u * b_cs]".to_owned(),
+        )
+    };
     let _ = write!(
         s,
         r#"
@@ -227,11 +282,11 @@ pub fn simt_wgsl(cfg: &SimtCfg) -> String {
             if gk < K {{
                 let base = rhs_off + gk * b_ks + gn * b_cs;
                 if gn + 3u < N {{
-                    v = vec4<f32>(b[base], b[base + b_cs], b[base + 2u * b_cs], b[base + 3u * b_cs]);
+                    v = {b_load_vec4};
                 }} else {{
-                    if gn < N {{ v.x = b[base]; }}
-                    if gn + 1u < N {{ v.y = b[base + b_cs]; }}
-                    if gn + 2u < N {{ v.z = b[base + 2u * b_cs]; }}
+                    if gn < N {{ v.x = {b0}; }}
+                    if gn + 1u < N {{ v.y = {b1}; }}
+                    if gn + 2u < N {{ v.z = {b2}; }}
                 }}
             }}
             Bs[kk * (BN / 4u) + n4] = v;
@@ -296,6 +351,15 @@ pub fn simt_wgsl(cfg: &SimtCfg) -> String {
 }
 
 pub fn coop_wgsl(cfg: &CoopCfg) -> String {
+    coop_wgsl_inner(cfg, false)
+}
+
+#[allow(dead_code)]
+pub fn coop_f16_wgsl(cfg: &CoopCfg) -> String {
+    coop_wgsl_inner(cfg, true)
+}
+
+fn coop_wgsl_inner(cfg: &CoopCfg, rhs_f16: bool) -> String {
     assert!(cfg.valid(), "invalid coop config {cfg:?}");
     let (bm, bn, bk) = (cfg.bm(), cfg.bn(), cfg.bk);
     let nt = cfg.threads();
@@ -318,7 +382,11 @@ pub fn coop_wgsl(cfg: &CoopCfg) -> String {
         sa = bk + 8,
         sb = bn + 8
     );
-    s.push_str(BINDINGS);
+    if rhs_f16 {
+        s.push_str(&bindings_str("array<f16>", false));
+    } else {
+        s.push_str(&bindings_str("array<f32>", false));
+    }
     s.push_str(
         "\n@compute @workgroup_size(NT)\nfn main(\n    @builtin(workgroup_id) wg : vec3<u32>,\n    @builtin(local_invocation_index) tid : u32,\n) {",
     );
@@ -340,6 +408,32 @@ pub fn coop_wgsl(cfg: &CoopCfg) -> String {
             let _ = writeln!(s, "    var acc_{i}_{j}: coop_mat16x16<f32, C>;");
         }
     }
+    let b_load = if rhs_f16 {
+        r#"            var h = vec4<f16>(0.0h);
+            if gk < K {
+                let base = rhs_off + gk * b_ks + gn * b_cs;
+                if gn + 3u < N {
+                    h = vec4<f16>(b[base], b[base + b_cs], b[base + 2u * b_cs], b[base + 3u * b_cs]);
+                } else {
+                    if gn < N { h.x = b[base]; }
+                    if gn + 1u < N { h.y = b[base + b_cs]; }
+                    if gn + 2u < N { h.z = b[base + 2u * b_cs]; }
+                }
+            }"#
+    } else {
+        r#"            var v = vec4<f32>(0.0);
+            if gk < K {
+                let base = rhs_off + gk * b_ks + gn * b_cs;
+                if gn + 3u < N {
+                    v = vec4<f32>(b[base], b[base + b_cs], b[base + 2u * b_cs], b[base + 3u * b_cs]);
+                } else {
+                    if gn < N { v.x = b[base]; }
+                    if gn + 1u < N { v.y = b[base + b_cs]; }
+                    if gn + 2u < N { v.z = b[base + 2u * b_cs]; }
+                }
+            }
+            let h = vec4<f16>(v);"#
+    };
     let _ = write!(
         s,
         r#"
@@ -374,18 +468,7 @@ pub fn coop_wgsl(cfg: &CoopCfg) -> String {
             let kk = idx / (BN / 4u);
             let gn = bn0 + n4 * 4u;
             let gk = k0 + kk;
-            var v = vec4<f32>(0.0);
-            if gk < K {{
-                let base = rhs_off + gk * b_ks + gn * b_cs;
-                if gn + 3u < N {{
-                    v = vec4<f32>(b[base], b[base + b_cs], b[base + 2u * b_cs], b[base + 3u * b_cs]);
-                }} else {{
-                    if gn < N {{ v.x = b[base]; }}
-                    if gn + 1u < N {{ v.y = b[base + b_cs]; }}
-                    if gn + 2u < N {{ v.z = b[base + 2u * b_cs]; }}
-                }}
-            }}
-            let h = vec4<f16>(v);
+{b_load}
             let o = kk * SB + n4 * 4u;
             Bs[o] = h.x;
             Bs[o + 1u] = h.y;
@@ -458,11 +541,38 @@ pub(crate) fn simt_gemm_wgsl() -> &'static str {
     })
 }
 
+pub(crate) fn simt_gemm_f16_wgsl() -> &'static str {
+    static WGSL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WGSL.get_or_init(|| {
+        simt_f16_wgsl(&SimtCfg {
+            bm: 64,
+            bn: 64,
+            bk: 16,
+            tr: 16,
+            tc: 16,
+        })
+    })
+}
+
 #[allow(dead_code)]
 pub(crate) fn coop_gemm_wgsl() -> &'static str {
     static WGSL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     WGSL.get_or_init(|| {
         coop_wgsl(&CoopCfg {
+            wm: 2,
+            wn: 2,
+            fm: 2,
+            fn_: 2,
+            bk: 32,
+        })
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn coop_gemm_f16_wgsl() -> &'static str {
+    static WGSL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WGSL.get_or_init(|| {
+        coop_f16_wgsl(&CoopCfg {
             wm: 2,
             wn: 2,
             fm: 2,
