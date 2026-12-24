@@ -4721,12 +4721,7 @@ fn resolve_png_folder_output_path(
 }
 
 async fn check_pdf_ocr_layer(pdf_path: &PathBuf) -> Result<bool> {
-    use std::sync::Arc;
-
-    let pdf_bytes = std::fs::read(pdf_path).map_err(|e| anyhow!("Failed to read PDF: {}", e))?;
-    let pdf_bytes = Arc::from(pdf_bytes.into_boxed_slice());
-
-    let document = exprim::RenderSession::open(pdf_bytes, None)
+    let document = exprim::RenderSession::open_path(pdf_path, None)
         .map_err(|error| anyhow!("Failed to read PDF: {error}"))?;
     let total_pages = document.page_count();
     if total_pages == 0 {

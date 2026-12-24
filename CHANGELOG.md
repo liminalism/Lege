@@ -1,5 +1,43 @@
 # Changelog
 
+## 1.6.2 (2026-12-24)
+
+### Updated PDF engine and codecs (exprim 0.6.0, jp2lam 0.5.1, jbig2enc-rust 0.6.5)
+
+- **Memory-mapped PDF opening and leaner rendering.** File-based PDF sessions (main pipeline,
+  text-layer probe, PNG/JP2 debug, flatten, and layout visualization) now open PDFs via
+  `exprim::RenderSession::open_path` instead of reading the entire file onto the heap. Page,
+  analysis, base, OCR, and region renders use `compile_cancellable` and
+  `render_in_place_with_report` (packing RGB in place at 4 bpp peak instead of 7 bpp), surface
+  dropped content or blank-after-loss render reports in the logs, and release session caches once
+  page rendering completes.
+- **JBIG2 encoding upgrades (`jbig2enc-rust 0.6.5`).** Eliminated the full-page normalization copy
+  by passing borrowed `BilevelImage` views straight into `DocumentEncoder` (and
+  `BitImage::from_byte_rows` for page straightening). `generic` mode now enables TPGDON
+  duplicate-line removal and canonical arithmetic termination; `symbol` mode enables 0.6.4
+  dictionary, text-region, and residual-packing optimizations; `sym-unify` mode uses
+  `text_symbol_unify_safe()` with the topology-safe substitution guard; and JBIG2 halftone regions
+  move to `encode_halftone_gray8` with the 8×8 45° dual-dot supercell (65 smooth gray levels,
+  shared pattern dictionary, falling back to 4×4 below 16×16).
+- **JPEG 2000 decoding and encoding upgrades (`jp2lam 0.5.1`).** Replaced the serial planar-i32
+  `BatchDecoder` path with `prepare_jp2` + pooled `Jp2Decoder` using direct packed `Rgb8`/`Gray8`
+  output, budgeted multi-threaded decoding, and `LimitExceeded` diagnostics. Folder and ZIP JP2
+  sources share a source-scoped `Jp2BufferPool`, honor cooperative cancellation, and decode at
+  `DecodeResolution::AtLeast` (1.5× oversampled) while preserving native page dimensions. Single-pass
+  rate control and `TilePolicy::Auto` are used on target-size encodes, and `jp2_dimensions` uses
+  `prepare_jp2` without copying embedded ICC profiles.
+- **Upstream engine fixes.** Brings in `exprim 0.6.0` fixes for cumulative `/JBIG2Globals` symbol
+  dictionaries, request-sized JPEG 2000 working-set limits, parser recovery and fuzzing fixes,
+  and per-page repeated XObject/image de-duplication.
+
+### GUI, GPU runtime, and fixes
+
+- Adopted the liminalkit-native shell for the desktop GUI and improved OCR run fitting.
+- Added FlashAttention, Q8_0 GEMM, transformer ONNX ops, and memory-mapped ONNX loading in
+  `lege-gpu`.
+- Fixed DjVu page-append errors to name the failing page, and fixed `--no-default-features` stubs
+  for disabled JP2 and OCR builds.
+
 ## 1.6.1 (2026-11-26)
 
 ### Processing

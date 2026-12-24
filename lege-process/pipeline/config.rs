@@ -124,7 +124,16 @@ impl ProcessingPipeline {
     }
 
     pub fn from_file(input_path: std::path::PathBuf, config: PipelineConfig) -> Result<Self> {
-        Self::from_shared_bytes(read_pdf_file(&input_path)?, config)
+        let document = Arc::new(
+            exprim::RenderSession::open_path(&input_path, None)
+                .map_err(|error| anyhow!("Failed to read PDF document: {error}"))?,
+        );
+        let page_count = document.page_count() as usize;
+        Ok(Self {
+            document,
+            config,
+            page_count,
+        })
     }
 
     pub fn get_page_count(&self) -> usize {

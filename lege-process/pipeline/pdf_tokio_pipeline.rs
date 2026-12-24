@@ -3046,7 +3046,7 @@ async fn prepare_planned_pdf_page(
         let (output_width, output_height) =
             dimensions_for_geometry(geometry, config.target_height(), config.target_width());
         let page = session
-            .compile(page_index as u32)
+            .compile_cancellable(page_index as u32, Some(&cancellation))
             .map_err(|error| anyhow!("page compile failed: {error}"))?;
         crate::perf_log!(
             t_prepare,
@@ -3088,13 +3088,20 @@ async fn prepare_planned_pdf_page(
         }
         let t_analysis = std::time::Instant::now();
         let analysis_image = if let Some(target) = plan.analysis.take() {
-            let plane = session
-                .render_cancellable(&page, &target.product, Some(&cancellation))
+            let rendered = session
+                .render_in_place_with_report(&page, &target.product, Some(&cancellation))
                 .map_err(|error| anyhow!("analysis render failed: {error}"))?;
-            let exprim::RasterPlane::Rgb8(surface) = plane else {
+            if rendered.report.dropped_images > 0 {
+                crate::pagerender::log_render_report(
+                    page_index as u32,
+                    "analysis",
+                    &rendered.report,
+                );
+            }
+            let exprim::RasterPlane::Rgb8(surface) = rendered.plane else {
                 return Err(anyhow!("analysis target returned a non-RGB plane"));
             };
-            RgbImage::from_raw(surface.width, surface.height, surface.pixels.to_vec())
+            RgbImage::from_raw(surface.width, surface.height, surface.as_bytes().to_vec())
                 .ok_or_else(|| anyhow!("analysis RGB surface was truncated"))?
         } else {
             RgbImage::from_pixel(1, 1, image::Rgb([255, 255, 255]))
@@ -3374,10 +3381,10 @@ async fn process_planned_pdf_products(
     let render_page = page.clone();
     let render_cancellation = cancellation.clone();
     let t_base = std::time::Instant::now();
-    let base_plane = crate::runtime_stats::spawn_blocking_stage(
+    let base_rendered = crate::runtime_stats::spawn_blocking_stage(
         crate::runtime_stats::Stage::Render,
         move || {
-            render_session.render_cancellable(
+            render_session.render_in_place_with_report(
                 &render_page,
                 &base_product,
                 Some(&render_cancellation),
@@ -3387,6 +3394,8 @@ async fn process_planned_pdf_products(
     .await
     .map_err(|error| anyhow!("page base render task panicked: {error}"))?
     .map_err(|error| anyhow!("page base render failed: {error}"))?;
+    crate::pagerender::log_render_report(page_index as u32, "base", &base_rendered.report);
+    let base_plane = base_rendered.plane;
     crate::perf_log!(
         t_base,
         "[PROFILING] Page {} planned base render",
@@ -3498,10 +3507,10 @@ async fn process_planned_pdf_products(
             let render_session = document_session.clone();
             let render_page = page.clone();
             let render_cancellation = cancellation.clone();
-            let ocr_plane = crate::runtime_stats::spawn_blocking_stage(
+            let ocr_rendered = crate::runtime_stats::spawn_blocking_stage(
                 crate::runtime_stats::Stage::Render,
                 move || {
-                    render_session.render_cancellable(
+                    render_session.render_in_place_with_report(
                         &render_page,
                         &ocr_product,
                         Some(&render_cancellation),
@@ -3511,11 +3520,18 @@ async fn process_planned_pdf_products(
             .await
             .map_err(|error| anyhow!("page OCR render task panicked: {error}"))?
             .map_err(|error| anyhow!("page OCR render failed: {error}"))?;
-            let exprim::RasterPlane::Rgb8(surface) = ocr_plane else {
+            if ocr_rendered.report.dropped_images > 0 {
+                crate::pagerender::log_render_report(
+                    page_index as u32,
+                    "ocr",
+                    &ocr_rendered.report,
+                );
+            }
+            let exprim::RasterPlane::Rgb8(surface) = ocr_rendered.plane else {
                 return Err(anyhow!("slow OCR target returned a non-RGB plane"));
             };
             let ocr_image =
-                RgbImage::from_raw(surface.width, surface.height, surface.pixels.to_vec())
+                RgbImage::from_raw(surface.width, surface.height, surface.as_bytes().to_vec())
                     .ok_or_else(|| anyhow!("OCR RGB surface was truncated"))?;
             crate::ocr::slow::perform_slow_ocr(
                 &ocr_image,
@@ -3573,10 +3589,10 @@ async fn process_planned_pdf_products(
         let render_session = document_session.clone();
         let render_page = page.clone();
         let render_cancellation = cancellation.clone();
-        let region_plane = crate::runtime_stats::spawn_blocking_stage(
+        let region_rendered = crate::runtime_stats::spawn_blocking_stage(
             crate::runtime_stats::Stage::Render,
             move || {
-                render_session.render_cancellable(
+                render_session.render_in_place_with_report(
                     &render_page,
                     &region_product,
                     Some(&render_cancellation),
@@ -3586,12 +3602,19 @@ async fn process_planned_pdf_products(
         .await
         .map_err(|error| anyhow!("page region render task panicked: {error}"))?
         .map_err(|error| anyhow!("page region render failed: {error}"))?;
-        let exprim::RasterPlane::Rgb8(surface) = region_plane else {
+        if region_rendered.report.dropped_images > 0 {
+            crate::pagerender::log_render_report(
+                page_index as u32,
+                "region",
+                &region_rendered.report,
+            );
+        }
+        let exprim::RasterPlane::Rgb8(surface) = region_rendered.plane else {
             continue;
         };
         let (encoded, format, pixel_width, pixel_height) =
             crate::pipeline::helper_functions::encode_region_image(
-                &surface.pixels,
+                surface.as_bytes(),
                 surface.width,
                 surface.height,
                 *config.cover_format(),
@@ -4539,6 +4562,9 @@ pub async fn create_and_run_pdf_source_pipeline(
 
     let (source_metadata, source_outline) = match document_session {
         Some(session) => {
+            session.clear_page_cache();
+            session.clear_resource_caches();
+            session.release_idle_memory();
             forward_source_outline(
                 session,
                 page_start..page_end,

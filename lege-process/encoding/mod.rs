@@ -28,6 +28,12 @@ pub mod jp2 {
         ))
     }
 
+    pub fn encode_rgb(_data: &[u8], _width: u32, _height: u32, _quality: u8) -> Result<Vec<u8>> {
+        Err(EncodingError::EncoderError(
+            "JPEG2000 support requires the jp2-lam feature".to_string(),
+        ))
+    }
+
     pub fn jp2_dimensions(_bytes: &[u8]) -> Result<(u32, u32)> {
         Err(EncodingError::EncoderError(
             "JPEG2000 support requires the jp2-lam feature".to_string(),

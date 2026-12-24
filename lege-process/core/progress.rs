@@ -1581,9 +1581,7 @@ async fn process_file_with_tracker(
         ));
     }
 
-    let pdf_bytes = crate::pipeline::config::read_pdf_file(&input_path)
-        .with_context(|| format!("Failed to read input PDF: {}", input_path.display()))?;
-    let pipeline = crate::ProcessingPipeline::from_shared_bytes(pdf_bytes, config.clone())?;
+    let pipeline = crate::ProcessingPipeline::from_file(input_path, config.clone())?;
 
     let doc_pages = pipeline.get_page_count();
     let intended_pages = config

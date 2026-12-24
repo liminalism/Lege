@@ -342,6 +342,21 @@ mod tests {
         assert!(!output.is_empty());
         assert_eq!(&output.as_slice()[0..2], &[0xFF, 0xD8]);
     }
+
+    #[test]
+    fn halftone_region_encodes_dual_dot_and_tiny_fallback() {
+        let ramp_32: Vec<u8> = (0..32 * 32).map(|i| ((i * 7) % 256) as u8).collect();
+        let (globals_32, page_32) =
+            encode_halftone_region_grayscale(&ramp_32, 32, 32).expect("32x32 halftone");
+        assert!(!globals_32.is_empty());
+        assert!(!page_32.is_empty());
+
+        let ramp_8: Vec<u8> = (0..8 * 8).map(|i| ((i * 4) % 256) as u8).collect();
+        let (globals_8, page_8) =
+            encode_halftone_region_grayscale(&ramp_8, 8, 8).expect("8x8 halftone");
+        assert!(!globals_8.is_empty());
+        assert!(!page_8.is_empty());
+    }
 }
 
 pub fn encode_halftone_region_grayscale(
@@ -349,23 +364,27 @@ pub fn encode_halftone_region_grayscale(
     width: u32,
     height: u32,
 ) -> std::result::Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
-    use jbig2enc_rust::Jbig2Config;
-    use jbig2enc_rust::jbig2halftone::encode_halftone_pdf_split_auto_from_grayscale;
-    use jbig2enc_rust::jbig2structs::GenericRegionParams;
+    use jbig2enc_rust::{
+        HalftoneOptions, HalftonePreset, Polarity, ToneCurve, encode_halftone_gray8,
+    };
 
-    let mut jcfg = Jbig2Config::default();
-    jcfg.want_full_headers = false;
-    let region_params = GenericRegionParams::new(width, height, jcfg.dpi);
+    // Callers pass linearized ink coverage from `halftone_ink_from_gray` (0 = paper white,
+    // 255 = full black ink), so `Polarity::OneIsBlack` + `ToneCurve::LinearInk` preserves the
+    // paper-white rolloff while using the 0.6.4 8x8 45-degree dual-dot supercell (65 smooth
+    // levels, fixed pattern dictionary shared across pages in the PDF).
+    let preset = if width >= 16 && height >= 16 {
+        HalftonePreset::DualDot8x8
+    } else {
+        HalftonePreset::Default4x4
+    };
+    let options = HalftoneOptions::from_preset(preset)
+        .with_polarity(Polarity::OneIsBlack)
+        .with_tone_curve(ToneCurve::LinearInk);
 
-    let (global_data, page_data) = encode_halftone_pdf_split_auto_from_grayscale(
-        grayscale,
-        width,
-        height,
-        &jcfg,
-        &region_params,
-        1,
-        Some(1),
-    )?;
+    let result = encode_halftone_gray8(width, height, grayscale, width as usize, &options, true)?;
+    let global_data = result
+        .global_data
+        .ok_or("JBIG2 halftone encoder returned no pattern dictionary globals")?;
 
-    Ok((global_data, page_data))
+    Ok((global_data, result.page_data))
 }

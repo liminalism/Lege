@@ -30,7 +30,7 @@ fn unavailable<T>() -> Result<T> {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn create_and_run_epub_pipeline(
-    _pdf_bytes: Arc<[u8]>,
+    _document: Arc<exprim::RenderSession>,
     _config: Arc<PipelineConfig>,
     _output_path: &Path,
     _page_range: Option<std::ops::Range<usize>>,

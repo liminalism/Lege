@@ -1043,7 +1043,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1078,7 +1078,7 @@ dependencies = [
 [[package]]
 name = "djvu_encoder"
 version = "0.12.0"
-source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
+source = "git+https://github.com/liminalism/exprim?branch=main#61760f6ab131166a0fc2b62e736e39eef3fd5907"
 dependencies = [
  "bytemuck",
  "log",
@@ -1295,16 +1295,16 @@ dependencies = [
 
 [[package]]
 name = "exprim"
-version = "0.5.0"
-source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
+version = "0.6.0"
+source = "git+https://github.com/liminalism/exprim?branch=main#61760f6ab131166a0fc2b62e736e39eef3fd5907"
 dependencies = [
  "exprim-core",
 ]
 
 [[package]]
 name = "exprim-core"
-version = "0.5.0"
-source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
+version = "0.6.0"
+source = "git+https://github.com/liminalism/exprim?branch=main#61760f6ab131166a0fc2b62e736e39eef3fd5907"
 dependencies = [
  "bitflags 2.13.2",
  "crossbeam-channel",
@@ -2258,8 +2258,8 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jbig2enc-rust"
-version = "0.6.4"
-source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
+version = "0.6.5"
+source = "git+https://github.com/liminalism/exprim?branch=main#61760f6ab131166a0fc2b62e736e39eef3fd5907"
 dependencies = [
  "anyhow",
  "fax 0.3.0",
@@ -2392,8 +2392,8 @@ dependencies = [
 
 [[package]]
 name = "jp2lam"
-version = "0.5.0"
-source = "git+https://github.com/liminalism/exprim?branch=main#3b90be49724772246e59146c3d6169ca8fd5cae6"
+version = "0.5.1"
+source = "git+https://github.com/liminalism/exprim?branch=main#61760f6ab131166a0fc2b62e736e39eef3fd5907"
 dependencies = [
  "jpxl-perceptual",
  "memmap2",
@@ -2462,7 +2462,7 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "lege"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -6484,7 +6484,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

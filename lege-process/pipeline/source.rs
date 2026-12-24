@@ -210,6 +210,8 @@ pub struct ImageFolderPageSource {
     concurrency: usize,
     target_height: u32,
     target_width: Option<u32>,
+    #[cfg(feature = "jp2-lam")]
+    jp2_pool: Arc<jp2lam::Jp2BufferPool>,
 }
 
 #[derive(Clone, Debug)]
@@ -225,6 +227,8 @@ pub struct ZipImagePageSource {
     concurrency: usize,
     target_height: u32,
     target_width: Option<u32>,
+    #[cfg(feature = "jp2-lam")]
+    jp2_pool: Arc<jp2lam::Jp2BufferPool>,
 }
 
 impl ZipImagePageSource {
@@ -268,6 +272,8 @@ impl ZipImagePageSource {
             concurrency: concurrency.max(1),
             target_height,
             target_width,
+            #[cfg(feature = "jp2-lam")]
+            jp2_pool: Arc::new(jp2lam::Jp2BufferPool::default()),
         })
     }
 }
@@ -284,7 +290,22 @@ impl ImageFolderPageSource {
             concurrency: concurrency.max(1),
             target_height,
             target_width,
+            #[cfg(feature = "jp2-lam")]
+            jp2_pool: Arc::new(jp2lam::Jp2BufferPool::default()),
         }
+    }
+}
+
+#[cfg(feature = "jp2-lam")]
+fn jp2_decode_concurrency_for_source(source_concurrency: usize) -> jp2lam::DecodeConcurrency {
+    let cores = std::thread::available_parallelism()
+        .map(|threads| threads.get())
+        .unwrap_or(1);
+    let workers = (cores / source_concurrency.max(1)).clamp(1, 4);
+    if workers <= 1 {
+        jp2lam::DecodeConcurrency::Serial
+    } else {
+        jp2lam::DecodeConcurrency::Budgeted(workers)
     }
 }
 
@@ -308,6 +329,15 @@ impl PageSource for ImageFolderPageSource {
     }
 
     async fn load_page(&self, page_index: usize) -> Result<SourcePage> {
+        self.load_page_cancellable(page_index, exprim::CancellationToken::new())
+            .await
+    }
+
+    async fn load_page_cancellable(
+        &self,
+        page_index: usize,
+        cancellation: exprim::CancellationToken,
+    ) -> Result<SourcePage> {
         let path = self
             .files
             .get(page_index)
@@ -315,11 +345,27 @@ impl PageSource for ImageFolderPageSource {
             .ok_or_else(|| anyhow!("Image page index {} out of bounds", page_index))?;
 
         let decode_path = path.clone();
-        let mut image =
-            crate::runtime_stats::spawn_blocking(move || decode_folder_image(&decode_path))
-                .await
-                .map_err(|e| anyhow!("Image decode task panicked: {}", e))??;
-        let (width, height) = image.dimensions();
+        let target_height = self.target_height;
+        let target_width = self.target_width;
+        #[cfg(feature = "jp2-lam")]
+        let jp2_pool = Arc::clone(&self.jp2_pool);
+        #[cfg(feature = "jp2-lam")]
+        let jp2_concurrency = jp2_decode_concurrency_for_source(self.concurrency);
+        let (mut image, native_width, native_height) =
+            crate::runtime_stats::spawn_blocking(move || {
+                decode_folder_image_for_target(
+                    &decode_path,
+                    target_width,
+                    Some(target_height),
+                    #[cfg(feature = "jp2-lam")]
+                    jp2_concurrency,
+                    #[cfg(feature = "jp2-lam")]
+                    Some(jp2_pool),
+                    Some(&cancellation),
+                )
+            })
+            .await
+            .map_err(|e| anyhow!("Image decode task panicked: {}", e))??;
         maybe_dump_folder_source_image("decoded", page_index, &image)?;
         image = normalize_folder_image_to_target(
             image,
@@ -331,8 +377,8 @@ impl PageSource for ImageFolderPageSource {
 
         Ok(SourcePage {
             image,
-            original_width_pts: width as f32,
-            original_height_pts: height as f32,
+            original_width_pts: native_width as f32,
+            original_height_pts: native_height as f32,
         })
     }
 }
@@ -357,17 +403,43 @@ impl PageSource for ZipImagePageSource {
     }
 
     async fn load_page(&self, page_index: usize) -> Result<SourcePage> {
+        self.load_page_cancellable(page_index, exprim::CancellationToken::new())
+            .await
+    }
+
+    async fn load_page_cancellable(
+        &self,
+        page_index: usize,
+        cancellation: exprim::CancellationToken,
+    ) -> Result<SourcePage> {
         let entry = self
             .entries
             .get(page_index)
             .cloned()
             .ok_or_else(|| anyhow!("ZIP image page index {} out of bounds", page_index))?;
         let zip_path = self.zip_path.clone();
-        let mut image =
-            crate::runtime_stats::spawn_blocking(move || decode_zip_image(&zip_path, &entry))
-                .await
-                .map_err(|e| anyhow!("ZIP image decode task panicked: {}", e))??;
-        let (width, height) = image.dimensions();
+        let target_height = self.target_height;
+        let target_width = self.target_width;
+        #[cfg(feature = "jp2-lam")]
+        let jp2_pool = Arc::clone(&self.jp2_pool);
+        #[cfg(feature = "jp2-lam")]
+        let jp2_concurrency = jp2_decode_concurrency_for_source(self.concurrency);
+        let (mut image, native_width, native_height) =
+            crate::runtime_stats::spawn_blocking(move || {
+                decode_zip_image_for_target(
+                    &zip_path,
+                    &entry,
+                    target_width,
+                    Some(target_height),
+                    #[cfg(feature = "jp2-lam")]
+                    jp2_concurrency,
+                    #[cfg(feature = "jp2-lam")]
+                    Some(jp2_pool),
+                    Some(&cancellation),
+                )
+            })
+            .await
+            .map_err(|e| anyhow!("ZIP image decode task panicked: {}", e))??;
         image = normalize_folder_image_to_target(
             image,
             self.target_height,
@@ -377,8 +449,8 @@ impl PageSource for ZipImagePageSource {
 
         Ok(SourcePage {
             image,
-            original_width_pts: width as f32,
-            original_height_pts: height as f32,
+            original_width_pts: native_width as f32,
+            original_height_pts: native_height as f32,
         })
     }
 }
@@ -773,7 +845,17 @@ fn collect_supported_images_recursive(folder: &Path, all_files: &mut Vec<PathBuf
     Ok(())
 }
 
-fn decode_folder_image(image_path: &Path) -> Result<RgbImage> {
+fn decode_folder_image_for_target(
+    image_path: &Path,
+    target_width: Option<u32>,
+    target_height: Option<u32>,
+    #[cfg(feature = "jp2-lam")] jp2_concurrency: jp2lam::DecodeConcurrency,
+    #[cfg(feature = "jp2-lam")] jp2_pool: Option<Arc<jp2lam::Jp2BufferPool>>,
+    cancellation: Option<&exprim::CancellationToken>,
+) -> Result<(RgbImage, u32, u32)> {
+    if cancellation.is_some_and(exprim::CancellationToken::is_cancelled) {
+        return Err(anyhow!("Image decode cancelled"));
+    }
     let is_jp2 = image_path
         .extension()
         .and_then(|e| e.to_str())
@@ -785,32 +867,62 @@ fn decode_folder_image(image_path: &Path) -> Result<RgbImage> {
         {
             let bytes = std::fs::read(image_path)
                 .with_context(|| format!("Failed to read JP2: {}", image_path.display()))?;
-            let (width, height, rgb_data) = crate::encoding::jp2::decode_jp2_bytes(&bytes)
-                .map_err(|e| {
+            let is_cancelled = || cancellation.is_some_and(exprim::CancellationToken::is_cancelled);
+            let decoded = crate::encoding::jp2::decode_jp2_for_target(
+                &bytes,
+                target_width,
+                target_height,
+                jp2_concurrency,
+                jp2_pool,
+                cancellation.map(|_| &is_cancelled as &(dyn Fn() -> bool + Sync)),
+            )
+            .map_err(|e| {
+                anyhow!(
+                    "JP2 cannot be decoded, job aborted: {} - {}",
+                    image_path.display(),
+                    e
+                )
+            })?;
+            let image =
+                RgbImage::from_raw(decoded.width, decoded.height, decoded.rgb).ok_or_else(|| {
                     anyhow!(
-                        "JP2 cannot be decoded, job aborted: {} - {}",
-                        image_path.display(),
-                        e
+                        "JP2 cannot be decoded, job aborted: {} - invalid image dimensions or buffer",
+                        image_path.display()
                     )
                 })?;
-            return RgbImage::from_raw(width, height, rgb_data).ok_or_else(|| {
-                anyhow!(
-                    "JP2 cannot be decoded, job aborted: {} - invalid image dimensions or buffer",
-                    image_path.display()
-                )
-            });
+            return Ok((image, decoded.native_width, decoded.native_height));
         }
         #[cfg(not(feature = "jp2-lam"))]
-        return Err(anyhow!(
-            "JP2 support not compiled in (enable jp2-lam feature): {}",
-            image_path.display()
-        ));
+        {
+            let _ = (target_width, target_height);
+            return Err(anyhow!(
+                "JP2 support not compiled in (enable jp2-lam feature): {}",
+                image_path.display()
+            ));
+        }
     }
 
+    let _ = (target_width, target_height);
     let dynamic = image::open(image_path)
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("Failed to open image: {}", image_path.display()))?;
-    Ok(dynamic.to_rgb8())
+    let rgb = dynamic.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    Ok((rgb, w, h))
+}
+
+fn decode_folder_image(image_path: &Path) -> Result<RgbImage> {
+    let (image, _, _) = decode_folder_image_for_target(
+        image_path,
+        None,
+        None,
+        #[cfg(feature = "jp2-lam")]
+        jp2_decode_concurrency_for_source(1),
+        #[cfg(feature = "jp2-lam")]
+        None,
+        None,
+    )?;
+    Ok(image)
 }
 
 const MAX_ZIP_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
@@ -913,10 +1025,46 @@ fn file_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     jp2_header_dimensions(&prefix)
 }
 
-fn decode_zip_image(zip_path: &Path, selected: &ZipImageEntry) -> Result<RgbImage> {
+fn decode_zip_image_for_target(
+    zip_path: &Path,
+    selected: &ZipImageEntry,
+    target_width: Option<u32>,
+    target_height: Option<u32>,
+    #[cfg(feature = "jp2-lam")] jp2_concurrency: jp2lam::DecodeConcurrency,
+    #[cfg(feature = "jp2-lam")] jp2_pool: Option<Arc<jp2lam::Jp2BufferPool>>,
+    cancellation: Option<&exprim::CancellationToken>,
+) -> Result<(RgbImage, u32, u32)> {
+    if cancellation.is_some_and(exprim::CancellationToken::is_cancelled) {
+        return Err(anyhow!("ZIP image decode cancelled"));
+    }
     let bytes = read_zip_entry(zip_path, selected)?;
-    decode_image_bytes(Path::new(&selected.name), &bytes)
-        .with_context(|| format!("Failed to decode ZIP image: {}", selected.name))
+    decode_image_bytes_for_target(
+        Path::new(&selected.name),
+        &bytes,
+        target_width,
+        target_height,
+        #[cfg(feature = "jp2-lam")]
+        jp2_concurrency,
+        #[cfg(feature = "jp2-lam")]
+        jp2_pool,
+        cancellation,
+    )
+    .with_context(|| format!("Failed to decode ZIP image: {}", selected.name))
+}
+
+fn decode_zip_image(zip_path: &Path, selected: &ZipImageEntry) -> Result<RgbImage> {
+    let (image, _, _) = decode_zip_image_for_target(
+        zip_path,
+        selected,
+        None,
+        None,
+        #[cfg(feature = "jp2-lam")]
+        jp2_decode_concurrency_for_source(1),
+        #[cfg(feature = "jp2-lam")]
+        None,
+        None,
+    )?;
+    Ok(image)
 }
 
 fn read_zip_entry(zip_path: &Path, selected: &ZipImageEntry) -> Result<Vec<u8>> {
@@ -954,7 +1102,15 @@ fn read_zip_entry(zip_path: &Path, selected: &ZipImageEntry) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-fn decode_image_bytes(name: &Path, bytes: &[u8]) -> Result<RgbImage> {
+fn decode_image_bytes_for_target(
+    name: &Path,
+    bytes: &[u8],
+    target_width: Option<u32>,
+    target_height: Option<u32>,
+    #[cfg(feature = "jp2-lam")] jp2_concurrency: jp2lam::DecodeConcurrency,
+    #[cfg(feature = "jp2-lam")] jp2_pool: Option<Arc<jp2lam::Jp2BufferPool>>,
+    cancellation: Option<&exprim::CancellationToken>,
+) -> Result<(RgbImage, u32, u32)> {
     let is_jp2 = name
         .extension()
         .and_then(|e| e.to_str())
@@ -962,19 +1118,34 @@ fn decode_image_bytes(name: &Path, bytes: &[u8]) -> Result<RgbImage> {
     if is_jp2 {
         #[cfg(feature = "jp2-lam")]
         {
-            let (width, height, rgb_data) = crate::encoding::jp2::decode_jp2_bytes(bytes)
-                .map_err(|e| anyhow!("JP2 cannot be decoded: {e}"))?;
-            return RgbImage::from_raw(width, height, rgb_data)
-                .ok_or_else(|| anyhow!("JP2 decoder returned an invalid RGB buffer"));
+            let is_cancelled = || cancellation.is_some_and(exprim::CancellationToken::is_cancelled);
+            let decoded = crate::encoding::jp2::decode_jp2_for_target(
+                bytes,
+                target_width,
+                target_height,
+                jp2_concurrency,
+                jp2_pool,
+                cancellation.map(|_| &is_cancelled as &(dyn Fn() -> bool + Sync)),
+            )
+            .map_err(|e| anyhow!("JP2 cannot be decoded: {e}"))?;
+            let image = RgbImage::from_raw(decoded.width, decoded.height, decoded.rgb)
+                .ok_or_else(|| anyhow!("JP2 decoder returned an invalid RGB buffer"))?;
+            return Ok((image, decoded.native_width, decoded.native_height));
         }
         #[cfg(not(feature = "jp2-lam"))]
-        return Err(anyhow!(
-            "JP2 support not compiled in (enable jp2-lam feature)"
-        ));
+        {
+            let _ = (target_width, target_height, cancellation);
+            return Err(anyhow!(
+                "JP2 support not compiled in (enable jp2-lam feature)"
+            ));
+        }
     }
-    image::load_from_memory(bytes)
+    let _ = (target_width, target_height, cancellation);
+    let rgb = image::load_from_memory(bytes)
         .map_err(anyhow::Error::msg)
-        .map(|image| image.to_rgb8())
+        .map(|image| image.to_rgb8())?;
+    let (w, h) = rgb.dimensions();
+    Ok((rgb, w, h))
 }
 
 fn select_primary_zip_image_set(entries: Vec<ZipImageEntry>) -> Vec<ZipImageEntry> {
@@ -1066,6 +1237,26 @@ impl PdfPhotos {
             RenderSession::open(pdf_bytes, None)
                 .map_err(|error| anyhow!("Failed to read PDF document: {error}"))?,
         );
+        Self::from_session(document, page_range, render_height)
+    }
+
+    pub fn open_path(
+        path: impl AsRef<Path>,
+        page_range: Option<&crate::pipeline::config::PageRange>,
+        render_height: u32,
+    ) -> Result<Self> {
+        let document = Arc::new(
+            RenderSession::open_path(path, None)
+                .map_err(|error| anyhow!("Failed to read PDF document: {error}"))?,
+        );
+        Self::from_session(document, page_range, render_height)
+    }
+
+    fn from_session(
+        document: Arc<RenderSession>,
+        page_range: Option<&crate::pipeline::config::PageRange>,
+        render_height: u32,
+    ) -> Result<Self> {
         let mut raster_cfg = PdfRasterConfig::default();
         raster_cfg.render_forms = false;
         let renderer = PdfRenderer::from_session(document, raster_cfg);

@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
-use jbig2enc_rust::jbig2cc::{BBox, analyze_page};
-use jbig2enc_rust::jbig2comparator::Comparator;
-use jbig2enc_rust::jbig2sym::BitImage;
+use jbig2enc_rust::encode::comparator::Comparator;
+use jbig2enc_rust::encode::sym::BitImage;
+use jbig2enc_rust::{BBox, analyze_page};
 use lege_pdf_write::font::{EmbeddedFont, ToUnicode, to_unicode_cmap};
 use rayon::prelude::*;
 

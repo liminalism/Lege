@@ -197,14 +197,12 @@ pub fn run_flattened_pdf_mode_with_config(
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let pdf_bytes = crate::pipeline::config::read_pdf_file(&pdf_path)
-        .with_context(|| format!("Failed to read input PDF: {}", pdf_path.display()))?;
     let render_height = pipeline_config
         .source_render_height()
         .max(FLATTEN_PDF_RENDER_HEIGHT);
     let photos: Arc<dyn crate::pipeline::source::PhotoSet> =
-        Arc::new(crate::pipeline::source::PdfPhotos::open(
-            pdf_bytes,
+        Arc::new(crate::pipeline::source::PdfPhotos::open_path(
+            &pdf_path,
             pipeline_config.page_range(),
             render_height,
         )?);
@@ -415,12 +413,10 @@ pub async fn run_pdf_layout_crop_debug(
         }
     );
 
-    let pdf_bytes_vec = std::fs::read(&pdf_path)
-        .with_context(|| format!("Failed to read PDF: {}", pdf_path.display()))?;
-    let pdf_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(pdf_bytes_vec.into_boxed_slice());
     let mut raster_cfg = PdfRasterConfig::default();
     raster_cfg.render_forms = false;
-    let renderer = PdfRenderer::new_from_bytes(pdf_bytes, raster_cfg)?;
+    let renderer = PdfRenderer::new_from_path(&pdf_path, raster_cfg)
+        .with_context(|| format!("Failed to open PDF: {}", pdf_path.display()))?;
     let total_pages = renderer.page_count() as usize;
 
     let mut pipeline_config = PipelineConfig::default();
@@ -665,12 +661,10 @@ pub fn run_pdf_to_images_mode(
         }
     );
 
-    let pdf_bytes_vec = std::fs::read(&pdf_path)
-        .with_context(|| format!("Failed to read PDF: {}", pdf_path.display()))?;
-    let pdf_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(pdf_bytes_vec.into_boxed_slice());
     let mut raster_cfg = PdfRasterConfig::default();
     raster_cfg.render_forms = false;
-    let renderer = PdfRenderer::new_from_bytes(pdf_bytes, raster_cfg)?;
+    let renderer = PdfRenderer::new_from_path(&pdf_path, raster_cfg)
+        .with_context(|| format!("Failed to open PDF: {}", pdf_path.display()))?;
     let total_pages = renderer.page_count() as usize;
 
     let pages_to_render: Vec<usize> = if let Some(range_str) = page_range {

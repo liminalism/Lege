@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use anyhow::{Result, anyhow};
-use jbig2enc_rust::jbig2cc::{BBox, analyze_page};
-use jbig2enc_rust::jbig2sym::{BitImage, binary_pixels_to_bitimage};
+use jbig2enc_rust::encode::sym::BitImage;
+use jbig2enc_rust::{BBox, analyze_page};
 
 const MIN_LAYOUT_COMPONENTS: usize = 40;
 // Smaller median component (at 2400 px) is hatching, screening or noise; its rows would rotate a non-text page.
@@ -223,11 +223,8 @@ pub fn page_bitmap(pixels: &[u8], width: usize, height: usize) -> Result<BitImag
             expected
         ));
     }
-    let logical: Vec<u8> = pixels[..expected]
-        .iter()
-        .map(|&v| u8::from(v <= 128))
-        .collect();
-    binary_pixels_to_bitimage(&logical, width, height).map_err(|e| anyhow!("{e}"))
+    BitImage::from_byte_rows(width, height, width, &pixels[..expected], |v| v <= 128)
+        .map_err(|e| anyhow!("{e}"))
 }
 
 pub fn detect_frame_of_pixels(pixels: &[u8], width: usize, height: usize, dpi: i32) -> PageFrame {

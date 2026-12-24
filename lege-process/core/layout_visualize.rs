@@ -5,7 +5,6 @@ use crate::{debug_println, info_println};
 use anyhow::{Context, Result, anyhow};
 use image::{RgbImage, Rgba, RgbaImage};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 const CLASS_COLORS: &[Rgba<u8>] = &[
     Rgba([255, 107, 107, 255]),
@@ -471,12 +470,10 @@ pub fn run_layout_visualize_mode(
     info_println!("  Output: {}", output_dir.display());
     info_println!("  Target height: {}px", target_height);
 
-    let pdf_bytes_vec = std::fs::read(&pdf_path)
-        .with_context(|| format!("Failed to read PDF: {}", pdf_path.display()))?;
-    let pdf_bytes: Arc<[u8]> = Arc::from(pdf_bytes_vec.into_boxed_slice());
     let mut raster_cfg = PdfRasterConfig::default();
     raster_cfg.render_forms = false;
-    let renderer = PdfRenderer::new_from_bytes(pdf_bytes, raster_cfg)?;
+    let renderer = PdfRenderer::new_from_path(&pdf_path, raster_cfg)
+        .with_context(|| format!("Failed to open PDF: {}", pdf_path.display()))?;
     let total_pages = renderer.page_count() as usize;
 
     let pages_to_render: Vec<usize> = if let Some(range_str) = page_range {

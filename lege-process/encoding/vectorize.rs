@@ -3,7 +3,7 @@
 //! rasterized back over the bitmap; on failure the caller keeps the staircase, so a bad fit costs
 //! bytes, never fidelity.
 
-use jbig2enc_rust::jbig2sym::BitImage;
+use jbig2enc_rust::encode::sym::BitImage;
 
 use crate::encoding::glyphfont::{UNITS_PER_PIXEL, trace_pixel_loops};
 use crate::truetype_writer::OutlinePoint;

@@ -1,7 +1,7 @@
 //! Two aligned glyph bitmaps share one frame of u64 rows (bit x = pixel x, LSB first, one pixel of
 //! padding all round), so every gate measure is a few word operations and a popcount per row.
 
-use jbig2enc_rust::jbig2sym::BitImage;
+use jbig2enc_rust::encode::sym::BitImage;
 
 pub struct BitRows {
     pub words: usize,

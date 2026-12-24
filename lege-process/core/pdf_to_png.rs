@@ -2,7 +2,6 @@ use crate::pagerender::prelude::{PdfRenderer, RasterConfig as PdfRasterConfig};
 use crate::{debug_println, error_println, info_println};
 use anyhow::{Context, Result, anyhow};
 use image::RgbImage;
-use std::sync::Arc;
 
 pub fn run_pdf_to_png_mode(
     pdf_path: std::path::PathBuf,
@@ -32,12 +31,10 @@ pub fn run_pdf_to_png_mode(
     info_println!("Output folder: {}", output_dir.display());
     info_println!("Target height: {}px", target_height);
 
-    let pdf_bytes_vec = fs::read(&pdf_path)
-        .with_context(|| format!("Failed to read PDF: {}", pdf_path.display()))?;
-    let pdf_bytes: Arc<[u8]> = Arc::from(pdf_bytes_vec.into_boxed_slice());
     let mut raster_cfg = PdfRasterConfig::default();
     raster_cfg.render_forms = false;
-    let renderer = PdfRenderer::new_from_bytes(pdf_bytes, raster_cfg)?;
+    let renderer = PdfRenderer::new_from_path(&pdf_path, raster_cfg)
+        .with_context(|| format!("Failed to open PDF: {}", pdf_path.display()))?;
     let total_pages = renderer.page_count() as usize;
 
     let pages_to_render = if let Some(range_str) = page_range {
@@ -243,12 +240,10 @@ pub fn run_pdf_to_jp2_debug_mode(
     info_println!("Output folder: {}", output_dir.display());
     info_println!("Target height: {}px", target_height);
 
-    let pdf_bytes_vec = fs::read(&pdf_path)
-        .with_context(|| format!("Failed to read PDF: {}", pdf_path.display()))?;
-    let pdf_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(pdf_bytes_vec.into_boxed_slice());
     let mut raster_cfg = crate::pagerender::prelude::RasterConfig::default();
     raster_cfg.render_forms = false;
-    let renderer = crate::pagerender::prelude::PdfRenderer::new_from_bytes(pdf_bytes, raster_cfg)?;
+    let renderer = crate::pagerender::prelude::PdfRenderer::new_from_path(&pdf_path, raster_cfg)
+        .with_context(|| format!("Failed to open PDF: {}", pdf_path.display()))?;
     let total_pages = renderer.page_count() as usize;
 
     let pages_to_render = if let Some(range_str) = page_range {

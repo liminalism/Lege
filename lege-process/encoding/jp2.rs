@@ -278,9 +278,9 @@ pub fn encode_display(
 }
 
 pub fn jp2_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
-    let meta = jp2lam::inspect_jp2(bytes)
-        .map_err(|e| EncodingError::EncoderError(format!("JP2 inspect: {e}")))?;
-    Ok((meta.width, meta.height))
+    let prepared = jp2lam::prepare_jp2(bytes, &jp2lam::DecodeLimits::default())
+        .map_err(|e| map_jp2_decode_error("JP2 inspect", e))?;
+    Ok((prepared.width(), prepared.height()))
 }
 
 pub fn encode_rgb(data: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>> {
@@ -459,7 +459,8 @@ pub fn encode_to_target_size(
         let options = jp2lam::EncodeOptions {
             rate_control: Some(jp2lam::RateControl::TargetBytes(target_bytes as u64)),
             format: jp2lam::OutputFormat::Jp2,
-            profile: jp2lam::ContentProfile::General,
+            profile: jp2lam::ContentProfile::Photo,
+            tile_policy: jp2lam::TilePolicy::Auto,
             ..jp2lam::EncodeOptions::default()
         };
         jp2lam::encode_view(view, &options)
@@ -470,7 +471,7 @@ pub fn encode_to_target_size(
 }
 
 fn encode_view(view: &jp2lam::ImageView<'_>, quality: u8) -> Result<Vec<u8>> {
-    encode_view_with_profile(view, quality, jp2lam::ContentProfile::General)
+    encode_view_with_profile(view, quality, jp2lam::ContentProfile::Photo)
 }
 
 // Below 50 the output is visibly artifacted: unacceptable anywhere in the program.
@@ -654,11 +655,184 @@ fn jp2_image_to_rgb(img: jp2lam::Image) -> crate::encoding::Result<(u32, u32, Ve
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct DecodedJp2Page {
+    pub width: u32,
+    pub height: u32,
+    pub native_width: u32,
+    pub native_height: u32,
+    pub rgb: Vec<u8>,
+}
+
+fn map_jp2_decode_error(prefix: &str, err: jp2lam::Jp2LamError) -> EncodingError {
+    if err.is_limit_exceeded() {
+        EncodingError::EncoderError(format!("{prefix} limit exceeded: {err}"))
+    } else if err.is_cancelled() {
+        EncodingError::EncoderError(format!("{prefix} cancelled"))
+    } else {
+        EncodingError::EncoderError(format!("{prefix}: {err}"))
+    }
+}
+
+fn default_jp2_decode_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|threads| threads.get().clamp(1, 4))
+        .unwrap_or(1)
+}
+
+fn packed_raster_to_rgb(
+    raster: jp2lam::DecodedRaster,
+) -> crate::encoding::Result<(u32, u32, Vec<u8>)> {
+    let width = raster.width as usize;
+    let height = raster.height as usize;
+    match raster.format {
+        jp2lam::DecodeOutputFormat::Rgb8 => {
+            let row_bytes = width.checked_mul(3).ok_or_else(|| {
+                EncodingError::EncoderError("JP2 decoded RGB row width overflow".into())
+            })?;
+            let total_bytes = row_bytes.checked_mul(height).ok_or_else(|| {
+                EncodingError::EncoderError("JP2 decoded RGB buffer size overflow".into())
+            })?;
+            if raster.stride == row_bytes && raster.data.len() == total_bytes {
+                return Ok((raster.width, raster.height, raster.data));
+            }
+            let mut compact = Vec::with_capacity(total_bytes);
+            for row in 0..height {
+                let start = row.saturating_mul(raster.stride);
+                let end = start.saturating_add(row_bytes);
+                let slice = raster.data.get(start..end).ok_or_else(|| {
+                    EncodingError::EncoderError("JP2 decoded RGB row was truncated".into())
+                })?;
+                compact.extend_from_slice(slice);
+            }
+            Ok((raster.width, raster.height, compact))
+        }
+        jp2lam::DecodeOutputFormat::Gray8 => {
+            let total_bytes = width
+                .checked_mul(height)
+                .and_then(|px| px.checked_mul(3))
+                .ok_or_else(|| {
+                    EncodingError::EncoderError("JP2 decoded Gray->RGB buffer size overflow".into())
+                })?;
+            let mut rgb = Vec::with_capacity(total_bytes);
+            for row in 0..height {
+                let start = row.saturating_mul(raster.stride);
+                let end = start.saturating_add(width);
+                let slice = raster.data.get(start..end).ok_or_else(|| {
+                    EncodingError::EncoderError("JP2 decoded gray row was truncated".into())
+                })?;
+                for &v in slice {
+                    rgb.extend_from_slice(&[v, v, v]);
+                }
+            }
+            Ok((raster.width, raster.height, rgb))
+        }
+        other => Err(EncodingError::EncoderError(format!(
+            "JP2 decoder returned unexpected packed format {other:?}"
+        ))),
+    }
+}
+
+fn decode_prepared_rgb(
+    decoder: &mut jp2lam::Jp2Decoder,
+    prepared: &jp2lam::PreparedJp2<'_>,
+    resolution: jp2lam::DecodeResolution,
+    concurrency: jp2lam::DecodeConcurrency,
+    limits: jp2lam::DecodeLimits,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    prefix: &str,
+) -> crate::encoding::Result<(u32, u32, Vec<u8>)> {
+    let output = match prepared.colorspace() {
+        jp2lam::ColorSpace::Gray => jp2lam::DecodeOutputFormat::Gray8,
+        jp2lam::ColorSpace::Srgb | jp2lam::ColorSpace::Rgb | jp2lam::ColorSpace::YCbCr => {
+            jp2lam::DecodeOutputFormat::Rgb8
+        }
+        _ => jp2lam::DecodeOutputFormat::NativePlanarI32,
+    };
+    let request = jp2lam::DecodeRequest {
+        resolution,
+        output,
+        region: None,
+        concurrency,
+        ignore_container_palette: false,
+        limits,
+    };
+    let result = match cancel {
+        Some(is_cancelled) => decoder.decode_prepared_cancellable(prepared, &request, is_cancelled),
+        None => decoder.decode_prepared(prepared, &request),
+    }
+    .map_err(|e| map_jp2_decode_error(prefix, e))?;
+
+    match result {
+        jp2lam::DecodeResult::Raster(raster) => packed_raster_to_rgb(raster),
+        jp2lam::DecodeResult::Native(img) => jp2_image_to_rgb(img),
+    }
+}
+
+pub fn decode_jp2_for_target(
+    bytes: &[u8],
+    target_width: Option<u32>,
+    target_height: Option<u32>,
+    concurrency: jp2lam::DecodeConcurrency,
+    pool: Option<std::sync::Arc<jp2lam::Jp2BufferPool>>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> crate::encoding::Result<DecodedJp2Page> {
+    let limits = jp2lam::DecodeLimits::default();
+    let prepared =
+        jp2lam::prepare_jp2(bytes, &limits).map_err(|e| map_jp2_decode_error("JP2 decode", e))?;
+    let native_width = prepared.width();
+    let native_height = prepared.height();
+    let resolution = match target_height.filter(|&h| h > 0) {
+        Some(th) => {
+            let tw = target_width.filter(|&w| w > 0).unwrap_or_else(|| {
+                ((f64::from(th) * f64::from(native_width) / f64::from(native_height.max(1))).round()
+                    as u32)
+                    .max(1)
+            });
+            // Keep at least 1.5x oversampling so Lanczos3 downscaling stays sharp while skipping
+            // unused finest wavelet resolutions on very large scans.
+            jp2lam::DecodeResolution::AtLeast {
+                width: tw,
+                height: th,
+                quality_margin: 1.5,
+            }
+        }
+        None => jp2lam::DecodeResolution::Full,
+    };
+    let mut decoder = match pool {
+        Some(pool) => jp2lam::Jp2Decoder::with_buffer_pool(pool),
+        None => jp2lam::Jp2Decoder::with_buffer_pool(std::sync::Arc::new(
+            jp2lam::Jp2BufferPool::disabled(),
+        )),
+    };
+    let (width, height, rgb) = decode_prepared_rgb(
+        &mut decoder,
+        &prepared,
+        resolution,
+        concurrency,
+        limits,
+        cancel,
+        "JP2 decode",
+    )?;
+    Ok(DecodedJp2Page {
+        width,
+        height,
+        native_width,
+        native_height,
+        rgb,
+    })
+}
+
 pub fn decode_jp2_bytes(bytes: &[u8]) -> crate::encoding::Result<(u32, u32, Vec<u8>)> {
-    let img = jp2lam::BatchDecoder::new()
-        .decode_one(bytes)
-        .map_err(|e| crate::encoding::EncodingError::EncoderError(format!("JP2 decode: {e}")))?;
-    jp2_image_to_rgb(img)
+    let decoded = decode_jp2_for_target(
+        bytes,
+        None,
+        None,
+        jp2lam::DecodeConcurrency::Budgeted(default_jp2_decode_workers()),
+        None,
+        None,
+    )?;
+    Ok((decoded.width, decoded.height, decoded.rgb))
 }
 
 pub struct Jp2BatchEncoder {
@@ -669,7 +843,7 @@ pub struct Jp2BatchEncoder {
 impl Jp2BatchEncoder {
     pub fn new(quality: u8) -> Self {
         Self {
-            options: preset_options(quality, jp2lam::ContentProfile::General),
+            options: preset_options(quality, jp2lam::ContentProfile::Photo),
             profile: None,
         }
     }
@@ -700,21 +874,52 @@ impl Jp2BatchEncoder {
 }
 
 pub struct Jp2BatchDecoder {
-    inner: jp2lam::BatchDecoder,
+    inner: jp2lam::Jp2Decoder,
+    profile: Option<(u32, u32, jp2lam::ColorSpace)>,
+}
+
+impl Default for Jp2BatchDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Jp2BatchDecoder {
     pub fn new() -> Self {
         Self {
-            inner: jp2lam::BatchDecoder::new(),
+            inner: jp2lam::Jp2Decoder::new(),
+            profile: None,
         }
     }
 
+    pub fn release_idle_memory(&mut self) {
+        self.inner.release_idle_memory();
+    }
+
     pub fn decode_one(&mut self, bytes: &[u8]) -> crate::encoding::Result<(u32, u32, Vec<u8>)> {
-        let img = self.inner.decode_one(bytes).map_err(|e| {
-            crate::encoding::EncodingError::EncoderError(format!("JP2 batch decode: {e}"))
-        })?;
-        jp2_image_to_rgb(img)
+        let limits = jp2lam::DecodeLimits::default();
+        let prepared = jp2lam::prepare_jp2(bytes, &limits)
+            .map_err(|e| map_jp2_decode_error("JP2 batch decode", e))?;
+        let current = (prepared.width(), prepared.height(), prepared.colorspace());
+        if let Some(expected) = self.profile
+            && expected != current
+        {
+            return Err(EncodingError::InvalidInput(format!(
+                "JP2 batch item profile mismatch: expected {}x{} ({:?}), found {}x{} ({:?})",
+                expected.0, expected.1, expected.2, current.0, current.1, current.2
+            )));
+        }
+        let decoded = decode_prepared_rgb(
+            &mut self.inner,
+            &prepared,
+            jp2lam::DecodeResolution::Full,
+            jp2lam::DecodeConcurrency::Budgeted(default_jp2_decode_workers()),
+            limits,
+            None,
+            "JP2 batch decode",
+        )?;
+        self.profile = Some(current);
+        Ok(decoded)
     }
 }
 
@@ -929,6 +1134,40 @@ mod tests {
             validate_input(&[], 0, 1, 1),
             Err(EncodingError::InvalidDimensions { .. })
         ));
+    }
+
+    #[test]
+    fn packed_decode_roundtrips_gray_and_target_reduction() {
+        let (w, h) = (256u32, 256u32);
+        let gray: Vec<u8> = (0..(w * h) as usize)
+            .map(|i| ((i % 256) as u8).wrapping_add((i / 256) as u8))
+            .collect();
+        let encoded = encode_gray(&gray, w, h, 80).expect("encode gray");
+        let (dw, dh, rgb) = decode_jp2_bytes(&encoded).expect("decode gray");
+        assert_eq!((dw, dh), (w, h));
+        assert_eq!(rgb.len(), (w * h * 3) as usize);
+        for px in rgb.chunks_exact(3) {
+            assert_eq!(px[0], px[1]);
+            assert_eq!(px[1], px[2]);
+        }
+
+        let pool = std::sync::Arc::new(jp2lam::Jp2BufferPool::default());
+        let reduced = decode_jp2_for_target(
+            &encoded,
+            Some(64),
+            Some(64),
+            jp2lam::DecodeConcurrency::Serial,
+            Some(pool),
+            None,
+        )
+        .expect("reduced decode");
+        assert_eq!((reduced.native_width, reduced.native_height), (w, h));
+        assert!(reduced.width >= 64 && reduced.height >= 64);
+        assert!(reduced.width <= w && reduced.height <= h);
+        assert_eq!(
+            reduced.rgb.len(),
+            (reduced.width * reduced.height * 3) as usize
+        );
     }
 }
 
