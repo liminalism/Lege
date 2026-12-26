@@ -1,5 +1,12 @@
 # Agent protocol
 
+## Verification
+
+For page changes, check the output plan first, then reopen the exported file.
+In Preserve mode, compare passed-through JBIG2 mask bytes separately from
+decoded background colour. Check OCR text when enabled and exercise each
+affected PDF or DjVu writer.
+
 ## Project knowledge (AKR)
 
 Durable project knowledge lives in `.akr/` as typed records, not in Markdown.

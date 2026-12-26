@@ -1,5 +1,11 @@
 # Agent protocol
 
+## Verification
+
+With no findings, pending checks still mean `Inconclusive`. Test the same
+report with and without pending sections through the audit command. Reserve
+`NoReviewIndicatorFound` for a complete audit with no indicators.
+
 ## Project knowledge (AKR)
 
 Durable project knowledge lives in `.akr/` as typed records, not in Markdown.
