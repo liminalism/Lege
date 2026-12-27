@@ -7,7 +7,7 @@
 
 What should not be trusted without re-checking: records the build flagged `stale` or `at_risk`. Neither flag means a record is wrong (D-003); both mean look at it. This view is generated on every successful build, including one that exits 0 with a long queue (D-024). An empty file on an active project is more often a sign the `watches` globs are wrong than a sign the knowledge is perfect.
 
-## Stale (42)
+## Stale (44)
 
 ### JPX decode headroom 2 -> 1: MRC scan pages 2.6x faster at 144 DPI, agreement unchanged
 
@@ -261,7 +261,19 @@ What should not be trusted without re-checking: records the build flagged `stale
 
 **Cause** — `watches "lege-process/models/layout-rfdetr-s.onnx"` was matched by `ae88990d`, which touched `lege-process/models/layout-rfdetr-s.onnx`.
 
-## At risk (12)
+### Windows worker can recover from an access violation during GPU startup before opening the document
+
+`verified` · `@lege-ecosystem.observation.gpu-startup-worker-crash-48/1` · observation · **stale** · [Windows worker can recover from an access violation during GPU startup before opening the document](CURRENT-STATE.md#windows-worker-can-recover-from-an-access-violation-during-gpu-startup-before-opening-the-document)
+
+**Cause** — `watches "lege-process/GUI/liminalUI/src/worker_process.rs"` was matched by `c9887444`, which touched `lege-process/GUI/liminalUI/src/worker_process.rs`.
+
+### TileNet at 0.50 reproduces heavy text before generic JBIG2 encoding on three reduced scan pages
+
+`verified` · `@lege-ecosystem.observation.tilenet-ink-weight-on-reduced-scans-20261227/1` · observation · **stale** · [TileNet at 0.50 reproduces heavy text before generic JBIG2 encoding on three reduced scan pages](CURRENT-STATE.md#tilenet-at-050-reproduces-heavy-text-before-generic-jbig2-encoding-on-three-reduced-scan-pages)
+
+**Cause** — `watches "lege-gpu/src/vision/api.rs"` was matched by `c9887444`, which touched `lege-gpu/src/vision/api.rs`.
+
+## At risk (13)
 
 ### Truetyping never folds shapes that enclose different counters, and a stroke is far even when it is a hairline
 
@@ -316,6 +328,12 @@ What should not be trusted without re-checking: records the build flagged `stale
 `verified` · `@lege-ecosystem.jp2lam.lege-approxquality-is-a-fallback-and-a-background-path/1` · assessment · **depth 1** · [Lege photographs use the verified floor; ApproxQuality remains on backgrounds and on encode failure](CURRENT-STATE.md#lege-photographs-use-the-verified-floor-approxquality-remains-on-backgrounds-and-on-encode-failure)
 
 **Via** `supported_by` → `@lege-ecosystem.jp2lam.encoder-quality-controls/1` (stale: `watches "lege-codecs/jp2lam/src/plan/mod.rs"` was matched by `093e961c`, which touched `lege-codecs/jp2lam/src/plan/mod.rs`.)
+
+### Calibrate one text weight for Best and Fast binarization
+
+`proposed` · `@lege-ecosystem.work.unified-binarization-text-weight/1` · work · **depth 1** · [Calibrate one text weight for Best and Fast binarization](ACTIVE-WORK.md#calibrate-one-text-weight-for-best-and-fast-binarization)
+
+**Via** `derived_from` → `@lege-ecosystem.observation.tilenet-ink-weight-on-reduced-scans-20261227/1` (stale: `watches "lege-gpu/src/vision/api.rs"` was matched by `c9887444`, which touched `lege-gpu/src/vision/api.rs`.)
 
 ### Rasterizing truetyping's fitted glyph outlines into a JBIG2 text layer is feasible with existing pieces and would give regular glyphs at JBIG2 size
 

@@ -200,6 +200,8 @@ used arrow glyphs the bundled face lacks and rendered as missing-glyph boxes.
 
 Issue #48 reports a Windows worker ending with 0xc0000005 after adapter enumeration. That message precedes device selection and does not identify the failing driver or instruction. Native termination bypasses in-process Result handlers. A first status around isolated Windows GUI worker initialization permits the monitor to replay once before history or document processing. LEGE_DISABLE_GPU=1 prevents the new child entering wgpu compute initialization. Requiring a real GPU suppresses retry. Ordinary exits and later failures retain their error. A debug Windows test used subprocess exit codes, covering early recovery, later crash, ordinary failure and second crash. A four-page PDF with layout and Best requested, OCR off, processed with CPU fallback. Its bytes and four Poppler mono renders matched an independent pre-change binary with no matching adapter and CPU forced for resize and binarization. History logging was sandbox-blocked. Layout is disabled, flattening can be skipped and GPU-only OCR is not replaced. The reporter's driver fault remains unconfirmed.
 
+> **Stale** — `watches "lege-process/GUI/liminalUI/src/worker_process.rs"` was matched by `c9887444`, which touched `lege-process/GUI/liminalUI/src/worker_process.rs`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#windows-worker-can-recover-from-an-access-violation-during-gpu-startup-before-opening-the-document).
+
 ### Grayscale/MRC mode makes truetyping 3.3x smaller and cleaner on the crusades scan; the win is the MRC despeckle, not antialiasing
 
 `verified` · `@lege-ecosystem.observation.grayscale-mode-makes-truetyping-smaller-and-cleaner/2` · scope `path "lege-process/core/clean_gray.rs"`, `path "lege-process/encoding/glyphfont.rs"`
@@ -305,6 +307,8 @@ cargo package --list over the 27 lege-pdf crates (2026-11-09): all far below 10 
 `verified` · `@lege-ecosystem.observation.tilenet-ink-weight-on-reduced-scans-20261227/1` · scope `path "lege-gpu/src/vision/api.rs"`, `path "lege-process/color/binarization.rs"`, `path "lege-process/models/binarizer-tilenet.onnx"`
 
 A report of heavy text in Best prompted checking for a second algorithm. nhwc_gray_tensor_to_image makes scores above 0.5 white. process_rgb_region uses a successful TileNet mask directly. Adaptive binarization is an alternative or fallback. On three matching 1200-pixel-high pages (35, 60, 100) of a supplied scan and export, MuPDF grayscale renders with edge padding to multiples of 64 fed to the repository TileNet in ONNX Runtime 1.32 CPU produced 17.84, 17.16, 5.52 percent black at 0.50 versus 17.86, 17.16, 5.52 in the decoded generic JBIG2 pages. Black-pixel intersection over union was 0.926, 0.925, 0.981. Holding scores fixed at a 0.10 cutoff yielded 13.47, 12.98, 4.14 percent. This is a tuning lead for this sample only. Source needed in-memory PDF recovery. Original build, backend and preprocessing unknown, no WGPU parity claim.
+
+> **Stale** — `watches "lege-gpu/src/vision/api.rs"` was matched by `c9887444`, which touched `lege-gpu/src/vision/api.rs`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#tilenet-at-050-reproduces-heavy-text-before-generic-jbig2-encoding-on-three-reduced-scan-pages).
 
 ### lege-gpu runs DETR-family layout detectors: tiled GEMM, wide softmax and the RF-DETR op set
 

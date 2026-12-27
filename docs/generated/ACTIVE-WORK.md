@@ -54,7 +54,7 @@ Replace PagePress's lopdf import and merge backend with Lege's own reader and wr
 
 ### Calibrate one text weight for Best and Fast binarization
 
-`proposed` · `@lege-ecosystem.work.unified-binarization-text-weight/1`
+`proposed` · `@lege-ecosystem.work.unified-binarization-text-weight/1` · **at risk**
 
 Scope requested after heavy type on reduced scans. Offer one optional Text weight from 0 to 100 in GUI, presets and --text-weight, increasing ink. Preserve absent as legacy behavior while calibrating, distinct from explicit 50. Leave retired --threshold alone. Pass the value through BinarizationConfig, BinarizationOptions and binarize_options_for. Resolve against the executor actually used, including GPU failure and forced CPU. Keep adjustment in output mask generation, separate from margin analysis, blank handling and OCR-only segmentation. Confirm any optional CPU Sauvola model has its own calibration. No extra inference pass.
 Trial anchors at 0/50/100 are TileNet white-score cutoffs 0.05/0.10/0.18 and adaptive multipliers 0.80/0.91/1.00. Interpolate monotonically only after calibration. Fast combines ink by union, so scale both final local Sauvola and normalized Otsu thresholds. Keep k at 0.05. At 1200 px high on three matching grayscale pages, CPU ONNX Runtime and a NumPy formula reproduction gave 13.47/13.91, 12.98/13.51 and 4.14/4.30 percent black at midpoint. No production executor verification yet. Fit on diverse pages, hold out books, retain a stable setting per job and review weak print before choosing any new default.
@@ -66,3 +66,5 @@ Trial anchors at 0/50/100 are TileNet white-score cutoffs 0.05/0.10/0.18 and ada
 | `exports` | manual | **satisfied** by `@lege-ecosystem.evidence.signoff-lege-ecosystem-work-unified-binarization-text-exports/1` |
 | `mapping` | manual | **satisfied** by `@lege-ecosystem.evidence.signoff-lege-ecosystem-work-unified-binarization-text-mapping/1` |
 | `visual-match` | manual | not satisfied — no evidence |
+
+> **At risk** at depth 1 via `derived_from` → `@lege-ecosystem.observation.tilenet-ink-weight-on-reduced-scans-20261227/1` (stale: `watches "lege-gpu/src/vision/api.rs"` was matched by `c9887444`, which touched `lege-gpu/src/vision/api.rs`.). See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#calibrate-one-text-weight-for-best-and-fast-binarization).
