@@ -117,6 +117,7 @@ pub struct ProcessingOptions {
 
     pub flatten_pages: bool,
     pub fast_binarization: bool,
+    pub text_weight: Option<u8>,
     pub grayscale_mode: bool,
     pub preserve_mode: bool,
 }
@@ -366,6 +367,7 @@ impl ProcessingOptions {
     }
 
     pub fn normalize_processing_dependencies(&mut self) {
+        self.text_weight = self.text_weight.filter(|&w| w <= 100);
         match self.workflow_mode() {
             WorkflowMode::Preserve => self.set_preserve_mode(true),
             WorkflowMode::Reflow => self.set_reflow(true),
@@ -445,6 +447,21 @@ mod reflow_tests {
             let saved = serde_json::to_string(&options).unwrap();
             let restored: ProcessingOptions = serde_json::from_str(&saved).unwrap();
             assert_eq!(restored, options);
+        }
+    }
+
+    #[test]
+    fn text_weight_survives_settings_and_mode_switches() {
+        let mut options: ProcessingOptions = serde_json::from_str("{}").unwrap();
+        assert_eq!(options.text_weight, None);
+        for value in [0, 50, 100, 101] {
+            options.text_weight = Some(value);
+            options.set_text_mode(2);
+            let saved = serde_json::to_string(&options).unwrap();
+            let mut restored: ProcessingOptions = serde_json::from_str(&saved).unwrap();
+            restored.normalize_processing_dependencies();
+            restored.set_text_mode(1);
+            assert_eq!(restored.text_weight, (value <= 100).then_some(value));
         }
     }
 

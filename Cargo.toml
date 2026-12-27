@@ -34,7 +34,7 @@ members = [
 # Kept out of the workspace on purpose:
 #   lege-pdf/pdf-integrity   — nested forensic-triage workspace (own lockfile)
 #   lege-docwrite            — retained migration copy; active reader and
-#                              writer live in the sibling ../liminaldoc workspace
+#                              writer live in the sibling ../lview and ../ldoc workspace
 #   (The C ABI binding under lege-misc/bindings is a normal member above.)
 exclude = [
     "lege-pdf/pdf-integrity",

@@ -17,6 +17,7 @@ use crate::models::{
     CompressionType, DocumentItem, GeometryMode, ImageProcessingType, OcrMode, OutputFormat,
     ProcessingOptions, ResolutionPreset,
 };
+use crate::updater::{self, ApplyOutcome, UpdateCheck, UpdateInfo};
 use crate::worker_process::{
     WorkerHandle, WorkerProcessingStatus, WorkerProgressMetrics, WorkerProgressMode,
     WorkerProgressUpdate, WorkerReflowStage,
@@ -75,6 +76,17 @@ impl InputFlow {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Applying(UpdateInfo),
+    AppliedRestart,
+    Error(String),
+}
+
 enum Message {
     Inputs(u64, Vec<(PathBuf, Option<u32>, Option<bool>)>),
     InputMetadata(u64, PathBuf, Option<u32>, Option<bool>),
@@ -85,6 +97,14 @@ enum Message {
     Started(u64, Vec<backend::TrackerInfo>, StartedWorkers),
     Worker(u64, WorkerProgressUpdate),
     Finished(u64),
+    UpdateChecked {
+        manual: bool,
+        result: Result<UpdateCheck, String>,
+    },
+    UpdateApplied {
+        info: UpdateInfo,
+        result: Result<ApplyOutcome, String>,
+    },
 }
 
 struct StartedWorkers(Vec<WorkerHandle>);
@@ -165,6 +185,7 @@ struct QueueRow {
 
 pub struct Dashboard {
     pub options: ProcessingOptions,
+    dragging_weight: bool,
     queue: VecDeque<DocumentItem>,
     rows: Vec<QueueRow>,
     range: TextFieldState,
@@ -191,6 +212,8 @@ pub struct Dashboard {
     waker: Waker,
     shelf: crate::file_tiles::Shelf,
     dropped: Vec<PathBuf>,
+    update_status: UpdateStatus,
+    startup_update_checked: bool,
 }
 
 impl LegeApp {
@@ -275,6 +298,13 @@ impl PixelApp for LegeApp {
     }
     fn attach(&mut self, waker: Waker) {
         self.dashboard.waker = waker;
+        if !self.snapshot_mode
+            && !self.dashboard.startup_update_checked
+            && updater::is_updater_enabled()
+        {
+            self.dashboard.startup_update_checked = true;
+            self.dashboard.check_for_updates(false);
+        }
     }
     fn cursor_shape(&self) -> CursorShape {
         match self.dashboard.shelf.pointer {
@@ -334,8 +364,7 @@ impl PixelApp for LegeApp {
         // The shell's drag loop is modal: start it here, after the frame, never inside a paint.
         if let Some(paths) = self.dashboard.shelf.pending_drag.take() {
             let allow_move = self.dashboard.may_move(&paths);
-            if let Some(window) = liminalkit_native::shell::NativeWindow::from_raw_hwnd(self.hwnd)
-            {
+            if let Some(window) = liminalkit_native::shell::NativeWindow::from_raw_hwnd(self.hwnd) {
                 liminalkit_native::shell::drag_out(window, &paths, allow_move);
             }
             self.dashboard.forget_moved_files();
@@ -431,6 +460,9 @@ impl PixelApp for LegeApp {
             })
     }
     fn on_exit(&mut self) {
+        if !self.snapshot_mode {
+            let _ = backend::save_saved_settings(&self.dashboard.options);
+        }
         self.dashboard.cancel();
         appearance::set_theme_preview(None);
     }
@@ -458,6 +490,7 @@ impl Dashboard {
     }
 
     fn new() -> Self {
+        let _ = crate::logging::reconcile_started_entries();
         let mut options = backend::load_saved_settings()
             .ok()
             .flatten()
@@ -479,6 +512,7 @@ impl Dashboard {
             resolution: TextFieldState::with_text(resolution),
             range: TextFieldState::with_text(options.page_range.clone().unwrap_or_default()),
             options,
+            dragging_weight: false,
             queue: VecDeque::new(),
             rows: Vec::new(),
             detail: String::new(),
@@ -503,7 +537,56 @@ impl Dashboard {
             sender,
             receiver,
             waker: Waker::detached(),
+            update_status: UpdateStatus::Idle,
+            startup_update_checked: false,
         }
+    }
+    fn check_for_updates(&mut self, manual: bool) {
+        if !updater::is_updater_enabled() {
+            return;
+        }
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Applying(_)
+        ) {
+            return;
+        }
+        if manual {
+            self.update_status = UpdateStatus::Checking;
+            self.modal_error = None;
+        }
+        let tx = self.sender.clone();
+        let wake = self.waker.clone();
+        std::thread::spawn(move || {
+            let result = updater::check_for_update();
+            let _ = tx.send(Message::UpdateChecked { manual, result });
+            wake.wake();
+        });
+    }
+    fn trigger_update(&mut self, info: UpdateInfo) {
+        if !updater::is_updater_enabled() {
+            return;
+        }
+        if matches!(self.update_status, UpdateStatus::Applying(_)) {
+            return;
+        }
+        if self.running() {
+            let msg = "Wait for active processing to finish before updating.".to_string();
+            self.modal_error = Some(msg.clone());
+            self.notice(msg, 6);
+            return;
+        }
+        self.modal_error = None;
+        self.update_status = UpdateStatus::Applying(info.clone());
+        let tx = self.sender.clone();
+        let wake = self.waker.clone();
+        let options_snapshot = self.options.clone();
+        std::thread::spawn(move || {
+            let _ = backend::save_saved_settings(&options_snapshot);
+            let result = updater::apply_or_open_update(&info, false);
+            let _ = tx.send(Message::UpdateApplied { info, result });
+            wake.wake();
+        });
     }
     fn notice(&mut self, text: impl Into<String>, seconds: u64) {
         let text = text.into();
@@ -537,6 +620,7 @@ impl Dashboard {
                     }
                     self.options.output_path = Some(path);
                     self.options.output_path_is_auto = false;
+                    let _ = backend::save_saved_settings(&self.options);
                 }
                 Message::Notice(text) => self.notice(text, 8),
                 Message::ProbeStarted(id) => {
@@ -561,6 +645,40 @@ impl Dashboard {
                     }
                 }
                 Message::Finished(generation) => self.batch_finished(generation),
+                Message::UpdateChecked { manual, result } => match result {
+                    Ok(UpdateCheck::Available(info)) => {
+                        self.update_status = UpdateStatus::Available(info);
+                    }
+                    Ok(UpdateCheck::UpToDate) => {
+                        self.update_status = UpdateStatus::UpToDate;
+                    }
+                    Err(err) => {
+                        if manual {
+                            self.modal_error = Some(err.clone());
+                            self.update_status = UpdateStatus::Error(err);
+                        } else if matches!(self.update_status, UpdateStatus::Checking) {
+                            self.update_status = UpdateStatus::Idle;
+                        }
+                    }
+                },
+                Message::UpdateApplied { info, result } => match result {
+                    Ok(ApplyOutcome::RestartingNow) => {
+                        let _ = backend::save_saved_settings(&self.options);
+                        std::process::exit(0);
+                    }
+                    Ok(ApplyOutcome::AppliedRestartRecommended) => {
+                        self.update_status = UpdateStatus::AppliedRestart;
+                        self.notice(tr("update_ready_restart"), 10);
+                    }
+                    Ok(ApplyOutcome::OpenedInBrowser) => {
+                        self.update_status = UpdateStatus::Available(info);
+                    }
+                    Err(err) => {
+                        self.modal_error = Some(err.clone());
+                        self.notice(err, 8);
+                        self.update_status = UpdateStatus::Available(info);
+                    }
+                },
             }
         }
         self.check_dropped();
@@ -882,6 +1000,7 @@ impl Dashboard {
             return;
         }
         self.batch = BatchState::Starting;
+        let _ = backend::save_saved_settings(&self.options);
         self.generation += 1;
         let generation = self.generation;
         self.metrics = None;
@@ -898,10 +1017,7 @@ impl Dashboard {
         if focused {
             if matches!(self.resolution_edit, ResolutionEdit::Displaying) {
                 self.resolution_edit = ResolutionEdit::Editing {
-                    original: ResolutionPreset {
-                        height: self.options.target_height.unwrap_or(1200),
-                        width: self.options.target_width,
-                    },
+                    original: ResolutionPreset::from_options(&self.options),
                 };
                 self.resolution.clear();
                 self.blink_start = Instant::now();
@@ -1166,7 +1282,7 @@ fn probe_with_metadata(
                             .interactive
                             .popups
                             .folder_no_supported_images
-                            .clone(),
+                            .replace("{}", &path.display().to_string()),
                     ));
                     wake.wake();
                 }
@@ -1492,47 +1608,11 @@ impl Dashboard {
     fn draw(&mut self, ui: &mut Ui<'_>, bands: &Bands, snapshot: bool) {
         let t = &GUI_TEXT.interactive;
         let mut note = None;
+        let options_before = (!snapshot).then(|| self.options.clone());
+        let was_dragging_weight = self.dragging_weight;
         let frozen = self.running() || self.input_flow.selecting.is_some();
         // The page-count probe must not freeze controls (a large scan opens slowly); a file dialog does.
         let saved_input = frozen.then(|| std::mem::take(ui.input));
-        let files = card(ui, bands.files);
-        let gap = ui.px(6);
-        let w = (files.w - gap * 2) / 3;
-        let output_label = self
-            .options
-            .output_path
-            .clone()
-            .filter(|_| !self.options.output_path_is_auto)
-            .map(|path| fit_path(ui, &path, w - ui.px(16), ui.theme.body));
-        for (i, text, tooltip) in [
-            (
-                0,
-                t.buttons.add_file.as_str(),
-                t.tooltips.add_file_or_folder.as_str(),
-            ),
-            (
-                1,
-                t.buttons.add_folder.as_str(),
-                t.tooltips.add_file_or_folder.as_str(),
-            ),
-            (
-                2,
-                output_label
-                    .as_deref()
-                    .unwrap_or(t.buttons.output_directory.as_str()),
-                t.tooltips.output_directory.as_str(),
-            ),
-        ] {
-            let rect = Rect::new(files.x + i * (w + gap), files.y, w, files.h);
-            if ui.button(rect, text) && !snapshot {
-                self.dialog(match i {
-                    0 => FileDialogKind::Files,
-                    1 => FileDialogKind::Folder,
-                    _ => FileDialogKind::Output,
-                });
-            }
-            hover(ui, rect, tooltip, &mut note);
-        }
         self.draw_processing(ui, bands.left, &mut note);
         self.draw_page(ui, bands.right, &mut note, snapshot);
         if let Some(input) = saved_input {
@@ -1540,23 +1620,11 @@ impl Dashboard {
         }
         let status = card(ui, bands.status);
         let actions = Actions::new(status, ui.scale);
+        let has_content = !self.queue.is_empty() || self.running() || !self.rows.is_empty();
+        let show_primary = !self.queue.is_empty() || self.running();
         let original_theme = ui.theme;
-        ui.theme.body.size = font(ui, 16.0);
-        ui.theme.panel = ui.theme.selection;
-        ui.theme.text = on_selection();
-        ui.theme.panel_edge = crate::theme::rgb(appearance::active_palette().border_focus);
-        let start = ui.button(
-            actions.primary,
-            if self.running() {
-                &t.buttons.cancel
-            } else {
-                &t.buttons.start_processing
-            },
-        );
-        ui.theme = original_theme;
-        if start && !snapshot {
-            self.start();
-        }
+
+        // Top-right utilities (and optional debug / update badge).
         ui.theme.body.size = font(ui, 11.0);
         let utilities = [
             (t.queue.about_button.clone(), Modal::About),
@@ -1575,61 +1643,6 @@ impl Dashboard {
                 }
             }
         }
-        ui.theme = original_theme;
-        let count = if self.rows.is_empty() {
-            self.queue.len()
-        } else {
-            self.rows.len()
-        };
-        let row_h = ui.px(20);
-        let capacity = (actions.queue.h / row_h).max(1) as usize;
-        let visible = if count > capacity {
-            capacity.saturating_sub(1).max(1)
-        } else {
-            capacity
-        };
-        let queue_rows: Vec<_> = if self.rows.is_empty() {
-            self.queue
-                .iter()
-                .take(visible)
-                .map(|item| (tr("queued"), item.file_path.as_path()))
-                .collect()
-        } else {
-            self.rows
-                .iter()
-                .take(visible)
-                .map(|item| (item.state.label(), item.path.as_path()))
-                .collect()
-        };
-        for (index, (status, path)) in queue_rows.iter().enumerate() {
-            let line = row(actions.queue, index as i32, row_h);
-            let status_w = ui.px(130).min(line.w / 3);
-            small(ui, Rect::new(line.x, line.y, status_w, line.h), status);
-            label(
-                ui,
-                Rect::new(
-                    line.x + status_w + ui.px(8),
-                    line.y,
-                    line.w - status_w - ui.px(8),
-                    line.h,
-                ),
-                &path.to_string_lossy(),
-            );
-        }
-        if count > queue_rows.len() {
-            small(
-                ui,
-                row(actions.queue, queue_rows.len() as i32, row_h),
-                &format!("+{} {}", count - queue_rows.len(), tr("more")),
-            );
-        } else if count == 0 {
-            ui.label(
-                actions.queue,
-                &t.queue.empty_message,
-                ui.theme.text_dim,
-                Align::Centre,
-            );
-        }
         #[cfg(feature = "debug-logging")]
         let debug = Rect::new(
             actions.utilities[0].x - ui.px(66),
@@ -1638,15 +1651,69 @@ impl Dashboard {
             actions.utilities[0].h,
         );
         #[cfg(feature = "debug-logging")]
-        let header_right = debug.x;
+        if ui.button(debug, &t.queue.debug_button) {
+            self.modal = Some(Modal::Debug);
+        }
+        #[cfg(feature = "debug-logging")]
+        let mut header_right = debug.x;
         #[cfg(not(feature = "debug-logging"))]
-        let header_right = actions.utilities[0].x;
-        let header = Rect::new(
-            status.x,
-            status.y,
-            header_right - status.x - ui.px(8),
-            actions.utilities[0].h,
-        );
+        let mut header_right = actions.utilities[0].x;
+
+        if updater::is_updater_enabled()
+            && let UpdateStatus::Available(info) = self.update_status.clone()
+        {
+            let badge_label = tr("update_available").replace("{v}", &info.version);
+            let badge_w = (ui.text.measure(&badge_label, ui.theme.body) + ui.px(16))
+                .min((header_right - status.x).max(0));
+            if badge_w >= ui.px(60) {
+                let badge = Rect::new(
+                    header_right - badge_w - ui.px(6),
+                    status.y,
+                    badge_w,
+                    actions.utilities[0].h,
+                );
+                ui.theme.panel = ui.theme.selection;
+                ui.theme.text = on_selection();
+                ui.theme.panel_edge = crate::theme::rgb(appearance::active_palette().border_focus);
+                let clicked = ui.button(badge, &badge_label);
+                ui.theme = original_theme;
+                ui.theme.body.size = font(ui, 11.0);
+                if clicked && !snapshot {
+                    self.modal = Some(Modal::About);
+                    self.modal_scroll = ScrollState::new();
+                }
+                header_right = badge.x;
+            }
+        }
+
+        // Top-left header: compact intake pills when workspace has content, plus summary text.
+        let header_x = if has_content {
+            let intake_saved = frozen.then(|| std::mem::take(ui.input));
+            for (i, label_text, kind) in [
+                (0, tr("add_file_short"), FileDialogKind::Files),
+                (1, tr("add_folder_short"), FileDialogKind::Folder),
+            ] {
+                if ui.button(actions.header_intake[i], label_text) && !snapshot {
+                    self.dialog(kind);
+                }
+                hover(
+                    ui,
+                    actions.header_intake[i],
+                    t.tooltips.add_file_or_folder.as_str(),
+                    &mut note,
+                );
+            }
+            if let Some(input) = intake_saved {
+                *ui.input = input;
+            }
+            actions.header_intake[1].right() + ui.px(8)
+        } else {
+            status.x
+        };
+        ui.theme = original_theme;
+
+        let header_w = (header_right - header_x - ui.px(8)).max(0);
+        let header = Rect::new(header_x, status.y, header_w, actions.utilities[0].h);
         if self.running() {
             let line = self.running_line();
             ui.label(header, &line, ui.theme.text, Align::Left);
@@ -1675,7 +1742,9 @@ impl Dashboard {
                     None => format!("{} {}", self.queue.len(), tr("queued")),
                 }
             };
-            ui.label(header, &summary, ui.theme.text_dim, Align::Left);
+            if header.w > 0 {
+                ui.label(header, &summary, ui.theme.text_dim, Align::Left);
+            }
             if let Some(text) = note {
                 let band = actions.tooltip;
                 let w = ui.px(TOOLTIP_WIDTH).min(band.w);
@@ -1701,11 +1770,150 @@ impl Dashboard {
                 wrapped(ui, area.inset(inset), text, shown);
             }
         }
-        #[cfg(feature = "debug-logging")]
-        if ui.button(debug, &t.queue.debug_button) {
-            self.modal = Some(Modal::Debug);
+
+        // Workspace body: empty centered intake vs. queue rows + full-width shelf.
+        if has_content {
+            let count = if self.rows.is_empty() {
+                self.queue.len()
+            } else {
+                self.rows.len()
+            };
+            let row_h = ui.px(20);
+            let capacity = (actions.queue.h / row_h).max(1) as usize;
+            let visible = if count > capacity {
+                capacity.saturating_sub(1).max(1)
+            } else {
+                capacity
+            };
+            let queue_rows: Vec<_> = if self.rows.is_empty() {
+                self.queue
+                    .iter()
+                    .take(visible)
+                    .map(|item| (tr("queued"), item.file_path.as_path()))
+                    .collect()
+            } else {
+                self.rows
+                    .iter()
+                    .take(visible)
+                    .map(|item| (item.state.label(), item.path.as_path()))
+                    .collect()
+            };
+            for (index, (status, path)) in queue_rows.iter().enumerate() {
+                let line = row(actions.queue, index as i32, row_h);
+                let status_w = ui.px(130).min(line.w / 3);
+                small(ui, Rect::new(line.x, line.y, status_w, line.h), status);
+                label(
+                    ui,
+                    Rect::new(
+                        line.x + status_w + ui.px(8),
+                        line.y,
+                        line.w - status_w - ui.px(8),
+                        line.h,
+                    ),
+                    &path.to_string_lossy(),
+                );
+            }
+            if count > queue_rows.len() {
+                small(
+                    ui,
+                    row(actions.queue, queue_rows.len() as i32, row_h),
+                    &format!("+{} {}", count - queue_rows.len(), tr("more")),
+                );
+            }
+            self.draw_tiles(ui, &actions);
+        } else {
+            ui.label(
+                actions.empty_prompt,
+                tr("empty_drop_prompt"),
+                ui.theme.text_dim,
+                Align::Centre,
+            );
+            let empty_saved = frozen.then(|| std::mem::take(ui.input));
+            ui.theme.body.size = font(ui, 14.0);
+            for (i, label_text, kind) in [
+                (
+                    0,
+                    format!("+ {}", t.buttons.add_file),
+                    FileDialogKind::Files,
+                ),
+                (
+                    1,
+                    format!("+ {}", t.buttons.add_folder),
+                    FileDialogKind::Folder,
+                ),
+            ] {
+                if ui.button(actions.empty_intake[i], &label_text) && !snapshot {
+                    self.dialog(kind);
+                }
+                hover(
+                    ui,
+                    actions.empty_intake[i],
+                    t.tooltips.add_file_or_folder.as_str(),
+                    &mut note,
+                );
+            }
+            ui.theme = original_theme;
+            if let Some(input) = empty_saved {
+                *ui.input = input;
+            }
         }
-        self.draw_tiles(ui, &actions);
+
+        // Footer left: dedicated Output Directory bar (always visible).
+        let output_saved = frozen.then(|| std::mem::take(ui.input));
+        let output_text = match self
+            .options
+            .output_path
+            .as_ref()
+            .filter(|_| !self.options.output_path_is_auto)
+        {
+            Some(path) => {
+                let prefix = tr("output_prefix");
+                let prefix_w = ui.text.measure(prefix, ui.theme.body);
+                let avail = (actions.output_dir.w - ui.px(16) - prefix_w).max(ui.px(32));
+                format!("{prefix}{}", fit_path(ui, path, avail, ui.theme.body))
+            }
+            None => {
+                let full = tr("output_auto_label");
+                if ui.text.measure(full, ui.theme.body) <= actions.output_dir.w - ui.px(16) {
+                    full.to_string()
+                } else {
+                    t.buttons.output_directory.clone()
+                }
+            }
+        };
+        if ui.button(actions.output_dir, &output_text) && !snapshot {
+            self.dialog(FileDialogKind::Output);
+        }
+        hover(
+            ui,
+            actions.output_dir,
+            t.tooltips.output_directory.as_str(),
+            &mut note,
+        );
+        if let Some(input) = output_saved {
+            *ui.input = input;
+        }
+
+        // Footer right: Process / Cancel button, hidden when queue is empty and idle.
+        if show_primary {
+            ui.theme.body.size = font(ui, 16.0);
+            ui.theme.panel = ui.theme.selection;
+            ui.theme.text = on_selection();
+            ui.theme.panel_edge = crate::theme::rgb(appearance::active_palette().border_focus);
+            let start = ui.button(
+                actions.primary,
+                if self.running() {
+                    &t.buttons.cancel
+                } else {
+                    &t.buttons.start_processing
+                },
+            );
+            ui.theme = original_theme;
+            if start && !snapshot {
+                self.start();
+            }
+        }
+
         let mut remove = None;
         let notice_x = ui.painter.width() - ui.px(340);
         let mut bottom = actions.inputs.y.min(actions.primary.y) - ui.px(6);
@@ -1728,10 +1936,19 @@ impl Dashboard {
         if let Some(paths) = self.shelf.hovered.take() {
             path_popup(ui, &paths);
         }
+        if let Some(prev) = options_before
+            && !self.dragging_weight
+            && (prev != self.options || was_dragging_weight)
+        {
+            let _ = backend::save_saved_settings(&self.options);
+        }
     }
     fn draw_tiles(&mut self, ui: &mut Ui<'_>, actions: &Actions) {
         let inputs = self.shelf_inputs();
         let outputs = self.shelf_outputs();
+        if !inputs.is_empty() || !outputs.is_empty() {
+            ui.label(actions.shelf_divider, "→", ui.theme.text_dim, Align::Centre);
+        }
         if let Some(crate::file_tiles::ShelfAction::Open(path)) =
             self.shelf
                 .draw(ui, actions.inputs, actions.outputs, &inputs, &outputs)
@@ -1935,6 +2152,65 @@ impl Dashboard {
                 },
                 note,
             );
+        }
+        if self.options.page_treatment() != crate::models::PageTreatment::Grayscale {
+            self.draw_text_weight(ui, card.weight);
+            hover(ui, card.weight, tr("text_weight_note"), note);
+        } else {
+            self.dragging_weight = false;
+        }
+    }
+
+    fn draw_text_weight(&mut self, ui: &mut Ui<'_>, area: Rect) {
+        let label_w = ui.px(92);
+        let reset_w = ui.px(80);
+        let value_w = ui.px(40);
+        let reset = Rect::new(area.right() - reset_w, area.y, reset_w, area.h);
+        let track = Rect::new(
+            area.x + label_w,
+            area.y,
+            (area.w - label_w - value_w - reset_w).max(1),
+            area.h,
+        );
+        let value = Rect::new(track.right(), area.y, value_w, area.h);
+        label(
+            ui,
+            Rect::new(area.x, area.y, label_w, area.h),
+            tr("text_weight"),
+        );
+        let radius = ui.px(7);
+        let x0 = track.x + radius;
+        let span = (track.w - 2 * radius).max(1);
+        if ui.input.take_click(track) {
+            self.dragging_weight = true;
+        }
+        if self.dragging_weight {
+            if let Some((x, _)) = ui.input.cursor() {
+                self.options.text_weight =
+                    Some((((x - x0).clamp(0, span) * 100 + span / 2) / span) as u8);
+            }
+            self.dragging_weight = ui.input.is_held();
+        }
+        if choice(
+            ui,
+            reset,
+            tr("text_weight_default"),
+            self.options.text_weight.is_none(),
+        ) {
+            self.options.text_weight = None;
+        }
+        let mid = area.y + area.h / 2;
+        let rail = Rect::new(x0, mid - ui.px(2), span, ui.px(4));
+        ui.painter
+            .fill_rounded_rect(rail, ui.px(2), ui.theme.panel_edge);
+        if let Some(weight) = self.options.text_weight {
+            let x = x0 + (span * i32::from(weight) + 50) / 100;
+            let knob = Rect::new(x - radius, mid - radius, 2 * radius, 2 * radius);
+            ui.painter
+                .rounded_rect(knob, radius, ui.px(1), ui.theme.selection, ui.theme.text);
+            choice_label(ui, value, &weight.to_string());
+        } else {
+            choice_label(ui, value, "-");
         }
     }
 
@@ -2188,6 +2464,71 @@ impl Dashboard {
             hover(ui, sub_option, &t.tooltips.jbig2_symbol_mode, note);
         }
     }
+    fn draw_about_modal(&mut self, ui: &mut Ui<'_>, body: Rect, row_h: i32) {
+        let t = &GUI_TEXT.interactive;
+        let updater_enabled = updater::is_updater_enabled();
+        let version = crate::version::display_version();
+        let status_suffix = if updater_enabled {
+            match &self.update_status {
+                UpdateStatus::UpToDate => Some(tr("up_to_date")),
+                UpdateStatus::Checking => Some(tr("checking_updates")),
+                UpdateStatus::Applying(_) => Some(tr("downloading_update")),
+                UpdateStatus::AppliedRestart => Some(tr("update_ready_restart")),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let version_line = match status_suffix {
+            Some(suffix) => format!("Lege v{version} · {suffix}"),
+            None => format!("Lege v{version}"),
+        };
+        let mut next_row = 0;
+        label(ui, row(body, next_row, row_h), &version_line);
+        next_row += 1;
+        if updater_enabled {
+            self.draw_about_update_row(ui, row(body, next_row, row_h));
+            next_row += 1;
+        }
+        if ui.button(row(body, next_row, row_h), tr("theme")) {
+            self.choose_theme();
+        }
+        next_row += 1;
+        if ui.button(row(body, next_row, row_h), &t.popups.documentation) {
+            self.open_document("documentation.html", backend::DOCUMENTATION_HTML);
+        }
+        next_row += 1;
+        if ui.button(row(body, next_row, row_h), &t.popups.licenses) {
+            self.open_document("licenses.html", backend::LICENSES_HTML);
+        }
+        next_row += 1;
+        if let Some(error) = &self.modal_error {
+            wrapped(
+                ui,
+                Rect::new(body.x, body.y + row_h * next_row, body.w, row_h * 2),
+                error,
+                2,
+            );
+        }
+    }
+    fn draw_about_update_row(&mut self, ui: &mut Ui<'_>, rect: Rect) {
+        match self.update_status.clone() {
+            UpdateStatus::Available(info) => {
+                let btn_text = tr("update_available").replace("{v}", &info.version);
+                if ui.button(rect, &btn_text) {
+                    self.trigger_update(info);
+                }
+            }
+            UpdateStatus::Checking => small(ui, rect, tr("checking_updates")),
+            UpdateStatus::Applying(_) => small(ui, rect, tr("downloading_update")),
+            UpdateStatus::AppliedRestart => small(ui, rect, tr("update_ready_restart")),
+            UpdateStatus::Idle | UpdateStatus::UpToDate | UpdateStatus::Error(_) => {
+                if ui.button(rect, tr("check_updates")) {
+                    self.check_for_updates(true);
+                }
+            }
+        }
+    }
     fn draw_modal(&mut self, ui: &mut Ui<'_>) {
         let Some(modal) = self.modal else {
             return;
@@ -2201,7 +2542,7 @@ impl Dashboard {
         };
         let w = ui.px(560).min(ui.painter.width() - ui.px(32));
         let h = ui
-            .px(if tall { 520 } else { 310 })
+            .px(if tall { 520 } else { 360 })
             .min(ui.painter.height() - ui.px(32));
         let area = Rect::new(
             (ui.painter.width() - w) / 2,
@@ -2240,30 +2581,7 @@ impl Dashboard {
             a.h - row_h * 2 - ui.px(12),
         );
         match modal {
-            Modal::About => {
-                label(
-                    ui,
-                    row(body, 0, row_h),
-                    &format!("Lege v{}", crate::version::display_version()),
-                );
-                if ui.button(row(body, 2, row_h), tr("theme")) {
-                    self.choose_theme();
-                }
-                if ui.button(row(body, 3, row_h), &t.popups.documentation) {
-                    self.open_document("documentation.html", backend::DOCUMENTATION_HTML);
-                }
-                if ui.button(row(body, 4, row_h), &t.popups.licenses) {
-                    self.open_document("licenses.html", backend::LICENSES_HTML);
-                }
-                if let Some(error) = &self.modal_error {
-                    wrapped(
-                        ui,
-                        Rect::new(body.x, body.y + row_h * 5, body.w, row_h * 2),
-                        error,
-                        2,
-                    );
-                }
-            }
+            Modal::About => self.draw_about_modal(ui, body, row_h),
             Modal::Theme => {
                 let selected = theme_at_ring(self.theme_index);
                 let text = match selected {
@@ -2399,14 +2717,23 @@ impl Dashboard {
 }
 
 fn fit_path(ui: &mut Ui<'_>, path: &std::path::Path, width: i32, style: TextStyle) -> String {
-    let mut limit = path.to_string_lossy().len();
-    loop {
+    let full = path.to_string_lossy();
+    if ui.text.measure(&full, style) <= width {
+        return full.into_owned();
+    }
+    let mut limit = full.chars().count();
+    while limit > 2 {
         let text = backend::truncate_path(path, limit);
-        if limit <= 8 || ui.text.measure(&text, style) <= width {
+        if ui.text.measure(&text, style) <= width {
             return text;
         }
-        limit = text.len().min(limit) - 1;
+        let next = text.chars().count().min(limit).saturating_sub(1);
+        if next >= limit {
+            break;
+        }
+        limit = next;
     }
+    backend::truncate_path(path, 2)
 }
 
 const POPUP_PATHS: usize = 6;
@@ -3305,6 +3632,13 @@ mod tests {
             fit_path(&mut ui, std::path::Path::new(r"D:\out"), 280, style),
             r"D:\out"
         );
+        let long_single = std::path::Path::new(r"D:\VeryLongScannedBookTitle_1923_Edition.pdf");
+        let narrow = fit_path(&mut ui, long_single, 120, style);
+        assert!(ui.text.measure(&narrow, style) <= 120, "{narrow}");
+        assert!(
+            narrow.ends_with(".pdf"),
+            "filename must not be erased: {narrow}"
+        );
         app.dashboard.options.output_path = Some(long);
         app.dashboard.options.output_path_is_auto = false;
         app.render(&mut buffer, Scale::ONE);
@@ -3350,7 +3684,7 @@ mod tests {
         );
         assert!(
             app.dashboard.options.preserve_mode,
-            "Preparation behind the modal must not receive this click"
+            "The Prepare button behind the modal must not receive this click"
         );
     }
     #[test]
@@ -3423,6 +3757,33 @@ mod tests {
         assert!(app.dashboard.options.flatten_pages);
         click(&mut app, &mut buffer, x, y);
         assert!(!app.dashboard.options.flatten_pages);
+    }
+    #[test]
+    fn text_weight_slider_distinguishes_default_and_explicit_weight() {
+        let mut app = LegeApp::new();
+        app.snapshot_mode = true;
+        app.dashboard.options = ProcessingOptions::new();
+        let mut buffer = WindowBuffer::new(940, 700);
+        let bands = Bands::new(940, 700, Scale::ONE);
+        let area = PageCard::new(bands.right.inset(8), Scale::ONE).weight;
+        let y = centre(area).1;
+        let left = area.x + 92;
+        let right = area.right() - 120;
+        for (x, value) in [(left, 0), ((left + right) / 2, 50), (right - 1, 100)] {
+            click(&mut app, &mut buffer, x as f32, y);
+            assert_eq!(app.dashboard.options.text_weight, Some(value));
+        }
+        app.on_cursor(left as f32, y);
+        app.on_mouse(MouseButton::Left, true);
+        app.render(&mut buffer, Scale::ONE);
+        app.on_cursor((right + 5) as f32, y);
+        app.render(&mut buffer, Scale::ONE);
+        assert_eq!(app.dashboard.options.text_weight, Some(100));
+        app.on_mouse(MouseButton::Left, false);
+        app.render(&mut buffer, Scale::ONE);
+        assert!(!app.dashboard.dragging_weight);
+        click(&mut app, &mut buffer, (area.right() - 40) as f32, y);
+        assert_eq!(app.dashboard.options.text_weight, None);
     }
     #[test]
     fn the_text_row_chooses_best_fast_or_grayscale() {

@@ -273,9 +273,7 @@ fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
 }
 
 fn settings_directory() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Lege")
+    lege_ipc::data_dir()
 }
 
 pub fn get_appearance_settings_file_path() -> PathBuf {

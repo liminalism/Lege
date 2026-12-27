@@ -946,6 +946,7 @@ fn write_binarized_pbm(
             blank_threshold: None,
             disable_gpu: pipeline_config.binarization().force_cpu,
             adaptive: pipeline_config.binarization().fast,
+            text_weight: pipeline_config.binarization().text_weight,
         },
     );
 

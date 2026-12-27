@@ -29,7 +29,11 @@ pub fn compute_pixel_bounds_for_margin(
 }
 
 fn margin_ink_mask(image: &RgbImage, config: &PipelineConfig) -> Vec<u8> {
-    let options = crate::pipeline::policies::binarize_options_for(config, false);
+    let options = crate::color::BinarizationOptions {
+        // Changing output weight must not change crop geometry.
+        text_weight: None,
+        ..crate::pipeline::policies::binarize_options_for(config, false)
+    };
 
     let mut binarized = crate::color::binarization::binarize_image_raw(
         image.as_raw(),
@@ -544,6 +548,19 @@ mod tests {
         binarization.force_cpu = true;
         config.set_binarization(binarization);
         config
+    }
+
+    #[test]
+    fn text_weight_does_not_move_margin_ink() {
+        let image = RgbImage::from_fn(119, 80, |x, _| image::Rgb([(x * 2) as u8; 3]));
+        let mut config = cpu_binarizer_config();
+        let baseline = margin_ink_mask(&image, &config);
+        for weight in [0, 50, 100] {
+            let mut bin = config.binarization().clone();
+            bin.text_weight = Some(weight);
+            config.set_binarization(bin);
+            assert_eq!(margin_ink_mask(&image, &config), baseline);
+        }
     }
 
     #[test]

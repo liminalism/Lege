@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 pub mod processing_log;
 
+/// The first worker status, closed by Initializing before any document or output is opened.
+pub const GPU_STARTUP_STAGE: &str = "gpu_device_startup";
+
 fn ensure_directory(path: &Path) -> PathBuf {
     if let Err(e) = std::fs::create_dir_all(path) {
         eprintln!(

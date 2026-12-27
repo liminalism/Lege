@@ -476,6 +476,29 @@ record lege-ecosystem.observation.freya-main-removed/1 : observation {
     author "dk"
 }
 
+record lege-ecosystem.observation.gpu-startup-worker-crash-48/1 : observation {
+    title "Windows worker can recover from an access violation during GPU startup before opening the document"
+    state verified
+    scope [
+        path "lege-gpu/src/vision/runtime/device.rs",
+        path "lege-process/GUI/liminalUI/src/worker_process.rs",
+        path "lege-process/core/main.rs",
+        path "lege-process/lege-ipc/src/lib.rs"
+    ]
+    statement """
+        Issue #48 reports a Windows worker ending with 0xc0000005 after adapter enumeration. That message precedes device selection and does not identify the failing driver or instruction. Native termination bypasses in-process Result handlers. A first status around isolated Windows GUI worker initialization permits the monitor to replay once before history or document processing. LEGE_DISABLE_GPU=1 prevents the new child entering wgpu compute initialization. Requiring a real GPU suppresses retry. Ordinary exits and later failures retain their error. A debug Windows test used subprocess exit codes, covering early recovery, later crash, ordinary failure and second crash. A four-page PDF with layout and Best requested, OCR off, processed with CPU fallback. Its bytes and four Poppler mono renders matched an independent pre-change binary with no matching adapter and CPU forced for resize and binarization. History logging was sandbox-blocked. Layout is disabled, flattening can be skipped and GPU-only OCR is not replaced. The reporter's driver fault remains unconfirmed.
+        """
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    method instrumented
+    watches [
+        "lege-process/GUI/liminalUI/src/worker_process.rs",
+        "lege-gpu/src/vision/runtime/device.rs",
+        "lege-process/lege-ipc/src/lib.rs",
+        "lege-process/core/main.rs"
+    ]
+    author "dk"
+}
+
 record lege-ecosystem.observation.grayscale-mode-makes-truetyping-smaller-and-cleaner/1 : observation {
     title "Grayscale/MRC mode makes truetyping 3.3x smaller and cleaner on the crusades scan; the win is the MRC despeckle, not antialiasing"
     state superseded
@@ -814,6 +837,28 @@ record lege-ecosystem.observation.renderer-crates-io-readiness-20261109/1 : obse
     observed_at git:fd17bdd9c43fa624587a518c292354daa51b81a1
     method command
     watches [ "Cargo.toml", "lege-pdf/**/Cargo.toml", "lege-pdf/CRATES-IO-PLAN.md" ]
+    author "dk"
+}
+
+record lege-ecosystem.observation.tilenet-ink-weight-on-reduced-scans-20261227/1 : observation {
+    title "TileNet at 0.50 reproduces heavy text before generic JBIG2 encoding on three reduced scan pages"
+    state verified
+    scope [
+        path "lege-gpu/src/vision/api.rs",
+        path "lege-process/color/binarization.rs",
+        path "lege-process/models/binarizer-tilenet.onnx"
+    ]
+    statement """
+        A report of heavy text in Best prompted checking for a second algorithm. nhwc_gray_tensor_to_image makes scores above 0.5 white. process_rgb_region uses a successful TileNet mask directly. Adaptive binarization is an alternative or fallback. On three matching 1200-pixel-high pages (35, 60, 100) of a supplied scan and export, MuPDF grayscale renders with edge padding to multiples of 64 fed to the repository TileNet in ONNX Runtime 1.32 CPU produced 17.84, 17.16, 5.52 percent black at 0.50 versus 17.86, 17.16, 5.52 in the decoded generic JBIG2 pages. Black-pixel intersection over union was 0.926, 0.925, 0.981. Holding scores fixed at a 0.10 cutoff yielded 13.47, 12.98, 4.14 percent. This is a tuning lead for this sample only. Source needed in-memory PDF recovery. Original build, backend and preprocessing unknown, no WGPU parity claim.
+        """
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    method instrumented
+    watches [
+        "lege-gpu/src/vision/api.rs",
+        "lege-process/color/binarization.rs",
+        "lege-process/models/binarizer-tilenet.onnx",
+        "lege-process/pipeline/pdf_tokio_pipeline.rs"
+    ]
     author "dk"
 }
 

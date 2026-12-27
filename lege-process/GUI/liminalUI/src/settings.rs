@@ -47,6 +47,21 @@ pub fn load_settings() -> Result<Option<ProcessingOptions>> {
     Ok(Some(options))
 }
 
+pub fn save_settings(options: &ProcessingOptions) -> Result<()> {
+    let settings_path = get_settings_file_path();
+    let parent = settings_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(temporary.as_file_mut(), options)?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist(&settings_path)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
 pub fn load_resolution_preset() -> Result<Option<ResolutionPreset>> {
     let preset_path = get_resolution_preset_file_path();
 
@@ -66,13 +81,5 @@ pub fn save_resolution_preset(preset: &ResolutionPreset) -> Result<()> {
     }
     let content = serde_json::to_string_pretty(preset)?;
     fs::write(&preset_path, content)?;
-    Ok(())
-}
-
-pub fn clear_resolution_preset() -> Result<()> {
-    let preset_path = get_resolution_preset_file_path();
-    if preset_path.exists() {
-        fs::remove_file(&preset_path)?;
-    }
     Ok(())
 }

@@ -114,10 +114,13 @@
       "pages_device": "Seiten und Gerät",
       "output": "Ausgabe",
       "page_mode": "Seitenmodus",
-      "preparation": "Aufbereitung",
+      "preparation": "Aufbereiten",
       "preserve": "Erhalten",
       "text_rendering": "Textdarstellung",
       "binarized": "Schwarzweiß",
+      "text_weight": "Strichst\u00e4rke",
+      "text_weight_default": "Standard",
+      "text_weight_note": "Nach links f\u00fcr feineren Text, nach rechts f\u00fcr fetteren Text ziehen. Standard stellt den urspr\u00fcnglichen Schwellenwert wieder her.",
       "binarize_best": "Beste",
       "binarize_fast": "Schnell",
       "binarize_best_note": "Beste Qualität: schwarzweißer Text aus dem Binarisierungsmodell auf der GPU. Am saubersten bei Scans.",
@@ -149,7 +152,7 @@
       "preserve_note": "Seitenfarbe in MRC-Ebenen erhalten: JPEG 2000 + JBIG2 für PDF, IW44 + JB2 für DjVu. Schrift wird schwarz dargestellt; TrueTyping ist optional.",
       "grayscale_pdf": "Graustufen-PDF",
       "grayscale_djvu": "Graustufen-DjVu",
-      "preparation_note": "Aufbereitung optimiert Seiten für E-Ink-Lesegeräte.",
+      "preparation_note": "Seiten für E-Ink-Lesegeräte optimieren.",
       "theme_colors": "Designfarben",
       "theme_preview": "Designvorschau",
       "resolution_width_ignored": "Bei freiem Seitenverhältnis wird die Breite ignoriert.",
@@ -181,7 +184,18 @@
       "reflow_writing": "Reflow: Seiten schreiben",
       "phase_preparing": "Wird vorbereitet…",
       "phase_assembling": "Ausgabedatei wird zusammengesetzt…",
-      "phase_margins": "Ränder werden analysiert…"
+      "phase_margins": "Ränder werden analysiert…",
+      "add_file_short": "+ Datei",
+      "add_folder_short": "+ Ordner",
+      "empty_drop_prompt": "PDFs, ZIPs oder Bildordner hier ablegen",
+      "output_auto_label": "Ausgabe: Wie Eingabe (Auto)",
+      "output_prefix": "Ausgabe: ",
+      "check_updates": "Nach Updates suchen",
+      "checking_updates": "Suche nach Updates…",
+      "up_to_date": "Aktuell",
+      "update_available": "Update v{v}",
+      "downloading_update": "Update wird geladen…",
+      "update_ready_restart": "Update installiert – bitte Lege neu starten."
     }
   }
 }

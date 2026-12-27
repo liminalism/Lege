@@ -77,9 +77,9 @@ cargo build \
 # Each frontend owns a uniquely named binary; the AppDir always installs it as
 # `lege-gui`, which is what lege.desktop and AppRun exec.
 if [[ "$APPIMAGE_GUI" == "viewer" ]]; then
-  GUI_BINARY_PATH="$ROOT/../liminaldoc/target/release/liminaldoc-reader"
+  GUI_BINARY_PATH="$ROOT/../lview/target/release/liminaldoc-reader"
   cargo build --release \
-    --manifest-path "$ROOT/../liminaldoc/Cargo.toml" \
+    --manifest-path "$ROOT/../lview/Cargo.toml" \
     --package liminaldoc-reader
 else
   GUI_BINARY_PATH="$ROOT/target/release/lege-gui"

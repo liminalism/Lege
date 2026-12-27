@@ -622,6 +622,7 @@ pub fn run_image_debug_mode(
         blank_threshold: None,
         disable_gpu: bin_cfg.force_cpu,
         adaptive: bin_cfg.fast,
+        text_weight: bin_cfg.text_weight,
     };
     let width = img.width() as usize;
     let height = img.height() as usize;

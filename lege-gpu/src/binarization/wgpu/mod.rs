@@ -926,7 +926,7 @@ impl WgpuBinarizer {
             integral_width,
             sauvola_radius,
             debug_mode: p.debug_mode,
-            _pad2: 0,
+            threshold_scale: p.threshold_scale,
             _pad3: 0,
             _pad4: 0,
             _pad5: 0,

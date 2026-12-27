@@ -1,7 +1,7 @@
 [alias]
 appimage = "run --package xtask -- appimage"
 # Refresh the git dependencies (exprim, liminalkit) in Cargo.lock and in the
-# sibling ../liminaldoc's, then build lege + lege-gui:
+# siblings ../ldoc and ../lview, then build lege + lege-gui:
 # `cargo latest`, `cargo latest --release`.
 latest = "run --package xtask -- latest"
 fmt-all = "fmt --all"
@@ -40,14 +40,14 @@ gui-liminalui-check = "check --package lege"
 gui-liminalui-run = "run --package lege-gui-liminalui --bin lege-gui --"
 
 # Native document reader in the sibling Liminaldoc workspace.
-viewer = "build --manifest-path ../liminaldoc/Cargo.toml -p liminaldoc-reader"
-viewer-check = "check --manifest-path ../liminaldoc/Cargo.toml -p liminaldoc-reader"
-viewer-run = "run --manifest-path ../liminaldoc/Cargo.toml -p liminaldoc-reader --bin liminaldoc-reader --"
-viewer-gui = "build --manifest-path ../liminaldoc/Cargo.toml -p liminaldoc-reader"
-viewer-gui-check = "check --manifest-path ../liminaldoc/Cargo.toml -p liminaldoc-reader"
-viewer-gui-run = "run --manifest-path ../liminaldoc/Cargo.toml -p liminaldoc-reader --bin liminaldoc-reader --"
-liminaldoc = "build --manifest-path ../liminaldoc/Cargo.toml --workspace"
-liminaldoc-run = "run --manifest-path ../liminaldoc/Cargo.toml -p liminaldoc --bin liminaldoc --"
+viewer = "build --manifest-path ../lview/Cargo.toml -p liminaldoc-reader"
+viewer-check = "check --manifest-path ../lview/Cargo.toml -p liminaldoc-reader"
+viewer-run = "run --manifest-path ../lview/Cargo.toml -p liminaldoc-reader --bin liminaldoc-reader --"
+viewer-gui = "build --manifest-path ../lview/Cargo.toml -p liminaldoc-reader"
+viewer-gui-check = "check --manifest-path ../lview/Cargo.toml -p liminaldoc-reader"
+viewer-gui-run = "run --manifest-path ../lview/Cargo.toml -p liminaldoc-reader --bin liminaldoc-reader --"
+liminaldoc = "build --manifest-path ../ldoc/Cargo.toml --workspace"
+liminaldoc-run = "run --manifest-path ../ldoc/Cargo.toml -p docwrite-app --bin liminaldoc-writer --"
 
 # Shared libraries / development utilities
 gpu = "build --package lege-gpu"
@@ -77,9 +77,9 @@ jp2 = "build --manifest-path ../exprim/codecs/jp2lam/Cargo.toml"
 djvu = "build --manifest-path ../exprim/codecs/djvulibrust/Cargo.toml --features cli --bin djvu-encoder"
 
 # Page-native writer in the sibling Liminaldoc workspace.
-docwrite = "build --manifest-path ../liminaldoc/Cargo.toml -p docwrite-app --bin liminaldoc-writer"
-docwrite-check = "check --manifest-path ../liminaldoc/Cargo.toml -p docwrite-app --all-targets"
-docwrite-run = "run --manifest-path ../liminaldoc/Cargo.toml -p docwrite-app --bin liminaldoc-writer --"
+docwrite = "build --manifest-path ../ldoc/Cargo.toml -p docwrite-app --bin liminaldoc-writer"
+docwrite-check = "check --manifest-path ../ldoc/Cargo.toml -p docwrite-app --all-targets"
+docwrite-run = "run --manifest-path ../ldoc/Cargo.toml -p docwrite-app --bin liminaldoc-writer --"
 
 # Android. `cargo check` for this target needs only
 # `rustup target add aarch64-linux-android` — no NDK, because checking does not

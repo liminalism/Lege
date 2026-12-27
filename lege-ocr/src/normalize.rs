@@ -224,6 +224,7 @@ fn sauvola_params(width: u32, height: u32) -> BinarizationParams {
         mode: BinarizationMode::Adaptive,
         invert_output: false,
         k_factor: lege_gpu::binarization::DEFAULT_K_FACTOR,
+        threshold_scale: 1.0,
         fixed_threshold: 128,
         adaptive: AdaptiveBinarizeGpuConstants {
             sauvola_window: 31,

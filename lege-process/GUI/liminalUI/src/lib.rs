@@ -1,24 +1,18 @@
 mod app;
 mod appearance;
-#[allow(dead_code, unused_imports)]
 mod backend;
-#[allow(dead_code)]
 mod file_tiles;
 mod gui_text;
 mod layout;
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
 mod linux_desktop;
-#[allow(dead_code, unused_imports)]
 mod logging;
-#[allow(dead_code)]
 mod models;
 mod sanzowada;
-#[allow(dead_code)]
 mod settings;
 mod theme;
+mod updater;
 mod version;
-#[allow(dead_code)]
 mod worker_process;
 
 use liminalkit_windowing::PixelApp;
@@ -72,9 +66,15 @@ pub fn run() -> anyhow::Result<()> {
         liminalkit_raster::png::write(path, &buffer)?;
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    linux_desktop::ensure_desktop_integration(include_bytes!(
+        "../../../../lege-misc/assets/icon.png"
+    ));
+    if updater::is_updater_enabled() {
+        updater::cleanup_old_windows_binary();
+    }
     let mut config =
         liminalkit_windowing::WindowConfig::new("Lege", 1040.0, 760.0).min_size(720.0, 660.0);
-    // No desktop integration here: the preview must not replace the shipping GUI's lege.desktop launcher.
     config.app_id = Some("org.lege.Lege".into());
     liminalkit_windowing::run_app(app, config).map_err(|e| anyhow::anyhow!("{e}"))
 }

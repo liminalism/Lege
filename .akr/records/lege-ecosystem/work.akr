@@ -6834,6 +6834,64 @@ record lege-ecosystem.work.two-traps-do-not-fix-these-by-loosening-a-check/1 : w
     }
 }
 
+record lege-ecosystem.work.unified-binarization-text-weight/1 : work {
+    title "Calibrate one text weight for Best and Fast binarization"
+    state proposed
+    scope [
+        path "lege-gpu/src/binarization/**",
+        path "lege-gpu/src/vision/api.rs",
+        path "lege-process/GUI/liminalUI/src/**",
+        path "lege-process/color/binarization.rs",
+        path "lege-process/color/types.rs",
+        path "lege-process/core/main.rs",
+        path "lege-process/pipeline/djvu_pipeline.rs",
+        path "lege-process/pipeline/page_analysis.rs",
+        path "lege-process/pipeline/pdf_tokio_pipeline.rs",
+        path "lege-process/pipeline/policies.rs"
+    ]
+    intent """
+        Scope requested after heavy type on reduced scans. Offer one optional Text weight from 0 to 100 in GUI, presets and --text-weight, increasing ink. Preserve absent as legacy behavior while calibrating, distinct from explicit 50. Leave retired --threshold alone. Pass the value through BinarizationConfig, BinarizationOptions and binarize_options_for. Resolve against the executor actually used, including GPU failure and forced CPU. Keep adjustment in output mask generation, separate from margin analysis, blank handling and OCR-only segmentation. Confirm any optional CPU Sauvola model has its own calibration. No extra inference pass.
+        Trial anchors at 0/50/100 are TileNet white-score cutoffs 0.05/0.10/0.18 and adaptive multipliers 0.80/0.91/1.00. Interpolate monotonically only after calibration. Fast combines ink by union, so scale both final local Sauvola and normalized Otsu thresholds. Keep k at 0.05. At 1200 px high on three matching grayscale pages, CPU ONNX Runtime and a NumPy formula reproduction gave 13.47/13.91, 12.98/13.51 and 4.14/4.30 percent black at midpoint. No production executor verification yet. Fit on diverse pages, hold out books, retain a stable setting per job and review weak print before choosing any new default.
+        """
+    trace [
+        "User requested a common threshold with comparable visual weight. A three-page sweep found plausible paired cutoffs, pending held-out calibration on actual executors.",
+        "Kept omission separate from explicit 50. Fast combines two ink masks, while TileNet returns paper probability and optional CPU Sauvola returns a signed difference.",
+        "Matched scans showed resolution-dependent offsets. Bound Fast correction at 900 and 1600 pixels and exclude weight from margin analysis to keep page geometry stable.",
+        "Use paired verbs for the GUI modes in English and German. Retain the existing translation keys and saved mode behavior."
+    ]
+    acceptance {
+        check exports {
+            statement """
+                Check output plans, then reopen PDF and DjVu outputs and compare text at matched scale. Confirm stable crops, blank pages, grayscale-only output, source mask passthrough bytes and decoded Preserve background separately. Verify OCR text when enabled.
+                """
+            method manual
+            verified_by [
+                @lege-ecosystem.evidence.signoff-lege-ecosystem-work-unified-binarization-text-exports/1
+            ]
+        }
+        check mapping {
+            statement """
+                Exercise CLI alone, GUI worker and saved settings with omitted, invalid, 0, 50 and 100. Confirm legacy masks against frozen pre-change inputs and monotone dark ink at fixed geometry, including tiled, inverted, forced CPU and simulated fallback cases. Record actual executors and skips.
+                """
+            method manual
+            verified_by [
+                @lege-ecosystem.evidence.signoff-lege-ecosystem-work-unified-binarization-text-mapping/1
+            ]
+        }
+        check visual-match {
+            statement """
+                On held-out books at multiple heights compare matched body and footnote regions against fixed grayscale renders. Aim for median relative Best versus Fast difference under 5% for ink area and stroke width at each anchor. Report tails by source type. Inspect punctuation, counters, faint print, CJK, background noise and reversed text. Separate pass-through pages.
+                """
+            method manual
+        }
+    }
+    derived_from [
+        @lege-ecosystem.decision.binarization-best-model-fast-adaptive/1,
+        @lege-ecosystem.observation.tilenet-ink-weight-on-reduced-scans-20261227/1
+    ]
+    author "dk"
+}
+
 record lege-ecosystem.work.use-a-stripe-oriented-scratch-layout/1 : work {
     title "22. Use a stripe-oriented scratch layout"
     state abandoned

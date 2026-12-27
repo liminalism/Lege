@@ -30,6 +30,7 @@ pub struct BinarizationParams {
     pub mode: BinarizationMode,
     pub invert_output: bool,
     pub k_factor: f32,
+    pub threshold_scale: f32,
     pub fixed_threshold: u8,
     pub adaptive: AdaptiveBinarizeGpuConstants,
     pub debug_mode: u32,
@@ -90,7 +91,7 @@ pub(crate) struct BinarizeParamsStd140 {
     pub integral_width: u32,
     pub sauvola_radius: u32,
     pub debug_mode: u32,
-    pub _pad2: u32,
+    pub threshold_scale: f32,
     pub _pad3: u32,
     pub _pad4: u32,
     pub _pad5: u32,
@@ -123,6 +124,11 @@ impl BinarizationParams {
             if bg_window == 0 || bg_window.is_multiple_of(2) {
                 return Err(GpuBinarizationError::Unsupported(
                     "background window must be a positive odd value".into(),
+                ));
+            }
+            if !self.threshold_scale.is_finite() || self.threshold_scale <= 0.0 {
+                return Err(GpuBinarizationError::Unsupported(
+                    "Adaptive threshold scale must be positive and finite".into(),
                 ));
             }
             if !self.k_factor.is_finite() {
@@ -359,6 +365,7 @@ mod tests {
             mode: BinarizationMode::Adaptive,
             invert_output: false,
             k_factor: DEFAULT_K_FACTOR,
+            threshold_scale: 1.0,
             fixed_threshold: 127,
             adaptive: AdaptiveBinarizeGpuConstants {
                 sauvola_window: 31,
@@ -520,6 +527,7 @@ mod tests {
             mode: BinarizationMode::FixedThreshold,
             invert_output: false,
             k_factor: DEFAULT_K_FACTOR,
+            threshold_scale: 1.0,
             fixed_threshold: 50,
             adaptive: AdaptiveBinarizeGpuConstants {
                 sauvola_window: 31,
@@ -550,6 +558,7 @@ mod tests {
             mode: BinarizationMode::Adaptive,
             invert_output: false,
             k_factor: DEFAULT_K_FACTOR,
+            threshold_scale: 1.0,
             fixed_threshold: 128,
             adaptive: AdaptiveBinarizeGpuConstants {
                 sauvola_window: 31,
@@ -602,6 +611,7 @@ mod tests {
             mode: BinarizationMode::Adaptive,
             invert_output: false,
             k_factor: DEFAULT_K_FACTOR,
+            threshold_scale: 1.0,
             fixed_threshold: 128,
             adaptive: AdaptiveBinarizeGpuConstants {
                 sauvola_window: 31,
@@ -639,6 +649,7 @@ mod tests {
             mode: BinarizationMode::FixedThreshold,
             invert_output: false,
             k_factor: DEFAULT_K_FACTOR,
+            threshold_scale: 1.0,
             fixed_threshold: 100,
             adaptive: AdaptiveBinarizeGpuConstants {
                 sauvola_window: 31,
@@ -671,6 +682,7 @@ mod tests {
             mode: BinarizationMode::Adaptive,
             invert_output: false,
             k_factor: DEFAULT_K_FACTOR,
+            threshold_scale: 1.0,
             fixed_threshold: 128,
             adaptive: AdaptiveBinarizeGpuConstants {
                 sauvola_window: 31,

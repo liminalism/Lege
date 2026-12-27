@@ -10,6 +10,62 @@ thread_local! {
     static HEAVY_SAUVOLA_RGB_ARENA: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+#[derive(Clone, Copy)]
+struct Thresholds {
+    tilenet: f32,
+    sauvola_model: f32,
+    adaptive: f32,
+}
+
+impl Thresholds {
+    fn for_options(opt: &BinarizationOptions, height: usize) -> Self {
+        let Some(weight) = opt.text_weight else {
+            return Self {
+                tilenet: 0.5,
+                sauvola_model: 0.5,
+                adaptive: 1.0,
+            };
+        };
+        let t = f32::from(weight.min(100)) / 50.0;
+        let interpolate = |light: f32, regular: f32, heavy: f32| {
+            if t <= 1.0 {
+                light + t * (regular - light)
+            } else {
+                regular + (t - 1.0) * (heavy - regular)
+            }
+        };
+        // TileNet returns a paper probability. The CPU model returns a signed difference.
+        let tilenet = interpolate(0.05, 0.10, 0.18);
+        let sauvola_model = interpolate(-1.50, -1.15, -0.78);
+        // Bound the resolution correction to the measured 900-1600 px range.
+        let delta = height.clamp(900, 1600) as f32 - 1200.0;
+        let correction = if delta < 0.0 {
+            0.03 / 300.0
+        } else {
+            0.055 / 400.0
+        };
+        // Model polarity is flipped after inference. Adaptive input is flipped before it.
+        Self {
+            tilenet: if opt.invert_input {
+                1.0 - tilenet
+            } else {
+                tilenet
+            },
+            sauvola_model: if opt.invert_input {
+                -sauvola_model
+            } else {
+                sauvola_model
+            },
+            adaptive: interpolate(0.80, 0.91, 1.00) - delta * correction,
+        }
+    }
+}
+
+fn scaled_otsu(threshold: u8, scale: f32) -> u8 {
+    // A threshold of 255 would classify white paper as ink.
+    (f32::from(threshold) * scale).round().min(254.0) as u8
+}
+
 pub struct HeavySauvolaProcessor {
     cpu: CpuBinarizer,
     student: Option<lege_gpu::vision::SauvolaProcessor>,
@@ -60,6 +116,7 @@ fn tile_spans(n: u32, tile: u32, halo: u32) -> Vec<(u32, u32, std::ops::Range<u3
 fn binarize_on_gpu_with(
     student: &lege_gpu::vision::SauvolaProcessor,
     img: &RgbImage,
+    cutoff: f32,
     max_pixels: usize,
     tile: u32,
     halo: u32,
@@ -67,13 +124,14 @@ fn binarize_on_gpu_with(
     let (width, height) = img.dimensions();
     let padded = |n: u32| n.div_ceil(STUDENT_PAD_MULTIPLE) as usize * STUDENT_PAD_MULTIPLE as usize;
     if padded(width) * padded(height) <= max_pixels {
-        return student.binarize_rgb_padded(img, STUDENT_PAD_MULTIPLE);
+        return student.binarize_rgb_padded_with_cutoff(img, STUDENT_PAD_MULTIPLE, cutoff);
     }
     let mut mask = GrayImage::new(width, height);
     for (top, tile_h, rows) in tile_spans(height, tile, halo) {
         for (left, tile_w, cols) in tile_spans(width, tile, halo) {
             let view = image::imageops::crop_imm(img, left, top, tile_w, tile_h).to_image();
-            let part = student.binarize_rgb_padded(&view, STUDENT_PAD_MULTIPLE)?;
+            let part =
+                student.binarize_rgb_padded_with_cutoff(&view, STUDENT_PAD_MULTIPLE, cutoff)?;
             paste_tile_core(&mut mask, &part, (left, top), rows.clone(), cols);
         }
     }
@@ -97,6 +155,7 @@ fn paste_tile_core(
 fn adaptive_mask(img: &RgbImage, opt: &BinarizationOptions, allow_gpu: bool) -> Result<GrayImage> {
     let (width, height) = img.dimensions();
     let (w, h) = (width as usize, height as usize);
+    let scale = Thresholds::for_options(opt, h).adaptive;
     let invert = |gray: &mut Vec<u8>| {
         if opt.invert_input {
             gray.par_iter_mut().for_each(|pixel| *pixel = 255 - *pixel);
@@ -115,13 +174,13 @@ fn adaptive_mask(img: &RgbImage, opt: &BinarizationOptions, allow_gpu: bool) -> 
                 *out = ((rgb[0] as u32 * 77 + rgb[1] as u32 * 150 + rgb[2] as u32 * 29) >> 8) as u8;
             });
         invert(&mut gray);
-        if let Some(bin) = adaptive_on_gpu(&gray, w, h) {
+        if let Some(bin) = adaptive_on_gpu(&gray, w, h, scale) {
             return wrap(bin);
         }
     }
     let mut gray = linearized_rgb_to_gray(img.as_raw(), w, h);
     invert(&mut gray);
-    wrap(improved_binarize(&gray, w, h))
+    wrap(improved_binarize(&gray, w, h, scale))
 }
 
 fn adaptive_kernels_usable() -> bool {
@@ -129,7 +188,9 @@ fn adaptive_kernels_usable() -> bool {
     *USABLE.get_or_init(|| !cpu_forced_by_env() && lege_gpu::vision::hardware_gpu_available())
 }
 
-fn adaptive_on_gpu(gray: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+fn adaptive_on_gpu(gray: &[u8], width: usize, height: usize, scale: f32) -> Option<Vec<u8>> {
+    let mut adaptive = compute_adaptive_gpu_constants(gray, width, height);
+    adaptive.otsu_threshold = scaled_otsu(adaptive.otsu_threshold, scale);
     let params = lege_gpu::binarization::BinarizationParams {
         width: width as u32,
         height: height as u32,
@@ -137,7 +198,8 @@ fn adaptive_on_gpu(gray: &[u8], width: usize, height: usize) -> Option<Vec<u8>> 
         invert_output: false,
         k_factor: DEFAULT_K_FACTOR,
         fixed_threshold: 180,
-        adaptive: compute_adaptive_gpu_constants(gray, width, height),
+        adaptive,
+        threshold_scale: scale,
         debug_mode: 0,
     };
     lege_gpu::binarization::try_binarize_gray_with(gray, &params, |data| {
@@ -241,6 +303,7 @@ impl HeavySauvolaProcessor {
         &self,
         student: &lege_gpu::vision::SauvolaProcessor,
         img: &RgbImage,
+        cutoff: f32,
     ) -> Result<GrayImage> {
         use std::sync::atomic::Ordering;
         let cap = self.max_gpu_tile.load(Ordering::Relaxed);
@@ -256,7 +319,7 @@ impl HeavySauvolaProcessor {
         };
         let mut last_error = None;
         for (idx, &(max_pixels, tile, halo)) in active_rungs.iter().enumerate() {
-            let error = match binarize_on_gpu_with(student, img, max_pixels, tile, halo) {
+            let error = match binarize_on_gpu_with(student, img, cutoff, max_pixels, tile, halo) {
                 Ok(mask) => return Ok(mask),
                 Err(error) => error,
             };
@@ -274,7 +337,11 @@ impl HeavySauvolaProcessor {
         if opt.disable_gpu || self.student_failed.load(Ordering::Relaxed) {
             return None;
         }
-        match self.binarize_with_ladder(student, img) {
+        match self.binarize_with_ladder(
+            student,
+            img,
+            Thresholds::for_options(opt, img.height() as usize).tilenet,
+        ) {
             Ok(mask) => Some(mask),
             Err(error) => {
                 if !self.student_failed.swap(true, Ordering::Relaxed) {
@@ -291,7 +358,10 @@ impl HeavySauvolaProcessor {
     fn cpu_mask(&self, img: &RgbImage, opt: &BinarizationOptions) -> Result<GrayImage> {
         match &self.cpu {
             CpuBinarizer::Sauvola(model) => {
-                let mut mask = model.binarize_rgb(img)?;
+                let mut mask = model.binarize_rgb_with_cutoff(
+                    img,
+                    Thresholds::for_options(opt, img.height() as usize).sauvola_model,
+                )?;
                 if opt.invert_input {
                     mask.par_iter_mut().for_each(|pixel| *pixel = 255 - *pixel);
                 }
@@ -466,7 +536,12 @@ fn binarize_rgb_model(
                 if options.invert_input {
                     gray.par_iter_mut().for_each(|pixel| *pixel = 255 - *pixel);
                 }
-                improved_binarize(&gray, width, height)
+                improved_binarize(
+                    &gray,
+                    width,
+                    height,
+                    Thresholds::for_options(options, height).adaptive,
+                )
             }
         };
     if options.invert {
@@ -504,14 +579,14 @@ fn linearized_rgb_to_gray(image: &[u8], width: usize, height: usize) -> Vec<u8> 
     gray
 }
 
-fn improved_binarize(gray: &[u8], width: usize, height: usize) -> Vec<u8> {
+fn improved_binarize(gray: &[u8], width: usize, height: usize, scale: f32) -> Vec<u8> {
     let n = width * height;
     assert!(gray.len() == n);
 
     let win = sauvola_window_for(height, width);
 
     let mut sauvola_bin = vec![0u8; n];
-    sauvola_via_integral(gray, width, height, win, DEFAULT_K_FACTOR, &mut sauvola_bin);
+    sauvola_via_integral(gray, width, height, win, scale, &mut sauvola_bin);
 
     let s = odd_background_window(height);
     let mut scratch = vec![0u8; n];
@@ -522,7 +597,7 @@ fn improved_binarize(gray: &[u8], width: usize, height: usize) -> Vec<u8> {
 
     normalize_by_bg_inplace(gray, c, &mut scratch);
 
-    let t_otsu = otsu_threshold_u8(&scratch);
+    let t_otsu = scaled_otsu(otsu_threshold_u8(&scratch), scale);
     scratch
         .par_iter_mut()
         .for_each(|v| *v = if *v > t_otsu { 255 } else { 0 });
@@ -560,7 +635,7 @@ fn sauvola_via_integral(
     width: usize,
     height: usize,
     win: usize,
-    k: f32,
+    scale: f32,
     bin: &mut [u8],
 ) {
     let r = (win / 2) as isize;
@@ -631,7 +706,7 @@ fn sauvola_via_integral(
                 let var = (sum_sq * inv_area) - mean * mean;
                 let std = if var > 0.0 { var.sqrt() } else { 0.0 };
 
-                let thr = sauvola_threshold(mean as f32, std as f32, k);
+                let thr = sauvola_threshold(mean as f32, std as f32, DEFAULT_K_FACTOR) * scale;
                 let px = gray_row[x_orig] as f32;
                 bin_row[x_orig] = if px > thr { 255 } else { 0 };
             }
@@ -969,6 +1044,96 @@ mod tests {
     }
 
     #[test]
+    fn text_weight_calibration_and_inverted_polarity() {
+        let options = BinarizationOptions::default();
+        let legacy = super::Thresholds::for_options(&options, 1600);
+        assert_eq!(
+            (legacy.tilenet, legacy.sauvola_model, legacy.adaptive),
+            (0.5, 0.5, 1.0)
+        );
+        for invert_input in [false, true] {
+            let mut prev = None::<super::Thresholds>;
+            for weight in 0..=100 {
+                let current = super::Thresholds::for_options(
+                    &BinarizationOptions {
+                        text_weight: Some(weight),
+                        invert_input,
+                        ..Default::default()
+                    },
+                    1200,
+                );
+                if let Some(last) = prev {
+                    assert_eq!(current.tilenet < last.tilenet, invert_input);
+                    assert_eq!(current.sauvola_model < last.sauvola_model, invert_input);
+                    assert!(current.adaptive > last.adaptive);
+                }
+                if weight == 50 {
+                    assert!((current.tilenet - if invert_input { 0.9 } else { 0.1 }).abs() < 1e-6);
+                    assert!((current.adaptive - 0.91).abs() < 1e-6);
+                }
+                prev = Some(current);
+            }
+        }
+    }
+
+    #[test]
+    fn text_weight_resolution_correction_is_bounded() {
+        let opt = BinarizationOptions {
+            text_weight: Some(50),
+            ..Default::default()
+        };
+        for (h, expected) in [
+            (400, 0.94),
+            (900, 0.94),
+            (1200, 0.91),
+            (1600, 0.855),
+            (3000, 0.855),
+        ] {
+            let thresholds = super::Thresholds::for_options(&opt, h);
+            assert!((thresholds.adaptive - expected).abs() < 1e-6);
+        }
+        assert_eq!(super::scaled_otsu(253, 1.03), 254);
+    }
+
+    #[test]
+    fn text_weight_adaptive_fallback_preserves_polarity_and_blank_override() {
+        let (w, h) = (119, 80);
+        let gray: Vec<u8> = (0..w * h).map(|i| ((i % w) * 2) as u8).collect();
+        let rgb: Vec<u8> = gray.iter().flat_map(|&v| [v; 3]).collect();
+        let processor = super::HeavySauvolaProcessor {
+            cpu: super::CpuBinarizer::Adaptive,
+            student: None,
+            student_failed: std::sync::atomic::AtomicBool::new(true),
+            max_gpu_tile: std::sync::atomic::AtomicU32::new(512),
+        };
+        for invert_input in [false, true] {
+            let mut previous = vec![255; w * h];
+            for weight in [0, 50, 100] {
+                let mut opt = BinarizationOptions {
+                    text_weight: Some(weight),
+                    disable_gpu: true,
+                    adaptive: true,
+                    invert_input,
+                    ..Default::default()
+                };
+                let mask = binarize_image_raw(&rgb, w, h, &opt);
+                assert!(mask.iter().zip(&previous).all(|(a, b)| a <= b));
+                assert_ne!(mask, previous);
+                previous = mask;
+                opt.adaptive = false;
+                let fallback = processor
+                    .process_rgb_patch(&rgb, w as u32, h as u32, &opt)
+                    .unwrap();
+                assert_eq!(fallback.as_raw(), &previous);
+                opt.blank_threshold = Some(127);
+                let blank = binarize_gray(&gray, w, h, &opt);
+                opt.text_weight = None;
+                assert_eq!(blank, binarize_gray(&gray, w, h, &opt));
+            }
+        }
+    }
+
+    #[test]
     fn fast_on_the_cpu_is_the_adaptive_fallback() {
         let (width, height) = (160usize, 120usize);
         let rgb = text_like_page(width, height);
@@ -998,16 +1163,18 @@ mod tests {
             .chunks_exact(3)
             .map(|p| ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8)
             .collect();
-        let gpu = super::adaptive_on_gpu(&gray, width, height).expect("the kernels run");
-        assert_eq!(gpu.len(), width * height);
-        assert!(gpu.iter().all(|&v| v == 0 || v == 255));
-        assert_eq!(gpu[0], 255, "paper stays paper");
-        let cpu = improved_binarize(&gray, width, height);
-        let differing = gpu.iter().zip(&cpu).filter(|(a, b)| a != b).count();
-        assert!(
-            differing * 100 <= width * height,
-            "{differing} pixels differ between the kernels and the CPU algorithm"
-        );
+        for scale in [0.745, 0.91, 1.0, 1.03] {
+            let gpu = super::adaptive_on_gpu(&gray, width, height, scale).expect("the kernels run");
+            assert_eq!(gpu.len(), width * height);
+            assert!(gpu.iter().all(|&v| v == 0 || v == 255));
+            assert_eq!(gpu[0], 255, "paper stays paper");
+            let cpu = improved_binarize(&gray, width, height, scale);
+            let differing = gpu.iter().zip(&cpu).filter(|(a, b)| a != b).count();
+            assert!(
+                differing * 100 <= width * height,
+                "{differing} pixels differ between the kernels and the CPU algorithm"
+            );
+        }
     }
 
     #[test]
@@ -1079,21 +1246,24 @@ mod tests {
             })
             .collect();
         let img = image::RgbImage::from_raw(width as u32, height as u32, rgb).unwrap();
-        let whole = super::binarize_on_gpu_with(&student, &img, usize::MAX, 1024, 128).unwrap();
-        let tiled = super::binarize_on_gpu_with(&student, &img, 0, 512, 128).unwrap();
-        let differing = whole
-            .iter()
-            .zip(tiled.iter())
-            .filter(|(a, b)| a != b)
-            .count();
-        eprintln!(
-            "TILE PARITY: {differing} of {} pixels differ",
-            width * height
-        );
-        assert_eq!(
-            differing, 0,
-            "pixels differ between the tiled and the whole-page mask"
-        );
+        for cutoff in [0.5, 0.1] {
+            let whole =
+                super::binarize_on_gpu_with(&student, &img, cutoff, usize::MAX, 1024, 128).unwrap();
+            let tiled = super::binarize_on_gpu_with(&student, &img, cutoff, 0, 512, 128).unwrap();
+            let differing = whole
+                .iter()
+                .zip(tiled.iter())
+                .filter(|(a, b)| a != b)
+                .count();
+            eprintln!(
+                "TILE PARITY: {differing} of {} pixels differ",
+                width * height
+            );
+            assert_eq!(
+                differing, 0,
+                "pixels differ between the tiled and the whole-page mask"
+            );
+        }
     }
 
     #[test]

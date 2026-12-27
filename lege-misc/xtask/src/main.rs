@@ -65,14 +65,19 @@ fn build_appimage(extra_args: Vec<String>) -> Result<(), String> {
     }
 }
 
-// The lock pins git commits, so plain builds miss branch updates: cargo update every git dependency here and in ../liminaldoc, then build.
+// The lock pins git commits, so plain builds miss branch updates: cargo update every git dependency here and in ../lview and ../ldoc, then build.
 fn build_latest(build_args: Vec<String>) -> Result<(), String> {
     let root = workspace_root()?;
     refresh_git_dependencies(&root, "Lege-ecosystem")?;
-    if let Some(liminaldoc) = root.parent().map(|parent| parent.join("liminaldoc"))
-        && liminaldoc.join("Cargo.lock").is_file()
-    {
-        refresh_git_dependencies(&liminaldoc, "liminaldoc")?;
+    if let Some(parent) = root.parent() {
+        for label in ["lview", "ldoc"] {
+            let sibling = parent.join(label);
+            if sibling.join("Cargo.lock").is_file()
+                && let Err(err) = refresh_git_dependencies(&sibling, label)
+            {
+                eprintln!("warning: skipping {label} refresh: {err}");
+            }
+        }
     }
     let mut build = Command::new("cargo");
     build
@@ -151,7 +156,7 @@ fn workspace_root() -> Result<PathBuf, String> {
 
 fn print_help() {
     println!(
-        "Lege build and packaging tasks\n\n  cargo latest [cargo build options]\n      Move the git dependencies in Cargo.lock (exprim, liminalkit) to the head\n      of their branches, and those of ../liminaldoc when it is checked out,\n      then build lege and lege-gui (for example `cargo latest --release`).\n\n  cargo appimage [viewer]\n      Build target/appimage/Lege-<version>-<arch>.AppImage\n      Defaults to the liminalUI GUI; pass `viewer` to use the Liminaldoc reader.\n\nEnvironment forwarded to scripts/build-appimage.sh:\n  APPIMAGETOOL                appimagetool executable/path\n  APPIMAGE_GUI                 gui variant: liminalui (default) or viewer\n  APPIMAGE_UPDATE_INFORMATION AppImage update metadata string\n  LEGE_CARGO_FEATURES         Additional Cargo features"
+        "Lege build and packaging tasks\n\n  cargo latest [cargo build options]\n      Move the git dependencies in Cargo.lock (exprim, liminalkit) to the head\n      of their branches, and those of ../lview and ../ldoc when present,\n      then build lege and lege-gui (for example `cargo latest --release`).\n\n  cargo appimage [viewer]\n      Build target/appimage/Lege-<version>-<arch>.AppImage\n      Defaults to the liminalUI GUI; pass `viewer` to use the LiminalView document reader.\n\nEnvironment forwarded to scripts/build-appimage.sh:\n  APPIMAGETOOL                appimagetool executable/path\n  APPIMAGE_GUI                 gui variant: liminalui (default) or viewer\n  APPIMAGE_UPDATE_INFORMATION AppImage update metadata string\n  LEGE_CARGO_FEATURES         Additional Cargo features"
     );
 }
 

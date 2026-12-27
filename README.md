@@ -38,7 +38,7 @@ JNI library and Gradle host for arm64 Android 9 and later, aimed at e-ink device
 
 Icons, the HTML pages the desktop app opens from About, Linux and macOS packaging notes, the `xtask` AppImage helper, the C ABI over the renderer, and the Python JBIG2 binding. [lege-misc/README.md](lege-misc/README.md).
 
-The native reader and writer build from the sibling `../liminaldoc` checkout. They use these PDF crates through path dependencies.
+The native reader and writer build from the sibling checkouts `../lview` and `../ldoc`. They use these PDF crates through path dependencies.
 
 ## Build
 

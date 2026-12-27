@@ -23,7 +23,7 @@ Lege is a fully-automatic PDF processor for E-Ink ebook readers. It renders PDF 
 | `jp2lam` | GitHub `liminalism/exprim` `main` (`codecs/jp2lam/`) | JPEG2000 codec |
 | `djvu_encoder` | GitHub `liminalism/exprim` `main` (`codecs/djvulibrust/`) | AGPL DjVu library linked by Lege; standalone codec CLI retained |
 | `lege-gui-liminalui` | `lege-process/GUI/liminalUI/` | liminalUI GUI frontend; produces bin `lege-gui` (the only frontend) |
-| Liminaldoc reader and writer | `../liminaldoc/` | Separate native document product; old source copies remain here during migration |
+| LiminalView and Liminaldoc | `../lview/`, `../ldoc/` | Native viewer and manuscript writer |
 | Shared assets/tools | `lege-misc/` | Icons, packaging, scripts, docs, dev utilities, and `xtask` |
 
 The only workspace default member is `lege-process`. Its default `gui`
@@ -53,8 +53,8 @@ Liminaldoc has its own Cargo workspace:
 |---|---|---|
 | `lege` | `lege` | `lege-process/` |
 | `lege-gui` | `lege` (default `gui` feature), or `lege-gui-liminalui` alone | `lege-process/GUI/liminalUI/` |
-| `liminaldoc-reader` | `liminaldoc-reader` | `../liminaldoc/crates/liminal-reader/` |
-| `liminaldoc-writer` | `docwrite-app` | `../liminaldoc/crates/docwrite-app/` |
+| `liminaldoc-reader` | `liminaldoc-reader` | `../lview/crates/liminal-reader/` |
+| `liminaldoc-writer` | `docwrite-app` | `../ldoc/crates/docwrite-app/` |
 
 ## Build commands
 
@@ -63,7 +63,7 @@ Liminaldoc has its own Cargo workspace:
 cargo cli                 # CLI only          -> lege
 cargo gui                 # CLI + liminalUI GUI -> lege, lege-gui   (the default)
 cargo viewer              # Liminaldoc reader -> liminaldoc-reader
-cargo latest              # move git dependencies (exprim + codecs, liminalkit) in Cargo.lock, and in ../liminaldoc's, to their newest commit, then build
+cargo latest              # move git dependencies (exprim + codecs, liminalkit) in Cargo.lock, and in ../lview and ../ldoc, to their newest commit, then build
 cargo liminaldoc          # all Liminaldoc binaries
 
 # Standard release build (CLI + liminalUI GUI, via workspace default-members)
@@ -320,6 +320,10 @@ runtime asset becomes the no-GPU binarizer in any build.
 ## Desktop GUI
 
 The only processor GUI is liminalUI (`lege-process/GUI/liminalUI`, package `lege-gui-liminalui`, binary `lege-gui`). It does not link Freya or Skia; the Freya GUI and the vendored `freya-main` tree have been removed. The GUI embeds Inter from `lege-process/GUI/liminalUI/fonts/` at compile time. File dialogs use the vendored `rfd` crate at `lege-process/GUI/rfd`.
+
+## Releases & updater
+
+When helping prepare or publish a GitHub release (version bumps, portable ZIP / AppImage assets, `update.json` manifest generation, AKR commit/tag flow, and post-release verification), consult `docs/GITHUB-RELEASE-GUIDE.md`.
 
 ## Debug tracing
 

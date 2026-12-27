@@ -36,6 +36,7 @@ pub struct GuiButtonsText {
     pub cancel: String,
 }
 
+#[allow(dead_code)] // Full locale JSON schema validated by `bundled_locales_match_the_gui_schema`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct GuiLabelsText {
     pub output_format: String,
@@ -87,6 +88,7 @@ pub struct GuiTooltipsText {
     pub reflow: String,
 }
 
+#[allow(dead_code)] // Full locale JSON schema validated by `bundled_locales_match_the_gui_schema`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct GuiStatusText {
     pub ready: String,
@@ -106,6 +108,7 @@ pub struct GuiStatusText {
     pub failed_start_processing: String,
 }
 
+#[allow(dead_code)] // Full locale JSON schema validated by `bundled_locales_match_the_gui_schema`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct GuiQueueText {
     pub queue_button: String,
@@ -138,6 +141,7 @@ pub struct GuiPopupsText {
     pub folder_no_supported_images: String,
 }
 
+#[allow(dead_code)] // Full locale JSON schema validated by `bundled_locales_match_the_gui_schema`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct GuiProgressText {
     pub eta: String,

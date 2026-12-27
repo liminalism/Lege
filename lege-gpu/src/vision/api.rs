@@ -417,6 +417,11 @@ impl SauvolaProcessor {
     }
 
     pub fn binarize_rgb(&self, image: &RgbImage) -> Result<GrayImage> {
+        self.binarize_rgb_with_cutoff(image, 0.5)
+    }
+
+    pub fn binarize_rgb_with_cutoff(&self, image: &RgbImage, cutoff: f32) -> Result<GrayImage> {
+        anyhow::ensure!(cutoff.is_finite(), "nonfinite binarization cutoff");
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             bail!("sauvola input image must be non-empty");
@@ -474,7 +479,7 @@ impl SauvolaProcessor {
                 .and_then(|outputs| {
                     let output = graph_output(&entry.graph, &outputs, 0)
                         .context("sauvola output missing from WGPU result")?;
-                    nhwc_gray_tensor_to_image(output)
+                    nhwc_gray_tensor_to_image(output, cutoff)
                 })
         };
         if run_result.is_err() {
@@ -485,6 +490,15 @@ impl SauvolaProcessor {
 
     // Fully convolutional models only: padding shifts models with global statistics.
     pub fn binarize_rgb_padded(&self, image: &RgbImage, multiple: u32) -> Result<GrayImage> {
+        self.binarize_rgb_padded_with_cutoff(image, multiple, 0.5)
+    }
+
+    pub fn binarize_rgb_padded_with_cutoff(
+        &self,
+        image: &RgbImage,
+        multiple: u32,
+        cutoff: f32,
+    ) -> Result<GrayImage> {
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             bail!("sauvola input image must be non-empty");
@@ -493,12 +507,12 @@ impl SauvolaProcessor {
         let pw = width.div_ceil(multiple) * multiple;
         let ph = height.div_ceil(multiple) * multiple;
         if pw == width && ph == height {
-            return self.binarize_rgb(image);
+            return self.binarize_rgb_with_cutoff(image, cutoff);
         }
         let padded = RgbImage::from_fn(pw, ph, |x, y| {
             *image.get_pixel(x.min(width - 1), y.min(height - 1))
         });
-        let mask = self.binarize_rgb(&padded)?;
+        let mask = self.binarize_rgb_with_cutoff(&padded, cutoff)?;
         Ok(image::imageops::crop_imm(&mask, 0, 0, width, height).to_image())
     }
 }
@@ -554,6 +568,11 @@ impl SauvolaCpuProcessor {
     }
 
     pub fn binarize_rgb(&self, image: &RgbImage) -> Result<GrayImage> {
+        self.binarize_rgb_with_cutoff(image, 0.5)
+    }
+
+    pub fn binarize_rgb_with_cutoff(&self, image: &RgbImage, cutoff: f32) -> Result<GrayImage> {
+        anyhow::ensure!(cutoff.is_finite(), "nonfinite binarization cutoff");
         let (width, height) = image.dimensions();
         if width == 0 || height == 0 {
             bail!("sauvola input image must be non-empty");
@@ -590,7 +609,7 @@ impl SauvolaCpuProcessor {
         let output = outputs
             .get(out_name)
             .with_context(|| format!("sauvola output `{out_name}` missing"))?;
-        nhwc_gray_tensor_to_image(output)
+        nhwc_gray_tensor_to_image(output, cutoff)
     }
 }
 
@@ -1530,7 +1549,7 @@ fn rgb_to_nhwc_gray_native(image: &RgbImage) -> Tensor {
     }
 }
 
-fn nhwc_gray_tensor_to_image(tensor: &Tensor) -> Result<GrayImage> {
+fn nhwc_gray_tensor_to_image(tensor: &Tensor, cutoff: f32) -> Result<GrayImage> {
     if tensor.shape.len() != 4 || tensor.shape[0] != 1 || tensor.shape[3] != 1 {
         bail!(
             "expected NHWC grayscale tensor [1,H,W,1], got {:?}",
@@ -1542,7 +1561,7 @@ fn nhwc_gray_tensor_to_image(tensor: &Tensor) -> Result<GrayImage> {
     let mut image = GrayImage::new(w as u32, h as u32);
     for y in 0..h {
         for x in 0..w {
-            let value = if tensor.data[y * w + x] > 0.5 {
+            let value = if tensor.data[y * w + x] > cutoff {
                 255u8
             } else {
                 0u8

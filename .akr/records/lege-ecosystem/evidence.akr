@@ -3902,6 +3902,32 @@ record lege-ecosystem.evidence.sideways-pages-rotate-in-source-20261127/1 : evid
     author "dk"
 }
 
+record lege-ecosystem.evidence.signoff-lege-ecosystem-work-unified-binarization-text-exports/1 : evidence {
+    title "Manual signoff for `exports` on lege-ecosystem.work.unified-binarization-text-weight"
+    state verified
+    result pass
+    method manual
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    summary """
+        Page plans, margin masks, blank-page tests and source MRC passthrough tests passed, including separate JBIG2 bytes and decoded background. Reopened PDF and DjVu exports at three weights and grayscale and OCR PDF samples. OCR text present with errors. See text-weight-windows-20261227.
+        """
+    author "dk"
+    created_at 2026-12-27
+}
+
+record lege-ecosystem.evidence.signoff-lege-ecosystem-work-unified-binarization-text-mapping/1 : evidence {
+    title "Manual signoff for `mapping` on lege-ecosystem.work.unified-binarization-text-weight"
+    state verified
+    result pass
+    method manual
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    summary """
+        Locked Windows default build, 71 focused tests passed with LEGE_RUN_GPU_TESTS=1, including parser, GUI input and persistence, both GPU executors, model tiling, inverted polarity and simulated CPU fallback. Compared omitted Fast with pre-weight CPU CLI and reopened weighted outputs, see text-weight-windows-20261227. Optional CPU model calibrated using ONNX Runtime only.
+        """
+    author "dk"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.evidence.single-binarizer-tests-20261114/1 : evidence {
     title "After the binarization methods and GPU kernels were removed: lege 379 + 24, GUI 85, lege-gpu 78, lege-ocr 70, lege-ipc 2 tests pass"
     state verified
@@ -4122,6 +4148,18 @@ record lege-ecosystem.evidence.structures-smask-policy/1 : evidence {
     summary """
         Pages 49, 66, and 72 each emitted exactly one full-page 1-bit dithered image plus the source-resolution JBIG2 stencil; all 24 pages in 49-72 logged preserved MRC mode=Stucki.
         """
+}
+
+record lege-ecosystem.evidence.text-weight-windows-20261227/1 : evidence {
+    title "Windows text-weight comparison at 900, 1200 and 1600 px on one scan"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    summary """
+        Working tree, locked default features, NVIDIA RTX 4060 Laptop Vulkan, driver 621.47. Recovered grayscale samples from one scan, layout and cover off. Reopened generic JBIG2 PDF masks were nested at 0, 50, 100 on the six resolution-study pages. The 1200 px sample of three text pages and one blank gave Best/Fast percent black at 50 of 13.47/13.91, 12.98/13.51, 4.14/4.30, 0/0. At 50 on five additional same-book pages, using the central 80% vertically minus 50px side strips, median symmetric relative gaps in black area and a stroke proxy (4 area / horizontal and vertical edge crossings) were 5.3% and 4.1% at 900, 3.9% and 2.1% at 1600. Before bounding the adaptive multiplier correction to +0.030 at 900 and -0.055 at 1600 these gaps were 1.4% and 8.6%, 9.2% and 2.7%. A nearly blank page in the six-page sample gave a 99% relative gap (0.12 vs 0.04 percent black) at 1600 light. CPU unweighted Fast matched the pre-weight PDF byte for byte. Best with GPU disabled gave identical JBIG2 streams and decoded pages to CPU Fast at 50 despite differing file order. ddjvu reopened all 12 CPU Fast output pages with monotone ink counts, up to 100 differing pixels vs PDF. OCR emitted 2931 characters including recognition errors. No cross-book calibration, no accuracy or universal parity claim.
+        """
+    author "dk"
 }
 
 record lege-ecosystem.evidence.thorough-ppocrv6-focused-tests-20260822/1 : evidence {

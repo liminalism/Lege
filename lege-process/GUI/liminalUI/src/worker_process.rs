@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 use anyhow::Result;
@@ -255,6 +255,12 @@ pub fn gui_options_to_cli_args(
             .into(),
         ]),
     }
+    if options.page_treatment() != PageTreatment::Grayscale
+        && let Some(weight) = options.text_weight
+    {
+        args.push("--text-weight".into());
+        args.push(weight.to_string().into());
+    }
     if options.flatten_pages {
         args.push("--flatten".into());
     }
@@ -366,13 +372,13 @@ fn push_margin_args(args: &mut Vec<OsString>, options: &ProcessingOptions) {
 // Only the owner thread signals the OS process, so a delayed cancel can never hit a reused PID.
 #[derive(Clone)]
 pub struct WorkerStop {
-    pid: u32,
+    pid: Arc<AtomicU32>,
     sender: flume::Sender<()>,
 }
 
 impl WorkerStop {
     pub fn pid(&self) -> u32 {
-        self.pid
+        self.pid.load(Ordering::Acquire)
     }
     fn request(&self) {
         let _ = self.sender.try_send(());
@@ -399,7 +405,7 @@ impl WorkerHandle {
     }
     pub fn pid(&self) -> u32 {
         match self {
-            Self::Process(stop) => stop.pid,
+            Self::Process(stop) => stop.pid(),
             Self::Supervisor { .. } => 0,
         }
     }
@@ -444,6 +450,12 @@ fn wait_for_child(
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "worker probe timed out",
+                ))
+            } else if !matches!(phase, Phase::Running) {
+                // A consumed stop request must also suppress the GPU startup retry.
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "worker stopped",
                 ))
             } else {
                 Ok(status)
@@ -632,10 +644,21 @@ pub fn spawn_lege_worker(
         anyhow::anyhow!("Failed to launch lege worker ({:?}): {}", cli_path, e)
     })?;
 
-    monitor_worker(child, gui_task_id, events_tx, log_tx, run_log_path)
+    let allow_cpu = !std::env::var("WGPU_REQUIRE_REAL_GPU")
+        .is_ok_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
+    monitor_worker(
+        child,
+        (cfg!(windows) && allow_cpu).then_some(cmd),
+        gui_task_id,
+        events_tx,
+        log_tx,
+        run_log_path,
+    )
 }
 
 enum WorkerProtocolState {
+    Starting,
+    GpuStartup,
     Streaming,
     Terminal(WorkerProgressUpdate),
 }
@@ -645,13 +668,13 @@ fn read_worker_protocol(
     task_id: u64,
     progress: &flume::Sender<WorkerProgressUpdate>,
 ) -> std::io::Result<WorkerProtocolState> {
-    let mut state = WorkerProtocolState::Streaming;
+    let mut state = WorkerProtocolState::Starting;
     for line in BufReader::new(stdout).lines() {
         let line = line?;
         let Ok(update) = serde_json::from_str::<WorkerProgressUpdate>(&line) else {
             continue;
         };
-        if !matches!(state, WorkerProtocolState::Streaming) {
+        if matches!(state, WorkerProtocolState::Terminal(_)) {
             continue;
         }
         match update {
@@ -659,6 +682,17 @@ fn read_worker_protocol(
                 state = WorkerProtocolState::Terminal(update.with_task_id(task_id))
             }
             update => {
+                state = match &update {
+                    WorkerProgressUpdate::Status {
+                        status: WorkerProcessingStatus::PipelineMessage { stage, .. },
+                        ..
+                    } if matches!(state, WorkerProtocolState::Starting)
+                        && stage == lege_ipc::GPU_STARTUP_STAGE =>
+                    {
+                        WorkerProtocolState::GpuStartup
+                    }
+                    _ => WorkerProtocolState::Streaming,
+                };
                 let _ = progress.send(update.with_task_id(task_id));
             }
         }
@@ -668,13 +702,93 @@ fn read_worker_protocol(
 
 fn monitor_worker(
     mut child: std::process::Child,
+    mut cpu_retry: Option<std::process::Command>,
     task_id: u64,
     events: flume::Sender<WorkerProgressUpdate>,
     log_tx: Option<flume::Sender<String>>,
     run_log: PathBuf,
 ) -> Result<WorkerHandle> {
-    let pid = child.id();
+    let pid = Arc::new(AtomicU32::new(child.id()));
     let (stop_tx, stop_rx) = flume::bounded(1);
+    let stop = WorkerStop {
+        pid: pid.clone(),
+        sender: stop_tx,
+    };
+    std::thread::spawn(move || {
+        let outcome = loop {
+            let attempt = wait_for_worker(
+                &mut child,
+                task_id,
+                &events,
+                log_tx.clone(),
+                &run_log,
+                stop_rx.clone(),
+            );
+            let attempt = match attempt {
+                Ok(result) => result,
+                Err(error) => {
+                    break WorkerProgressUpdate::Error {
+                        task_id,
+                        error: error.to_string(),
+                        metrics: None,
+                    };
+                }
+            };
+            if attempt.gpu_startup_crashed()
+                && let Some(mut cmd) = cpu_retry.take()
+                && matches!(stop_rx.try_recv(), Err(flume::TryRecvError::Empty))
+            {
+                let message = "GPU startup crashed (0xc0000005). Retrying on CPU without GPU layout detection.";
+                append_worker_log(&format!("task {task_id}: {message}"));
+                append_run_log(&run_log, message);
+                let _ = events.send(WorkerProgressUpdate::Status {
+                    task_id,
+                    status: WorkerProcessingStatus::PipelineMessage {
+                        stage: "GPU Warning".into(),
+                        message: message.into(),
+                    },
+                    metrics: None,
+                });
+                match cmd.env("LEGE_DISABLE_GPU", "1").spawn() {
+                    Ok(next) => {
+                        child = next;
+                        pid.store(child.id(), Ordering::Release);
+                        continue;
+                    }
+                    Err(error) => {
+                        break WorkerProgressUpdate::Error {
+                            task_id,
+                            error: format!("{message} CPU worker failed to start: {error}"),
+                            metrics: None,
+                        };
+                    }
+                }
+            }
+            break attempt.outcome(task_id);
+        };
+        if let WorkerProgressUpdate::Error { error, .. } = &outcome {
+            append_worker_log(&format!("task {task_id}: {error}"));
+            append_run_log(&run_log, error);
+        }
+        let _ = events.send(outcome);
+    });
+    Ok(WorkerHandle::Process(stop))
+}
+
+struct WorkerExit {
+    exit: std::io::Result<std::process::ExitStatus>,
+    protocol: Result<WorkerProtocolState, String>,
+    tail: String,
+}
+
+fn wait_for_worker(
+    child: &mut std::process::Child,
+    task_id: u64,
+    events: &flume::Sender<WorkerProgressUpdate>,
+    log_tx: Option<flume::Sender<String>>,
+    run_log: &Path,
+    stop_rx: flume::Receiver<()>,
+) -> Result<WorkerExit> {
     let stdout = child
         .stdout
         .take()
@@ -686,7 +800,7 @@ fn monitor_worker(
     let progress = events.clone();
     let stdout_thread =
         std::thread::spawn(move || read_worker_protocol(stdout, task_id, &progress));
-    let stderr_run_log = run_log.clone();
+    let stderr_run_log = run_log.to_owned();
     let stderr_thread = std::thread::spawn(move || {
         let mut tail = VecDeque::with_capacity(50);
         for line in BufReader::new(stderr)
@@ -705,21 +819,37 @@ fn monitor_worker(
         }
         tail
     });
-    std::thread::spawn(move || {
-        let exit = wait_for_child(&mut child, stop_rx, None);
-        let protocol = stdout_thread
-            .join()
-            .map_err(|_| "worker stdout reader panicked".to_string())
-            .and_then(|result| {
-                result.map_err(|error| format!("worker stdout read failed: {error}"))
-            });
-        let tail = stderr_thread
-            .join()
-            .unwrap_or_default()
-            .into_iter()
-            .collect::<Vec<_>>()
-            .join("\n");
-        let outcome = match (exit, protocol) {
+    let exit = wait_for_child(child, stop_rx, None);
+    let protocol = stdout_thread
+        .join()
+        .map_err(|_| "worker stdout reader panicked".to_string())
+        .and_then(|result| result.map_err(|error| format!("worker stdout read failed: {error}")));
+    let tail = stderr_thread
+        .join()
+        .unwrap_or_default()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(WorkerExit {
+        exit,
+        protocol,
+        tail,
+    })
+}
+
+impl WorkerExit {
+    fn gpu_startup_crashed(&self) -> bool {
+        const ACCESS_VIOLATION: i32 = 0xc0000005u32 as i32;
+        matches!(self.protocol, Ok(WorkerProtocolState::GpuStartup))
+            && self
+                .exit
+                .as_ref()
+                .is_ok_and(|s| s.code() == Some(ACCESS_VIOLATION))
+    }
+
+    fn outcome(self, task_id: u64) -> WorkerProgressUpdate {
+        let tail = self.tail;
+        match (self.exit, self.protocol) {
             (_, Ok(WorkerProtocolState::Terminal(error @ WorkerProgressUpdate::Error { .. }))) => {
                 error
             }
@@ -744,17 +874,8 @@ fn monitor_worker(
                     metrics: None,
                 }
             }
-        };
-        if let WorkerProgressUpdate::Error { error, .. } = &outcome {
-            append_worker_log(&format!("task {task_id}: {error}"));
-            append_run_log(&run_log, error);
         }
-        let _ = events.send(outcome);
-    });
-    Ok(WorkerHandle::Process(WorkerStop {
-        pid,
-        sender: stop_tx,
-    }))
+    }
 }
 
 async fn probe_output(
@@ -856,6 +977,88 @@ pub async fn probe_file_json(path: &PathBuf) -> Result<serde_json::Value> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn gpu_startup_worker_fixture() {
+        let Ok(case) = std::env::var("LEGE_TEST_GPU_WORKER") else {
+            return;
+        };
+        use std::io::Write;
+        let retry = std::env::var("LEGE_DISABLE_GPU").as_deref() == Ok("1");
+        println!();
+        if retry && case != "twice" {
+            println!(r#"{{"type":"completed","task_id":0,"message":"CPU","metrics":null}}"#);
+            return;
+        }
+        println!(
+            r#"{{"type":"status","task_id":0,"status":{{"kind":"pipeline_message","stage":"gpu_device_startup","message":"starting"}},"metrics":null}}"#
+        );
+        eprintln!("wgpu: found 1 adapter(s)");
+        if case == "late" {
+            println!(
+                r#"{{"type":"status","task_id":0,"status":{{"kind":"initializing"}},"metrics":null}}"#
+            );
+        }
+        std::io::stdout().flush().unwrap();
+        std::process::exit(if case == "ordinary" {
+            1
+        } else {
+            0xc0000005u32 as i32
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gpu_startup_retries_only_a_pre_document_access_violation_once() {
+        for (case, retry, success) in [
+            ("early", true, true),
+            ("late", false, false),
+            ("ordinary", false, false),
+            ("twice", true, false),
+        ] {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "worker_process::tests::gpu_startup_worker_fixture",
+                "--nocapture",
+            ])
+            .env("LEGE_TEST_GPU_WORKER", case)
+            .env_remove("LEGE_DISABLE_GPU")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+            let child = cmd.spawn().unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let log = directory.path().join("run.log");
+            let (tx, rx) = flume::unbounded();
+            let _handle = monitor_worker(child, Some(cmd), 41, tx, None, log.clone()).unwrap();
+            let mut warnings = 0;
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
+                    WorkerProgressUpdate::Status {
+                        status: WorkerProcessingStatus::PipelineMessage { stage, .. },
+                        ..
+                    } if stage == "GPU Warning" => warnings += 1,
+                    WorkerProgressUpdate::Status { .. } => {}
+                    WorkerProgressUpdate::Completed {
+                        task_id: 41,
+                        message,
+                        ..
+                    } if message == "CPU" && success => break,
+                    WorkerProgressUpdate::Error { task_id: 41, .. } if !success => break,
+                    other => panic!("{case}: {other:?}"),
+                }
+            }
+            assert_eq!(warnings, usize::from(retry), "{case}");
+            assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).is_err());
+            assert!(
+                std::fs::read_to_string(log)
+                    .unwrap()
+                    .contains("wgpu: found 1 adapter(s)")
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn lifecycle_probe_timeout_reaps_the_child() {
@@ -919,8 +1122,15 @@ mod tests {
             .spawn()
             .unwrap();
         let (sender, events) = flume::unbounded();
-        let handle =
-            monitor_worker(child, 41, sender, None, directory.path().join("run.log")).unwrap();
+        let handle = monitor_worker(
+            child,
+            None,
+            41,
+            sender,
+            None,
+            directory.path().join("run.log"),
+        )
+        .unwrap();
         (handle, events, directory)
     }
 
@@ -1112,6 +1322,25 @@ mod tests {
             cli_arg_after(&plain, "--binarization").as_deref(),
             Some("model")
         );
+        assert!(cli_arg_after(&plain, "--text-weight").is_none());
+        options.text_weight = Some(0);
+        assert_eq!(
+            cli_arg_after(&args(&options), "--text-weight").as_deref(),
+            Some("0")
+        );
+        options.set_text_mode(2);
+        assert!(cli_arg_after(&args(&options), "--text-weight").is_none());
+        options.set_text_mode(1);
+        assert_eq!(
+            cli_arg_after(&args(&options), "--text-weight").as_deref(),
+            Some("0")
+        );
+        options.set_preserve_mode(true);
+        assert_eq!(
+            cli_arg_after(&args(&options), "--text-weight").as_deref(),
+            Some("0")
+        );
+        options = ProcessingOptions::new();
         for retired in ["--threshold", "--sauvola-k", "--flatten"] {
             assert!(!plain.iter().any(|arg| arg == retired), "{retired}");
         }

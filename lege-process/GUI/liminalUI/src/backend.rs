@@ -7,16 +7,14 @@ use std::sync::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::models::{OutputFormat, ProcessingOptions};
-use crate::worker_process::{
-    WorkerHandle, WorkerProgressUpdate, WorkerStop, probe_file_json, spawn_lege_worker,
-};
+use crate::worker_process::{WorkerHandle, WorkerProgressUpdate, WorkerStop, spawn_lege_worker};
 
 use crate::models::DocumentItem;
 pub use crate::settings::{
-    clear_resolution_preset, load_resolution_preset, load_settings as load_saved_settings,
-    save_resolution_preset,
+    load_resolution_preset, load_settings as load_saved_settings, save_resolution_preset,
+    save_settings as save_saved_settings,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
 pub const DOCUMENTATION_HTML: &str = include_str!("../../../../lege-misc/docs/documentation.html");
 pub const LICENSES_HTML: &str = include_str!("../../../../lege-misc/docs/licenses.html");
@@ -27,49 +25,6 @@ pub struct TrackerInfo {
     pub id: u64,
     pub input_path: PathBuf,
     pub output_path: PathBuf,
-}
-
-pub async fn check_pdf_has_ocr(pdf_path: &PathBuf) -> Result<Option<bool>> {
-    if !is_pdf_file(pdf_path) {
-        return Ok(None);
-    }
-    match probe_file_json(pdf_path).await {
-        Ok(json) => {
-            let has_ocr = json.get("has_ocr").and_then(|v| v.as_bool());
-            Ok(has_ocr)
-        }
-        Err(_) => Ok(None),
-    }
-}
-
-pub async fn estimate_original_size_for_page_range(
-    input_path: &PathBuf,
-    page_range: &Option<String>,
-    fallback_size: u64,
-) -> u64 {
-    let Some(range) = page_range
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return fallback_size;
-    };
-
-    let Some(total_pages) = precheck_page_count(input_path.clone()).await else {
-        return fallback_size;
-    };
-    if total_pages == 0 {
-        return fallback_size;
-    }
-
-    let Some(selected_pages) = selected_page_count(range, total_pages) else {
-        return fallback_size;
-    };
-    if selected_pages == 0 {
-        return fallback_size;
-    }
-
-    ((fallback_size as f64 / total_pages as f64) * selected_pages as f64).round() as u64
 }
 
 pub fn validate_page_range_for_totals(range: &str, known_page_counts: &[u32]) -> Result<(), ()> {
@@ -197,32 +152,6 @@ pub fn check_input_readable(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-pub async fn precheck_page_count(path: PathBuf) -> Option<u32> {
-    if path.is_dir() {
-        let n = get_image_files_in_directory(&path).ok()?.len();
-        return Some(n as u32);
-    }
-    match probe_file_json(&path).await {
-        Ok(json) => json.get("pages").and_then(|v| v.as_u64()).map(|v| v as u32),
-        Err(_) => None,
-    }
-}
-
-pub fn calculate_path_size(path: &PathBuf) -> u64 {
-    if path.is_file() {
-        std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
-    } else if path.is_dir() {
-        get_image_files_in_directory(path)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|img_path| std::fs::metadata(img_path).ok())
-            .map(|m| m.len())
-            .sum()
-    } else {
-        0
-    }
-}
-
 pub fn generate_output_filename(
     input_path: &PathBuf,
     output_base: &PathBuf,
@@ -251,6 +180,35 @@ pub fn generate_output_filename(
     }
 }
 
+fn deduplicate_output_path(candidate: PathBuf, reserved: &mut HashSet<PathBuf>) -> PathBuf {
+    if !reserved.contains(&candidate) && !candidate.exists() {
+        reserved.insert(candidate.clone());
+        return candidate;
+    }
+    let parent = candidate
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    let stem = candidate
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let ext = candidate
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let mut suffix = 2u32;
+    loop {
+        let next = parent.join(format!("{stem}_{suffix}{ext}"));
+        if !reserved.contains(&next) && !next.exists() {
+            reserved.insert(next.clone());
+            return next;
+        }
+        suffix = suffix.saturating_add(1);
+    }
+}
+
 pub async fn start_async_processing(
     queue: VecDeque<DocumentItem>,
     options: &ProcessingOptions,
@@ -269,6 +227,7 @@ pub async fn start_async_processing(
         .ok_or_else(|| anyhow::anyhow!("No output path specified"))?;
 
     let mut tracker_infos = Vec::new();
+    let mut reserved_outputs = HashSet::new();
     let mut next_task_id: u64 = 0;
 
     for document in queue.iter() {
@@ -286,7 +245,10 @@ pub async fn start_async_processing(
             None
         };
         let base = per_file_base.as_ref().unwrap_or(output_path);
-        let output_file_path = generate_output_filename(&input_path, base, options);
+        let output_file_path = deduplicate_output_path(
+            generate_output_filename(&input_path, base, options),
+            &mut reserved_outputs,
+        );
         tracker_infos.push(TrackerInfo {
             id: task_id,
             input_path,
@@ -452,9 +414,7 @@ fn run_scheduled_worker(
 pub fn open_with_system(target: &str) -> Result<()> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
-            .spawn()?;
+        open::that_detached(target)?;
     }
 
     #[cfg(target_os = "macos")]
@@ -606,32 +566,44 @@ pub fn open_embedded_document(file_name: &str, contents: &str) -> Result<()> {
     open_with_system(&embedded_document_url(file_name)?)
 }
 
-pub fn truncate_path(path: &std::path::Path, max_len: usize) -> String {
+pub fn truncate_path(path: &std::path::Path, max_chars: usize) -> String {
     let path_str = path.to_string_lossy();
-    if path_str.len() <= max_len {
-        return path_str.to_string();
+    if path_str.chars().count() <= max_chars {
+        return path_str.into_owned();
     }
 
-    let mut components: Vec<_> = path
+    let mut components: Vec<String> = path
         .components()
-        .map(|c| c.as_os_str().to_string_lossy())
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
-    let mut result = String::new();
+    let Some(final_part) = components.pop() else {
+        return path_str.chars().take(max_chars).collect();
+    };
+    let prefix = format!("…{}", std::path::MAIN_SEPARATOR_STR);
+    let prefix_chars = prefix.chars().count();
+    let final_chars = final_part.chars().count();
+    if prefix_chars + final_chars >= max_chars {
+        let keep = max_chars.saturating_sub(prefix_chars);
+        if keep == 0 {
+            return "…".to_string();
+        }
+        let tail: String = final_part
+            .chars()
+            .skip(final_chars.saturating_sub(keep))
+            .collect();
+        return format!("{prefix}{tail}");
+    }
 
+    let mut result = final_part;
     while let Some(part) = components.pop() {
-        let separator = if result.is_empty() {
-            ""
-        } else {
-            std::path::MAIN_SEPARATOR_STR
-        };
-        let new_result = format!("{}{}{}", part, separator, result);
-        if new_result.len() + 4 > max_len {
+        let candidate = format!("{part}{}{result}", std::path::MAIN_SEPARATOR_STR);
+        if prefix_chars + candidate.chars().count() > max_chars {
             break;
         }
-        result = new_result;
+        result = candidate;
     }
 
-    format!("...{}{}", std::path::MAIN_SEPARATOR_STR, result)
+    format!("{prefix}{result}")
 }
 
 #[cfg(test)]
@@ -695,5 +667,47 @@ mod embedded_document_tests {
                 .windows(DOCUMENTATION_HTML.len())
                 .any(|window| window == DOCUMENTATION_HTML.as_bytes())
         );
+    }
+
+    #[test]
+    fn duplicate_stems_within_one_second_get_distinct_output_paths() {
+        let mut reserved = std::collections::HashSet::new();
+        let base = std::env::temp_dir().join("lege-dedup-test");
+        let first =
+            super::deduplicate_output_path(base.join("document_processed_1.pdf"), &mut reserved);
+        let second =
+            super::deduplicate_output_path(base.join("document_processed_1.pdf"), &mut reserved);
+        let third =
+            super::deduplicate_output_path(base.join("document_processed_1.pdf"), &mut reserved);
+        assert_ne!(first, second);
+        assert_ne!(second, third);
+        assert!(
+            second
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("_2.pdf")
+        );
+        assert!(
+            third
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("_3.pdf")
+        );
+    }
+
+    #[test]
+    fn truncate_path_preserves_long_filename_and_utf8() {
+        let long = std::path::Path::new(r"D:\Books\VeryLongScannedBookTitle_1923_Edition.pdf");
+        let truncated = super::truncate_path(long, 20);
+        assert!(truncated.chars().count() <= 20, "{truncated}");
+        assert!(truncated.ends_with("Edition.pdf"), "{truncated}");
+        assert_ne!(truncated, format!("…{}", std::path::MAIN_SEPARATOR_STR));
+
+        let utf8 = std::path::Path::new(r"D:\Bücher\Über_die_Schönheit_der_Bücher.pdf");
+        let truncated_utf8 = super::truncate_path(utf8, 18);
+        assert!(truncated_utf8.chars().count() <= 18, "{truncated_utf8}");
+        assert!(truncated_utf8.ends_with(".pdf"), "{truncated_utf8}");
     }
 }

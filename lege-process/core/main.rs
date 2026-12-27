@@ -206,11 +206,15 @@ fn probe_json(path: PathBuf) -> Result<()> {
 
     match ext.as_str() {
         "pdf" => {
-            let bytes = std::fs::read(&path)
-                .map_err(|e| anyhow!("Cannot open PDF '{}': {}", path.display(), e))?;
-            let pages = lege::pagerender::count_pdf_pages_from_bytes(&bytes)
+            let document = exprim::RenderSession::open_path(&path, None)
                 .map_err(|e| anyhow!("Cannot read PDF '{}': {}", path.display(), e))?;
-            println!("{}", serde_json::json!({"kind": "pdf", "pages": pages}));
+            let pages = u16::try_from(document.page_count())
+                .map_err(|_| anyhow!("PDF '{}' has more than 65,535 pages", path.display()))?;
+            let has_ocr = sample_pdf_has_text_layer(&document).unwrap_or(false);
+            println!(
+                "{}",
+                serde_json::json!({"kind": "pdf", "pages": pages, "has_ocr": has_ocr})
+            );
         }
         "zip" => {
             let file = std::fs::File::open(&path)
@@ -339,6 +343,7 @@ struct CliOptions {
     cover_format: Option<String>,
 
     binarization: Option<String>,
+    text_weight: Option<u8>,
 
     djvu_quality: Option<u8>,
     high_quality: bool,
@@ -483,6 +488,15 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
             "--no-symbol" | "--no-symbol-mode" => {
                 opts.jbig2_mode = Some(Jbig2Mode::Generic);
                 i += 1;
+            }
+            "--text-weight" => {
+                let weight = args
+                    .get(i + 1)
+                    .and_then(|value| value.parse::<u8>().ok())
+                    .filter(|&value| value <= 100)
+                    .ok_or_else(|| anyhow!("--text-weight requires an integer from 0 to 100"))?;
+                opts.text_weight = Some(weight);
+                i += 2;
             }
             "--binarization" => {
                 let val = args
@@ -894,6 +908,12 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
         }
     }
 
+    if opts.text_weight.is_some() {
+        if opts.grayscale || opts.text_format.as_deref() == Some("jpeg") {
+            bail!("--text-weight requires bilevel text");
+        }
+        opts.binarization.get_or_insert_with(|| "model".into());
+    }
     if opts.music_sheet {
         apply_music_sheet_preset(&mut opts);
     }
@@ -1300,6 +1320,15 @@ fn run_main() -> Result<()> {
     }
 
     if cli_opts.gui_worker {
+        #[cfg(windows)]
+        if !cli_opts.probe_json && std::env::var("LEGE_DISABLE_GPU").as_deref() != Ok("1") {
+            // A native driver fault can kill the process. Only this window is safe to replay.
+            emit_worker_status_json(lege::progress::ProcessingStatus::PipelineMessage {
+                stage: lege_ipc::GPU_STARTUP_STAGE.to_owned(),
+                message: "Initializing GPU...".to_owned(),
+            });
+            let _ = lege_gpu::vision::hardware_gpu_available();
+        }
         emit_worker_status_json(lege::progress::ProcessingStatus::Initializing);
     }
 
@@ -1844,6 +1873,7 @@ fn cli_binarization_config(cli_opts: &CliOptions) -> Option<lege::color::Binariz
         .as_ref()
         .map(|choice| lege::color::BinarizationConfig {
             fast: choice == "fast",
+            text_weight: cli_opts.text_weight,
             ..Default::default()
         })
 }
@@ -3491,6 +3521,41 @@ mod cli_parser_tests {
     }
 
     #[test]
+    fn text_weight_is_optional_and_preserves_the_requested_method() {
+        for weight in ["0", "50", "100"] {
+            for method in [None, Some("best"), Some("fast")] {
+                let mut args = vec![
+                    "lege".into(),
+                    "--text-weight".to_string(),
+                    weight.to_string(),
+                ];
+                if let Some(name) = method {
+                    args.extend(["--binarization".to_string(), name.to_string()]);
+                }
+                let (rest, opts) = extract_cli_options(args).unwrap();
+                assert_eq!(rest, ["lege"]);
+                let cfg = cli_binarization_config(&opts).unwrap();
+                assert_eq!(cfg.fast, method == Some("fast"));
+                assert_eq!(cfg.text_weight, Some(weight.parse().unwrap()));
+                let folder = build_png_folder_pipeline_config(&opts).unwrap();
+                assert_eq!(folder.binarization().text_weight, cfg.text_weight);
+                assert_eq!(folder.binarization().fast, cfg.fast);
+            }
+        }
+        for invalid in ["-1", "101", "256", "0.5", "bad", ""] {
+            assert!(
+                extract_cli_options(vec!["lege".into(), "--text-weight".into(), invalid.into()])
+                    .is_err()
+            );
+        }
+        assert!(extract_cli_options(vec!["lege".into(), "--text-weight".into()]).is_err());
+        let (_, opts) =
+            extract_cli_options(vec!["lege".into(), "--binarization".into(), "best".into()])
+                .unwrap();
+        assert_eq!(cli_binarization_config(&opts).unwrap().text_weight, None);
+    }
+
+    #[test]
     fn retired_binarization_flags_still_parse_as_bilevel() {
         for flags in [
             vec!["--binarization", "best"],
@@ -4621,14 +4686,7 @@ fn build_png_folder_pipeline_config(cli_opts: &CliOptions) -> Result<PipelineCon
     let mut pipeline_config = PipelineConfig::simple_cli_defaults()
         .map_err(|e| anyhow!("Failed to construct CLI defaults: {}", e))?;
 
-    if let Some(ref fmt) = cli_opts.text_format {
-        pipeline_config.set_text_format(fmt)?;
-    }
-    pipeline_config.set_flatten(cli_flatten_settings(cli_opts));
-
-    if let Some(q) = cli_opts.djvu_quality {
-        pipeline_config.set_djvu_iw44_quality(q)?;
-    }
+    apply_cli_text_and_page_mode(&mut pipeline_config, cli_opts)?;
     if cli_opts.high_quality {
         pipeline_config.set_high_quality_output(true);
     }
@@ -4720,9 +4778,7 @@ fn resolve_png_folder_output_path(
     generate_output_path(folder_path, &output_dir, config)
 }
 
-async fn check_pdf_ocr_layer(pdf_path: &PathBuf) -> Result<bool> {
-    let document = exprim::RenderSession::open_path(pdf_path, None)
-        .map_err(|error| anyhow!("Failed to read PDF: {error}"))?;
+fn sample_pdf_has_text_layer(document: &exprim::RenderSession) -> Result<bool> {
     let total_pages = document.page_count();
     if total_pages == 0 {
         return Ok(false);
@@ -4735,13 +4791,19 @@ async fn check_pdf_ocr_layer(pdf_path: &PathBuf) -> Result<bool> {
     };
     for index in 0..sample_size {
         let page = index * step;
-        if exprim::has_text_layer(&document, page)
+        if exprim::has_text_layer(document, page)
             .map_err(|error| anyhow!("Failed to inspect PDF text layer: {error}"))?
         {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+async fn check_pdf_ocr_layer(pdf_path: &PathBuf) -> Result<bool> {
+    let document = exprim::RenderSession::open_path(pdf_path, None)
+        .map_err(|error| anyhow!("Failed to read PDF: {error}"))?;
+    sample_pdf_has_text_layer(&document)
 }
 
 #[derive(Clone, Copy, Default)]

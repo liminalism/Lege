@@ -111,6 +111,9 @@ impl GpuContext {
     }
 
     pub(crate) async fn new() -> Result<Self> {
+        if std::env::var("LEGE_DISABLE_GPU").as_deref() == Ok("1") {
+            bail!("{}: LEGE_DISABLE_GPU=1", Self::gpu_device_unavailable_marker());
+        }
         let backends = crate::wgpu_setup::requested_backends();
         let instance = Arc::new(crate::wgpu_setup::create_instance());
         let adapter_name_filter = std::env::var("WGPU_ADAPTER_NAME").ok();
@@ -179,6 +182,10 @@ impl GpuContext {
                 continue;
             }
 
+            eprintln!(
+                "wgpu: trying adapter: {adapter_desc}, driver {} {}",
+                info.driver, info.driver_info
+            );
             let adapter_features = adapter.features();
             let supports_timestamps =
                 adapter_features.contains(crate::vision::wgpu::Features::TIMESTAMP_QUERY);

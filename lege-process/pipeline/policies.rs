@@ -537,6 +537,7 @@ pub fn binarize_options_for(
             .then_some(crate::pipeline::page_analysis::BLANK_PAGE_FALLBACK_THRESHOLD),
         disable_gpu: config.binarization().force_cpu,
         adaptive: config.binarization().fast,
+        text_weight: config.binarization().text_weight,
     }
 }
 

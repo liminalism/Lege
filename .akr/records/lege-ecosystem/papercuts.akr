@@ -91,6 +91,17 @@ record lege-ecosystem.papercut.a-final-windows-custom-media-correction-patch/2 :
     created_at 2026-11-03
 }
 
+record lege-ecosystem.papercut.a-gui-click-test-persisted-processingoptions-to/1 : papercut {
+    title "A GUI click test persisted ProcessingOptions to real settings. Run…"
+    state verified
+    statement """
+        A GUI click test persisted ProcessingOptions to real settings. Run interactive widget tests in snapshot mode to suppress saves. Restored visible prior mode from a snapshot.
+        """
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    author "Codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.a-gui-context-bundle-requested-with-2200-tokens/1 : papercut {
     title "A GUI context bundle requested with 2200 tokens failed because…"
     state superseded
@@ -3846,6 +3857,17 @@ record lege-ecosystem.papercut.knowledge-propose-of-an-observation-with-a/2 : pa
     created_at 2026-09-05
 }
 
+record lege-ecosystem.papercut.knowledge-propose-rejected-head-for-the/1 : papercut {
+    title "knowledge.propose rejected HEAD for the observed_at observation slot…"
+    state verified
+    statement """
+        knowledge.propose rejected HEAD for the observed_at observation slot even though completion accepts HEAD. The observation needs a resolved revision.
+        """
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    author "Codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.knowledge-start-returned-a-2350-token-compact/1 : papercut {
     title "knowledge.start returned a 2350-token compact preview that exceeded its…"
     state superseded
@@ -4031,6 +4053,17 @@ record lege-ecosystem.papercut.pdf-verification-attempted-qpdf-check-but-qpdf/2 
     supersedes [ @lege-ecosystem.papercut.pdf-verification-attempted-qpdf-check-but-qpdf/1 ]
     author "codex"
     created_at 2026-08-13
+}
+
+record lege-ecosystem.papercut.poppler-failed-to-read-the-supplied-source-pdf/1 : papercut {
+    title "Poppler failed to read the supplied source PDF with an invalid XRef and…"
+    state verified
+    statement """
+        Poppler failed to read the supplied source PDF with an invalid XRef and missing trailer. Check for recoverable page objects before treating the source as unreadable.
+        """
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    author "Codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.preparing-the-cloud-commit-exposed-broad-pbm/1 : papercut {
@@ -5473,6 +5506,17 @@ record lege-ecosystem.papercut.the-verified-gitleaks-installer-was-rejected/2 : 
     supersedes [ @lege-ecosystem.papercut.the-verified-gitleaks-installer-was-rejected/1 ]
     author "codex"
     created_at 2026-08-23
+}
+
+record lege-ecosystem.papercut.the-windows-djvu-writer-creates-a-work/1 : papercut {
+    title "The Windows DjVu writer creates a work directory under local app data,…"
+    state verified
+    statement """
+        The Windows DjVu writer creates a work directory under local app data, even with an explicit output folder. Sandbox permissions denied it until an approved run.
+        """
+    observed_at git:ccf3bb39901baeeaa8c2998deb54c7b236bea16d
+    author "Codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.the-windows-shell-path-lacks-cargo-and-rustc/1 : papercut {

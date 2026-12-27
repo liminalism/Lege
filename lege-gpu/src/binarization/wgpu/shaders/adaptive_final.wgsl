@@ -2,7 +2,7 @@ struct BinarizeParams {
     width: u32, height: u32, mode: u32, invert_output: u32,
     fixed_threshold: u32, sauvola_window: u32, bg_window: u32, otsu_threshold: u32,
     k_factor: f32, percentile_c: f32, padded_width: u32, padded_height: u32,
-    integral_width: u32, sauvola_radius: u32, debug_mode: u32, _pad0: u32,
+    integral_width: u32, sauvola_radius: u32, debug_mode: u32, threshold_scale: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: BinarizeParams;
@@ -63,7 +63,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let variance = (f32(sum_sq) / area) - mean * mean;
     let stddev = sqrt(max(variance, 0.0));
     let sauvola_thr = mean * (1.0 + params.k_factor * (stddev / 127.0 - 1.0));
-    let sauvola_bin = select(0u, 255u, g > sauvola_thr);
+    let sauvola_bin = select(0u, 255u, g > sauvola_thr * params.threshold_scale);
 
     let bg = max(bg_buf[idx] & 255u, 1u);
     let normalized = u32(clamp(params.percentile_c / f32(bg) * g, 0.0, 255.0));

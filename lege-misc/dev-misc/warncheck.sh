@@ -116,8 +116,8 @@ ws "all-features"                 -p lege-ocr --all-features
 
 echo "== frontends =="
 ws "lege-gui-liminalui"            -p lege-gui-liminalui
-mp ../liminaldoc/Cargo.toml       "liminaldoc-reader" -p liminaldoc-reader
-mp ../liminaldoc/Cargo.toml       "liminaldoc-writer" -p docwrite-app
+mp ../lview/Cargo.toml       "liminaldoc-reader" -p liminaldoc-reader
+mp ../ldoc/Cargo.toml       "liminaldoc-writer" -p docwrite-app
 ws "rfd (vendored, in-workspace)" -p rfd
 
 echo "== PDF crates =="

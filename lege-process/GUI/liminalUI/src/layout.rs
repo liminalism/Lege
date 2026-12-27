@@ -3,7 +3,6 @@ use liminalkit_shell::Scale;
 
 #[derive(Debug)]
 pub struct Bands {
-    pub files: Rect,
     pub left: Rect,
     pub right: Rect,
     pub status: Rect,
@@ -15,16 +14,13 @@ impl Bands {
         let gap = s.px(8);
         let row_gap = s.px(10);
         let w = (width - p * 2).max(1);
-        let files = Rect::new(p, p, w, s.px(48));
-        let y = files.bottom() + row_gap;
         let settings_h = s.px(252);
         let col = (w - gap) / 2;
-        let left = Rect::new(p, y, col, settings_h);
-        let right = Rect::new(p + col + gap, y, w - col - gap, settings_h);
+        let left = Rect::new(p, p, col, settings_h);
+        let right = Rect::new(p + col + gap, p, w - col - gap, settings_h);
         let status_y = left.bottom() + row_gap;
         let status = Rect::new(p, status_y, w, (height - status_y - p).max(1));
         Self {
-            files,
             left,
             right,
             status,
@@ -42,6 +38,7 @@ pub struct PageCard {
     pub checks: Rect,
     pub check_row: i32,
     pub ocr: Rect,
+    pub weight: Rect,
 }
 
 impl PageCard {
@@ -66,6 +63,7 @@ impl PageCard {
             checks,
             check_row,
             ocr: Rect::new(a.x, checks.bottom() + s.px(6), a.w, s.px(30)),
+            weight: Rect::new(a.x, checks.bottom() + s.px(44), a.w, s.px(28)),
         }
     }
 }
@@ -119,64 +117,108 @@ pub fn cells(area: Rect, count: usize, gap: i32) -> Vec<Rect> {
 }
 
 pub struct Actions {
-    pub primary: Rect,
     pub utilities: Vec<Rect>,
-    pub queue: Rect,
+    pub header_intake: [Rect; 2],
+    pub output_dir: Rect,
+    pub primary: Rect,
     pub inputs: Rect,
+    pub shelf_divider: Rect,
     pub outputs: Rect,
     pub meter: Rect,
+    pub queue: Rect,
     pub tooltip: Rect,
+    pub empty_prompt: Rect,
+    pub empty_intake: [Rect; 2],
 }
+
 impl Actions {
     pub fn new(status: Rect, s: Scale) -> Self {
-        let primary_w = s.px(320).min(status.w);
-        let primary_h = s.px(44);
-        let tiles_h = s.px(crate::file_tiles::TILE_H).max(primary_h);
-        let tiles_y = status.bottom() - tiles_h;
-        let primary = Rect::new(
-            status.x + (status.w - primary_w) / 2,
-            tiles_y + (tiles_h - primary_h) / 2,
-            primary_w,
-            primary_h,
+        let header_h = s.px(24);
+        let group_w = s.px(228).min(status.w);
+        let utilities = cells(
+            Rect::new(status.right() - group_w, status.y, group_w, header_h),
+            3,
+            s.px(6),
         );
-        let side_gap = s.px(12);
-        let inputs = Rect::new(
-            status.x,
-            tiles_y,
-            (primary.x - side_gap - status.x).max(0),
-            tiles_h,
+        let intake_max = (utilities[0].x - status.x - s.px(8)).max(2);
+        let intake_w = s.px(212).min(intake_max);
+        let header_cells = cells(
+            Rect::new(status.x, status.y, intake_w, header_h),
+            2,
+            s.px(6),
         );
-        let outputs_x = primary.right() + side_gap;
+        let header_intake = [header_cells[0], header_cells[1]];
+
+        let footer_h = s.px(40);
+        let footer_y = status.bottom() - footer_h;
+        let footer_gap = s.px(12);
+        let primary_w = s.px(260).min(((status.w - footer_gap) / 2).max(1));
+        let primary = Rect::new(status.right() - primary_w, footer_y, primary_w, footer_h);
+        let output_max = (primary.x - footer_gap - status.x).max(1);
+        let output_w = s.px(360).min(output_max);
+        let output_dir = Rect::new(status.x, footer_y, output_w, footer_h);
+
+        let meter_h = s.px(22);
+        let meter_y = footer_y - s.px(6) - meter_h;
+        let meter = Rect::new(status.x, meter_y, status.w, meter_h);
+
+        let tiles_h = s.px(crate::file_tiles::TILE_H);
+        let tiles_y = meter_y - s.px(6) - tiles_h;
+        let divider_w = s.px(24).min(status.w);
+        let half_w = ((status.w - divider_w) / 2).max(0);
+        let inputs = Rect::new(status.x, tiles_y, half_w, tiles_h);
+        let shelf_divider = Rect::new(inputs.right(), tiles_y, divider_w, tiles_h);
+        let outputs_x = shelf_divider.right();
         let outputs = Rect::new(
             outputs_x,
             tiles_y,
             (status.right() - outputs_x).max(0),
             tiles_h,
         );
-        let meter = Rect::new(status.x, tiles_y - s.px(30), status.w, s.px(22));
-        let group_w = s.px(228).min(status.w);
-        let utilities = cells(
-            Rect::new(status.right() - group_w, status.y, group_w, s.px(24)),
-            3,
-            s.px(6),
-        );
-        let queue_y = status.y + s.px(78);
+
+        let tooltip_y = status.y + header_h + s.px(4);
+        let tooltip_h = s.px(42);
+        let tooltip = Rect::new(status.x, tooltip_y, status.w, tooltip_h);
+
+        let queue_y = tooltip.bottom() + s.px(4);
         let queue = Rect::new(
             status.x,
             queue_y,
             status.w,
-            (meter.y - s.px(6) - queue_y).max(1),
+            (tiles_y - s.px(6) - queue_y).max(1),
         );
-        let tooltip_y = status.y + s.px(24);
-        let tooltip = Rect::new(status.x, tooltip_y, status.w, (queue_y - tooltip_y).max(1));
+
+        let empty_top = tooltip.bottom() + s.px(4);
+        let empty_bottom = footer_y - s.px(6);
+        let empty_h = (empty_bottom - empty_top).max(1);
+        let prompt_h = s.px(24);
+        let btn_h = s.px(40);
+        let pair_gap = s.px(12);
+        let pair_w = s.px(420).min(status.w);
+        let block_h = prompt_h + s.px(10) + btn_h;
+        let block_y = empty_top + ((empty_h - block_h) / 2).max(0);
+        let empty_prompt = Rect::new(status.x, block_y, status.w, prompt_h);
+        let pair_x = status.x + (status.w - pair_w) / 2;
+        let empty_cells = cells(
+            Rect::new(pair_x, empty_prompt.bottom() + s.px(10), pair_w, btn_h),
+            2,
+            pair_gap,
+        );
+        let empty_intake = [empty_cells[0], empty_cells[1]];
+
         Self {
-            primary,
             utilities,
-            queue,
+            header_intake,
+            output_dir,
+            primary,
             inputs,
+            shelf_divider,
             outputs,
             meter,
+            queue,
             tooltip,
+            empty_prompt,
+            empty_intake,
         }
     }
 }
@@ -184,14 +226,16 @@ impl Actions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn bands_fit_the_minimum_and_grow_without_an_aspect_lock() {
         for (w, h) in [(620, 620), (940, 700), (1400, 700), (800, 1200)] {
             for factor in [1.0, 1.5, 2.0] {
                 let s = Scale(factor);
                 let b = Bands::new(s.px(w), s.px(h), s);
+                assert_eq!(b.left.y, s.px(8));
+                assert_eq!(b.right.y, s.px(8));
                 assert!(b.left.right() < b.right.x);
-                assert_eq!(b.left.y - b.files.bottom(), s.px(10));
                 assert_eq!(b.status.y - b.left.bottom(), s.px(10));
                 assert_eq!(b.left.bottom(), b.right.bottom());
                 assert!(b.status.h >= s.px(40));
@@ -199,6 +243,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn controls_fit_their_panels() {
         for width in [720, 940, 1400] {
@@ -218,53 +263,81 @@ mod tests {
             assert!(page.geometry.bottom() <= page.checks.y);
             assert_eq!(page.checks.h, page.check_row * 2);
             assert!(page.checks.bottom() <= page.ocr.y);
-            assert!(page.ocr.bottom() <= bands.right.inset(8).bottom());
+            assert!(page.ocr.bottom() <= page.weight.y);
+            assert!(page.weight.bottom() <= bands.right.inset(8).bottom());
             let processing = ProcessingCard::new(bands.left.inset(8), s);
             let last = processing.setting(SETTING_ROWS - 1).1;
             assert!(last.bottom() <= processing.sub_option().y);
             assert_eq!(processing.sub_option().x, last.x);
             assert!(processing.sub_option().bottom() <= processing.rows.bottom());
             assert!(processing.rows.bottom() <= bands.left.inset(8).bottom());
-            let actions = Actions::new(bands.status.inset(8), s);
-            assert!(actions.queue.bottom() <= actions.meter.y);
+            let status_in = bands.status.inset(8);
+            let actions = Actions::new(status_in, s);
+            assert!(actions.tooltip.bottom() <= actions.queue.y);
+            assert!(actions.queue.bottom() <= actions.inputs.y);
+            assert!(actions.inputs.bottom() <= actions.meter.y);
             assert!(actions.meter.bottom() <= actions.primary.y);
-            assert!(actions.primary.bottom() <= bands.status.bottom());
+            assert!(actions.output_dir.right() < actions.primary.x);
+            assert_eq!(actions.output_dir.y, actions.primary.y);
+            assert_eq!(actions.primary.bottom(), status_in.bottom());
         }
     }
+
     fn overlaps(a: Rect, b: Rect) -> bool {
         a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
     }
+
     #[test]
-    fn the_file_tiles_flank_the_process_button_clear_of_every_text_row() {
+    fn shelf_owns_a_full_width_band_above_the_footer_clear_of_every_row() {
         for factor in [1.0, 1.5, 2.0] {
             let s = Scale(factor);
             for (w, h) in [(720, 660), (1040, 760), (1600, 1000)] {
                 let bands = Bands::new(s.px(w), s.px(h), s);
                 let status = bands.status.inset(s.px(8));
                 let a = Actions::new(status, s);
-                assert!(a.inputs.right() < a.primary.x && a.primary.right() < a.outputs.x);
+                assert!(a.inputs.right() <= a.shelf_divider.x);
+                assert!(a.shelf_divider.right() <= a.outputs.x);
                 assert_eq!(a.inputs.x, status.x);
                 assert_eq!(a.outputs.right(), status.right());
-                assert_eq!(a.inputs.bottom(), status.bottom());
-                assert_eq!(a.outputs.bottom(), status.bottom());
-                assert!(a.primary.y >= a.inputs.y && a.primary.bottom() <= a.inputs.bottom());
+                assert_eq!(a.inputs.y, a.outputs.y);
+                assert_eq!(a.inputs.bottom(), a.outputs.bottom());
                 assert!(
-                    a.inputs.w >= s.px(crate::file_tiles::TILE_W),
-                    "{w}x{h}@{factor}"
+                    a.inputs.w >= s.px(crate::file_tiles::TILE_W) * 2,
+                    "{w}x{h}@{factor}: inputs.w={}",
+                    a.inputs.w
                 );
                 assert!(
-                    a.outputs.w >= s.px(crate::file_tiles::TILE_W),
-                    "{w}x{h}@{factor}"
+                    a.outputs.w >= s.px(crate::file_tiles::TILE_W) * 2,
+                    "{w}x{h}@{factor}: outputs.w={}",
+                    a.outputs.w
                 );
-                for text in [a.queue, a.meter, a.utilities[0], a.utilities[2]] {
+                for zone in [
+                    a.queue,
+                    a.meter,
+                    a.output_dir,
+                    a.primary,
+                    a.utilities[0],
+                    a.utilities[2],
+                    a.header_intake[0],
+                    a.header_intake[1],
+                ] {
                     assert!(
-                        !overlaps(text, a.inputs) && !overlaps(text, a.outputs),
-                        "{text:?}"
+                        !overlaps(zone, a.inputs) && !overlaps(zone, a.outputs),
+                        "{zone:?}"
                     );
                 }
-                assert!(a.queue.bottom() <= a.meter.y && a.meter.bottom() <= a.inputs.y);
+                assert!(!overlaps(a.output_dir, a.primary));
+                assert!(!overlaps(a.header_intake[1], a.utilities[0]));
+                assert!(!overlaps(a.empty_prompt, a.empty_intake[0]));
+                assert!(!overlaps(a.empty_intake[0], a.output_dir));
+                assert!(!overlaps(a.empty_intake[1], a.primary));
+                assert!(
+                    a.queue.bottom() <= a.inputs.y
+                        && a.inputs.bottom() <= a.meter.y
+                        && a.meter.bottom() <= a.primary.y
+                );
                 if (w, h) == (720, 660) {
-                    assert!(a.queue.h >= s.px(20) * 4, "queue {} at minimum", a.queue.h);
+                    assert!(a.queue.h >= s.px(20) * 5, "queue {} at minimum", a.queue.h);
                 }
             }
         }
