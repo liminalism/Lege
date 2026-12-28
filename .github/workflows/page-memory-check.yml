@@ -1,0 +1,53 @@
+name: Lege page memory comparison
+on:
+  push:
+    branches: ["codex/page-memory-check-9898e94"]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BASE: 9898e9492497b27abb4ba143840d15f8ece04e29
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEBUG_FAST_DEBUG: "0"
+      FEATURES: "jp2-lam,paddle-ocr,layout-detection,dewarp"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check Rust and install verification tools
+        run: |
+          rustc -Vv
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install pymupdf psutil pillow
+          sudo apt-get update -qq
+          sudo apt-get install -y djvulibre-bin
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug-fast
+          key: page-memory-linux-9898e9492-${{ hashFiles('Cargo.lock') }}
+      - name: Build baseline
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          cargo build --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir "$PWD/target" --locked --profile debug-fast -p lege --bin lege --no-default-features --features "$FEATURES"
+          cp target/debug-fast/lege "$RUNNER_TEMP/previous"
+      - name: Build and test candidate
+        if: hashFiles('tools/inference/page_memory.py') != ''
+        run: |
+          cargo build --locked --profile debug-fast -p lege --bin lege --no-default-features --features "$FEATURES"
+          cargo test --locked --profile debug-fast -p lege --lib --no-default-features --features "$FEATURES" -- color::binarization color::linearize clean_gray pipeline::pdf_tokio_pipeline
+      - name: Compare memory, plans and reopened exports
+        if: hashFiles('tools/inference/page_memory.py') != ''
+        run: |
+          run() {
+            "$RUNNER_TEMP/venv/bin/python" tools/inference/page_memory.py "$RUNNER_TEMP/previous" target/debug-fast/lege "$@"
+          }
+          run fast-results --cases fast --height 3508 --pages 2 --rounds 3
+          run other-results --cases best ocr preserve djvu --height 1200 --pages 2 --rounds 1
