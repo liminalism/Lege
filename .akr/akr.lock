@@ -5,7 +5,7 @@ build {
     tool "akr 0.10.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:0e98f55ee18f021d5269401d4a8a58a1baea89aca897dd1b281bf1d70feecb6e"
+    source_graph "sha256:1b78052efd8b29bbfb4b2fe7d833e1750deff9f5ef6d16b4843ccc58309582af"
 }
 
 source ".akr/project.akr" {
@@ -79,8 +79,8 @@ source ".akr/records/lege-ecosystem/observations.akr" {
 }
 
 source ".akr/records/lege-ecosystem/papercuts.akr" {
-    hash "sha256:6fd122dcc0f0a5b582c369c8dd0c66bb0b9a4742fdb3a95a24786c4bfd9df775"
-    records 385
+    hash "sha256:1ded7cc4a7a2e1ac203cb364238709e5d534b2cddffc2bfe4af5116edaaa43aa"
+    records 386
 }
 
 source ".akr/records/lege-ecosystem/policies.akr" {
@@ -5665,6 +5665,11 @@ seal @lege-ecosystem.papercut.the-poppler-interoperability-investigation/1 {
 seal @lege-ecosystem.papercut.the-poppler-interoperability-investigation/2 {
     state verified
     hash "sha256:947ab253fca0819fb4938ab86bfc51a5b2382660a226c4210010a9f57a754d95"
+}
+
+seal @lege-ecosystem.papercut.the-prepared-gpu-first-commit-passed-validation/1 {
+    state verified
+    hash "sha256:667b76d405fcdad0d69f2fa6887b20fb2773a0285c8d4ac51ce73241527653ae"
 }
 
 seal @lege-ecosystem.papercut.the-project-handoff-says-to-run-akr-validate/1 {
