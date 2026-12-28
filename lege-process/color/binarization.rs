@@ -68,15 +68,14 @@ fn scaled_otsu(threshold: u8, scale: f32) -> u8 {
 
 pub struct HeavySauvolaProcessor {
     cpu: CpuBinarizer,
-    student: Option<lege_gpu::vision::SauvolaProcessor>,
-    student_failed: std::sync::atomic::AtomicBool,
+    student: Option<lege_inference::vision::SauvolaProcessor>,
     max_gpu_tile: std::sync::atomic::AtomicU32,
 }
 
 enum CpuBinarizer {
     Adaptive,
     // Global instance normalization: must see the whole region at once; never tile or pad it.
-    Sauvola(lege_gpu::vision::SauvolaCpuProcessor),
+    Sauvola(lege_inference::vision::SauvolaCpuProcessor),
 }
 
 // Coarser than the model stride (8) so nearby page sizes share one compiled graph.
@@ -114,7 +113,7 @@ fn tile_spans(n: u32, tile: u32, halo: u32) -> Vec<(u32, u32, std::ops::Range<u3
 }
 
 fn binarize_on_gpu_with(
-    student: &lege_gpu::vision::SauvolaProcessor,
+    student: &lege_inference::vision::SauvolaProcessor,
     img: &RgbImage,
     cutoff: f32,
     max_pixels: usize,
@@ -146,9 +145,10 @@ fn paste_tile_core(
     cols: std::ops::Range<u32>,
 ) {
     for y in rows {
-        for x in cols.clone() {
-            mask.put_pixel(x, y, *part.get_pixel(x - left, y - top));
-        }
+        let src = (y - top) as usize * part.width() as usize + (cols.start - left) as usize;
+        let dst = y as usize * mask.width() as usize + cols.start as usize;
+        let len = cols.len();
+        mask.as_mut()[dst..dst + len].copy_from_slice(&part.as_raw()[src..src + len]);
     }
 }
 
@@ -184,17 +184,16 @@ fn adaptive_mask(img: &RgbImage, opt: &BinarizationOptions, allow_gpu: bool) -> 
 }
 
 fn adaptive_kernels_usable() -> bool {
-    static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *USABLE.get_or_init(|| !cpu_forced_by_env() && lege_gpu::vision::hardware_gpu_available())
+    !cpu_forced_by_env() && lege_inference::vision::hardware_gpu_available()
 }
 
 fn adaptive_on_gpu(gray: &[u8], width: usize, height: usize, scale: f32) -> Option<Vec<u8>> {
     let mut adaptive = compute_adaptive_gpu_constants(gray, width, height);
     adaptive.otsu_threshold = scaled_otsu(adaptive.otsu_threshold, scale);
-    let params = lege_gpu::binarization::BinarizationParams {
+    let params = lege_inference::binarization::BinarizationParams {
         width: width as u32,
         height: height as u32,
-        mode: lege_gpu::binarization::BinarizationMode::Adaptive,
+        mode: lege_inference::binarization::BinarizationMode::Adaptive,
         invert_output: false,
         k_factor: DEFAULT_K_FACTOR,
         fixed_threshold: 180,
@@ -202,7 +201,7 @@ fn adaptive_on_gpu(gray: &[u8], width: usize, height: usize, scale: f32) -> Opti
         threshold_scale: scale,
         debug_mode: 0,
     };
-    lege_gpu::binarization::try_binarize_gray_with(gray, &params, |data| {
+    lege_inference::binarization::try_binarize_gray_with(gray, &params, |data| {
         data[..width * height].to_vec()
     })
 }
@@ -211,7 +210,7 @@ pub fn compute_adaptive_gpu_constants(
     gray: &[u8],
     width: usize,
     height: usize,
-) -> lege_gpu::binarization::AdaptiveBinarizeGpuConstants {
+) -> lege_inference::binarization::AdaptiveBinarizeGpuConstants {
     let n = width * height;
     assert_eq!(gray.len(), n);
 
@@ -226,7 +225,7 @@ pub fn compute_adaptive_gpu_constants(
     // Otsu on the background-normalized image, as the CPU path: raw Otsu locks onto white spikes and blackens the page.
     let otsu_threshold = otsu_threshold_u8(&normalized);
 
-    lege_gpu::binarization::AdaptiveBinarizeGpuConstants {
+    lege_inference::binarization::AdaptiveBinarizeGpuConstants {
         sauvola_window: sauvola_window_for(height, width) as u32,
         bg_window: bg_window as u32,
         percentile_c,
@@ -238,7 +237,7 @@ pub fn compute_adaptive_gpu_constants(
 const DEFAULT_K_FACTOR: f32 = 0.05;
 
 fn load_cpu_binarizer() -> CpuBinarizer {
-    use lege_gpu::vision::SauvolaCpuProcessor;
+    use lege_inference::vision::SauvolaCpuProcessor;
     if let Some(path) = crate::runtime_asset_path_if_exists("sauvola.prepared.onnx")
         .or_else(|| crate::runtime_asset_path_if_exists("sauvola.onnx"))
     {
@@ -265,94 +264,76 @@ fn cpu_forced_by_env() -> bool {
         || std::env::var("LEGE_BINARIZATION_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("cpu"))
 }
 
-fn load_student_binarizer() -> Option<lege_gpu::vision::SauvolaProcessor> {
-    if cpu_forced_by_env() || !lege_gpu::vision::hardware_gpu_available() {
-        return None;
+fn load_student_binarizer() -> Result<Option<lege_inference::vision::SauvolaProcessor>> {
+    if cpu_forced_by_env() {
+        return Ok(None);
     }
     let loaded = match crate::runtime_asset_path_if_exists("binarizer-tilenet.onnx") {
-        Some(path) => lege_gpu::vision::SauvolaProcessor::from_model_path(&path),
-        None => {
-            lege_gpu::vision::SauvolaProcessor::from_model_bytes(crate::EMBEDDED_TILENET_BINARIZER)
-        }
+        Some(path) => lege_inference::vision::SauvolaProcessor::from_model_path(&path),
+        None => lege_inference::vision::SauvolaProcessor::from_model_bytes(
+            crate::EMBEDDED_TILENET_BINARIZER,
+        ),
     };
-    loaded.ok()
+    loaded
+        .map(Some)
+        .map_err(|e| anyhow!("failed to load TileNet: {e:#}"))
 }
 
 impl HeavySauvolaProcessor {
-    fn init() -> Self {
-        Self {
+    fn init() -> Result<Self> {
+        Ok(Self {
             cpu: load_cpu_binarizer(),
-            student: load_student_binarizer(),
-            student_failed: std::sync::atomic::AtomicBool::new(false),
+            student: load_student_binarizer()?,
             max_gpu_tile: std::sync::atomic::AtomicU32::new(STUDENT_TILE),
-        }
+        })
     }
 
     pub fn new() -> Result<Self> {
-        Ok(Self::init())
+        Self::init()
     }
 
-    fn on_gpu(&self) -> bool {
+    fn uses_tilenet(&self) -> bool {
         self.student.is_some()
-            && !self
-                .student_failed
-                .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn binarize_with_ladder(
         &self,
-        student: &lege_gpu::vision::SauvolaProcessor,
+        student: &lege_inference::vision::SauvolaProcessor,
         img: &RgbImage,
         cutoff: f32,
     ) -> Result<GrayImage> {
         use std::sync::atomic::Ordering;
+        let hardware = lege_inference::vision::hardware_gpu_available();
         let cap = self.max_gpu_tile.load(Ordering::Relaxed);
-        let rungs: Vec<_> = GPU_TILE_LADDER
-            .iter()
-            .copied()
-            .filter(|&(_, tile, _)| tile <= cap)
-            .collect();
-        let active_rungs = if rungs.is_empty() {
-            &GPU_TILE_LADDER[GPU_TILE_LADDER.len() - 1..]
-        } else {
-            &rungs[..]
-        };
         let mut last_error = None;
-        for (idx, &(max_pixels, tile, halo)) in active_rungs.iter().enumerate() {
+        for (idx, &(max_pixels, tile, halo)) in GPU_TILE_LADDER.iter().enumerate() {
+            if tile > cap {
+                continue;
+            }
+            let max_pixels = if hardware {
+                max_pixels
+            } else {
+                (tile * tile) as usize
+            };
             let error = match binarize_on_gpu_with(student, img, cutoff, max_pixels, tile, halo) {
                 Ok(mask) => return Ok(mask),
                 Err(error) => error,
             };
-            if let Some(&(_, next_tile, _)) = active_rungs.get(idx + 1) {
+            if !hardware {
+                if !matches!(
+                    error.downcast_ref::<lege_inference::vision::CpuError>(),
+                    Some(lege_inference::vision::CpuError::Budget { .. })
+                ) {
+                    return Err(error);
+                }
+            } else if error.is::<lege_inference::vision::Unavailable>() {
+                return Err(error);
+            } else if let Some(&(_, next_tile, _)) = GPU_TILE_LADDER.get(idx + 1) {
                 self.max_gpu_tile.fetch_min(next_tile, Ordering::Relaxed);
             }
             last_error = Some(error);
         }
-        Err(last_error.unwrap_or_else(|| anyhow!("GPU binarization produced no result")))
-    }
-
-    fn student_mask(&self, img: &RgbImage, opt: &BinarizationOptions) -> Option<GrayImage> {
-        use std::sync::atomic::Ordering;
-        let student = self.student.as_ref()?;
-        if opt.disable_gpu || self.student_failed.load(Ordering::Relaxed) {
-            return None;
-        }
-        match self.binarize_with_ladder(
-            student,
-            img,
-            Thresholds::for_options(opt, img.height() as usize).tilenet,
-        ) {
-            Ok(mask) => Some(mask),
-            Err(error) => {
-                if !self.student_failed.swap(true, Ordering::Relaxed) {
-                    student.clear_cache();
-                    eprintln!(
-                        "The binarizer model failed on the GPU; pages are binarized on the CPU from here: {error:#}"
-                    );
-                }
-                None
-            }
-        }
+        Err(last_error.unwrap_or_else(|| anyhow!("TileNet produced no result")))
     }
 
     fn cpu_mask(&self, img: &RgbImage, opt: &BinarizationOptions) -> Result<GrayImage> {
@@ -417,7 +398,17 @@ impl HeavySauvolaProcessor {
         let model_mask = if opt.adaptive {
             None
         } else {
-            self.student_mask(&img, opt)
+            self.student
+                .as_ref()
+                .filter(|_| !opt.disable_gpu)
+                .map(|student| {
+                    self.binarize_with_ladder(
+                        student,
+                        &img,
+                        Thresholds::for_options(opt, img.height() as usize).tilenet,
+                    )
+                })
+                .transpose()?
         };
         let mask = match model_mask {
             Some(mut mask) => {
@@ -448,15 +439,41 @@ impl HeavySauvolaProcessor {
     }
 }
 
-static HEAVY_PROCESSOR_CACHE: std::sync::OnceLock<HeavySauvolaProcessor> =
-    std::sync::OnceLock::new();
+fn heavy_processor() -> Result<&'static HeavySauvolaProcessor> {
+    static CACHE: std::sync::OnceLock<Result<HeavySauvolaProcessor, String>> =
+        std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| HeavySauvolaProcessor::init().map_err(|e| format!("{e:#}")))
+        .as_ref()
+        .map_err(|e| anyhow!("{e}"))
+}
 
-fn heavy_processor() -> &'static HeavySauvolaProcessor {
-    HEAVY_PROCESSOR_CACHE.get_or_init(HeavySauvolaProcessor::init)
+pub(crate) fn best_provider() -> Result<&'static str> {
+    let processor = heavy_processor()?;
+    Ok(if processor.uses_tilenet() {
+        if lege_inference::vision::hardware_gpu_available() {
+            "Best uses TileNet on the GPU."
+        } else {
+            "Best uses TileNet on the CPU. This can take longer on large pages."
+        }
+    } else {
+        match processor.cpu {
+            CpuBinarizer::Adaptive => {
+                "Best is using the adaptive CPU fallback. Text weight may differ."
+            }
+            CpuBinarizer::Sauvola(_) => {
+                "Best is using the Sauvola CPU fallback. Text weight may differ."
+            }
+        }
+    })
+}
+
+pub(crate) fn uses_tilenet() -> bool {
+    heavy_processor().is_ok_and(HeavySauvolaProcessor::uses_tilenet)
 }
 
 pub fn binarizes_on_gpu() -> bool {
-    heavy_processor().on_gpu()
+    uses_tilenet() && lege_inference::vision::hardware_gpu_available()
 }
 
 pub fn binarize_image(
@@ -469,12 +486,12 @@ pub fn binarize_image(
     pbm::make_pbm_p4(&bin, width, height)
 }
 
-pub fn binarize_image_raw(
+pub(crate) fn try_binarize_image_raw(
     image: &[u8],
     width: usize,
     height: usize,
     options: &BinarizationOptions,
-) -> Vec<u8> {
+) -> Result<Vec<u8>> {
     assert_eq!(
         image.len(),
         width * height * 3,
@@ -482,9 +499,40 @@ pub fn binarize_image_raw(
     );
     if let Some(threshold) = options.blank_threshold {
         let gray = linearized_rgb_to_gray(image, width, height);
-        return threshold_gray(&gray, width, height, threshold, options);
+        return Ok(threshold_gray(&gray, width, height, threshold, options));
     }
-    binarize_rgb_model(image, width, height, options)
+    try_binarize_rgb_model(image, width, height, options)
+}
+
+pub(crate) fn try_binarize_gray(
+    gray: &[u8],
+    width: usize,
+    height: usize,
+    options: &BinarizationOptions,
+) -> Result<Vec<u8>> {
+    assert_eq!(
+        gray.len(),
+        width * height,
+        "Input grayscale size does not match width*height"
+    );
+    if let Some(threshold) = options.blank_threshold {
+        return Ok(threshold_gray(gray, width, height, threshold, options));
+    }
+    let rgb = gray
+        .iter()
+        .flat_map(|value| [*value, *value, *value])
+        .collect::<Vec<_>>();
+    try_binarize_rgb_model(&rgb, width, height, options)
+}
+
+pub fn binarize_image_raw(
+    image: &[u8],
+    width: usize,
+    height: usize,
+    options: &BinarizationOptions,
+) -> Vec<u8> {
+    try_binarize_image_raw(image, width, height, options)
+        .unwrap_or_else(|error| legacy_fallback(error, image, width, height, options))
 }
 
 pub fn binarize_gray(
@@ -493,19 +541,20 @@ pub fn binarize_gray(
     height: usize,
     options: &BinarizationOptions,
 ) -> Vec<u8> {
-    assert_eq!(
-        gray.len(),
-        width * height,
-        "Input grayscale size does not match width*height"
-    );
-    if let Some(threshold) = options.blank_threshold {
-        return threshold_gray(gray, width, height, threshold, options);
-    }
-    let rgb = gray
-        .iter()
-        .flat_map(|value| [*value, *value, *value])
-        .collect::<Vec<_>>();
-    binarize_rgb_model(&rgb, width, height, options)
+    try_binarize_gray(gray, width, height, options).unwrap_or_else(|error| {
+        let image = gray.iter().flat_map(|&v| [v; 3]).collect::<Vec<_>>();
+        legacy_fallback(error, &image, width, height, options)
+    })
+}
+
+pub(crate) fn try_binarize_image_raw_with<R>(
+    image: &[u8],
+    width: usize,
+    height: usize,
+    options: &BinarizationOptions,
+    f: impl FnOnce(&[u8]) -> Result<R>,
+) -> Result<R> {
+    f(&try_binarize_image_raw(image, width, height, options)?)
 }
 
 pub fn binarize_image_raw_with<F, R>(
@@ -521,29 +570,40 @@ where
     f(&binarize_image_raw(image, width, height, options))
 }
 
-fn binarize_rgb_model(
+fn try_binarize_rgb_model(
+    image: &[u8],
+    width: usize,
+    height: usize,
+    options: &BinarizationOptions,
+) -> Result<Vec<u8>> {
+    let mut bin = heavy_processor()?
+        .process_rgb_patch(image, width as u32, height as u32, options)?
+        .into_raw();
+    if options.invert {
+        bin.par_iter_mut().for_each(|pixel| *pixel = 255 - *pixel);
+    }
+    Ok(bin)
+}
+
+// Only the infallible public pixel helpers retain the legacy fallback.
+fn legacy_fallback(
+    _error: anyhow::Error,
     image: &[u8],
     width: usize,
     height: usize,
     options: &BinarizationOptions,
 ) -> Vec<u8> {
-    let mut bin =
-        match heavy_processor().process_rgb_patch(image, width as u32, height as u32, options) {
-            Ok(mask) => mask.into_raw(),
-            Err(_e) => {
-                crate::warn_log!("Binarizer failed, using the adaptive CPU algorithm: {_e:#}");
-                let mut gray = linearized_rgb_to_gray(image, width, height);
-                if options.invert_input {
-                    gray.par_iter_mut().for_each(|pixel| *pixel = 255 - *pixel);
-                }
-                improved_binarize(
-                    &gray,
-                    width,
-                    height,
-                    Thresholds::for_options(options, height).adaptive,
-                )
-            }
-        };
+    crate::warn_log!("Binarizer failed, using the adaptive CPU algorithm: {_error:#}");
+    let mut gray = linearized_rgb_to_gray(image, width, height);
+    if options.invert_input {
+        gray.par_iter_mut().for_each(|pixel| *pixel = 255 - *pixel);
+    }
+    let mut bin = improved_binarize(
+        &gray,
+        width,
+        height,
+        Thresholds::for_options(options, height).adaptive,
+    );
     if options.invert {
         bin.par_iter_mut().for_each(|pixel| *pixel = 255 - *pixel);
     }
@@ -950,14 +1010,18 @@ mod tests {
     #[cfg(feature = "sauvola-model")]
     #[test]
     fn embedded_sauvola_model_loads_from_bytes() {
-        lege_gpu::vision::SauvolaCpuProcessor::from_model_bytes(crate::EMBEDDED_SAUVOLA_MODEL)
-            .expect("embedded Sauvola model should parse and pass compatibility checks");
+        lege_inference::vision::SauvolaCpuProcessor::from_model_bytes(
+            crate::EMBEDDED_SAUVOLA_MODEL,
+        )
+        .expect("embedded Sauvola model should parse and pass compatibility checks");
     }
 
     #[test]
     fn embedded_tilenet_binarizer_loads_from_bytes() {
-        lege_gpu::vision::SauvolaProcessor::from_model_bytes(crate::EMBEDDED_TILENET_BINARIZER)
-            .expect("embedded tileable binarizer should parse and pass compatibility checks");
+        lege_inference::vision::SauvolaProcessor::from_model_bytes(
+            crate::EMBEDDED_TILENET_BINARIZER,
+        )
+        .expect("embedded tileable binarizer should parse and pass compatibility checks");
     }
 
     #[test]
@@ -965,9 +1029,10 @@ mod tests {
         if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {
             return;
         }
-        let student =
-            lege_gpu::vision::SauvolaProcessor::from_model_bytes(crate::EMBEDDED_TILENET_BINARIZER)
-                .expect("embedded tileable binarizer loads");
+        let student = lege_inference::vision::SauvolaProcessor::from_model_bytes(
+            crate::EMBEDDED_TILENET_BINARIZER,
+        )
+        .expect("embedded tileable binarizer loads");
         let (w, h) = (203u32, 141u32);
         let img = image::RgbImage::from_fn(w, h, |x, y| {
             let ink = (60..140).contains(&x) && (50..90).contains(&y) && (x / 6 + y / 6) % 2 == 0;
@@ -1103,7 +1168,6 @@ mod tests {
         let processor = super::HeavySauvolaProcessor {
             cpu: super::CpuBinarizer::Adaptive,
             student: None,
-            student_failed: std::sync::atomic::AtomicBool::new(true),
             max_gpu_tile: std::sync::atomic::AtomicU32::new(512),
         };
         for invert_input in [false, true] {
@@ -1228,9 +1292,10 @@ mod tests {
         if std::env::var("LEGE_RUN_GPU_TESTS").ok().as_deref() != Some("1") {
             return;
         }
-        let student =
-            lege_gpu::vision::SauvolaProcessor::from_model_bytes(crate::EMBEDDED_TILENET_BINARIZER)
-                .expect("embedded binarizer loads");
+        let student = lege_inference::vision::SauvolaProcessor::from_model_bytes(
+            crate::EMBEDDED_TILENET_BINARIZER,
+        )
+        .expect("embedded binarizer loads");
         let (width, height) = (1100usize, 900usize);
         let rgb: Vec<u8> = (0..width * height)
             .flat_map(|index| {

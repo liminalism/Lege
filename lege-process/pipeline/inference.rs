@@ -21,7 +21,7 @@ const SESSION_TRANSIENT_MB: usize = 384;
 struct SessionPool {
     sessions: Mutex<Vec<LayoutEngine>>,
     available: Arc<Semaphore>,
-    vram: Arc<Semaphore>,
+    vram: Option<Arc<Semaphore>>,
     vram_budget_mb: usize,
     session_count: usize,
 }
@@ -46,15 +46,20 @@ impl SessionPool {
             .max(1);
         // Sessions beyond page concurrency can never be checked out at once.
         let policy_cap = config.max_parallel_pages().unwrap_or(4).max(1);
-        let session_count = session_count_for(requested_sessions, vram_budget_mb, policy_cap);
-
-        info!(
-            "InferenceSessionPool: creating {} session(s), VRAM budget={} MiB",
-            session_count, vram_budget_mb
-        );
         let first = LayoutEngine::new(config.model_path(), engine_config)
             .context("failed to create the first layout inference session")?;
         let provider = first.provider_name().to_string();
+        let hardware = lege_inference::vision::InferenceJob::process()?
+            .selection()?
+            .provider
+            == lege_inference::vision::Provider::Wgpu;
+        let session_count = if hardware {
+            session_count_for(requested_sessions, vram_budget_mb, policy_cap)
+        } else {
+            lege_inference::vision::InferenceJob::process()?
+                .cpu_sessions()
+                .min(policy_cap)
+        };
         let mut sessions = Vec::with_capacity(session_count);
         sessions.push(first);
         while sessions.len() < session_count {
@@ -64,16 +69,16 @@ impl SessionPool {
             sessions.push(sibling);
         }
         info!(
-            "InferenceSessionPool: initialized {} {} session(s) on the shared device",
+            "InferenceSessionPool: initialized {} {} session(s)",
             sessions.len(),
             provider
         );
-        crate::runtime_stats::record_gpu_sessions(sessions.len());
+        crate::runtime_stats::record_gpu_sessions(if hardware { sessions.len() } else { 0 });
 
         Ok(Self {
             sessions: Mutex::new(sessions),
             available: Arc::new(Semaphore::new(session_count)),
-            vram: Arc::new(Semaphore::new(vram_budget_mb)),
+            vram: hardware.then(|| Arc::new(Semaphore::new(vram_budget_mb))),
             vram_budget_mb,
             session_count,
         })
@@ -117,20 +122,25 @@ pub struct InferenceHandle {
 }
 
 struct InferenceAdmission {
-    _vram: tokio::sync::OwnedSemaphorePermit,
+    _vram: Option<tokio::sync::OwnedSemaphorePermit>,
     _session: tokio::sync::OwnedSemaphorePermit,
 }
 
 impl InferenceAdmission {
     async fn acquire(
-        vram: Arc<Semaphore>,
+        vram: impl Into<Option<Arc<Semaphore>>>,
         sessions: Arc<Semaphore>,
         requested_mb: u32,
     ) -> Result<Self> {
-        let vram = vram
-            .acquire_many_owned(requested_mb.max(1))
-            .await
-            .map_err(|_| anyhow!("layout VRAM admission semaphore closed"))?;
+        let vram = match vram.into() {
+            Some(permits) => Some(
+                permits
+                    .acquire_many_owned(requested_mb.max(1))
+                    .await
+                    .map_err(|_| anyhow!("layout VRAM admission semaphore closed"))?,
+            ),
+            None => None,
+        };
         let session = sessions
             .acquire_owned()
             .await
@@ -168,7 +178,7 @@ impl InferenceHandle {
         let requested_mb =
             SessionPool::transient_mb_for(&image).min(self.pool.vram_budget_mb) as u32;
         let admission = InferenceAdmission::acquire(
-            Arc::clone(&self.pool.vram),
+            self.pool.vram.clone(),
             Arc::clone(&self.pool.available),
             requested_mb,
         )
@@ -210,11 +220,11 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 pub fn is_layout_software_adapter_error(error: &(dyn std::error::Error + 'static)) -> bool {
-    lege_gpu::vision::is_layout_software_adapter_error(error)
+    lege_inference::vision::is_layout_software_adapter_error(error)
 }
 
 pub fn is_gpu_device_error(error: &(dyn std::error::Error + 'static)) -> bool {
-    lege_gpu::vision::is_layout_gpu_device_error(error)
+    lege_inference::vision::is_layout_gpu_device_error(error)
 }
 
 #[cfg(test)]

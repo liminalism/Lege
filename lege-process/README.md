@@ -102,8 +102,7 @@ the CLI also supports an interactive guided mode when run without arguments.
 The default layout, PP-OCR, and heavy neural binarization models are
 embedded. Runtime model files are optional development overrides.
 
-> PP-OCR, layout detection, and page rotation run through the native
-> **WebGPU** backend built into Lege. No external OCR program is required
+> PP-OCR and layout detection use Lege's built-in CPU or GPU inference engine. No external OCR program is required
 > for the default build. On Windows the OCR engine is the system WinRT OCR
 > service. Tesseract remains an opt-in legacy backend on Linux and macOS,
 > and only that backend needs system language data.
@@ -119,7 +118,7 @@ Lege is an end-to-end document transformation system with distinct pipelines for
 ### Core stages
 
 1. **Render pages** (PDF → images) using Lege's integrated Rust renderer.
-2. **Layout inference** (optional): run an ONNX layout model at GPU speed via the native wgpu compute runtime; map detections into text-like vs image-like buckets.
+2. **Layout inference** (optional): run the layout model and classify detections as text or pictures.
 3. **Region processing**
 
    * Text regions: binarize + encode with bi-level codecs (JBIG2 or CCITT4)
@@ -148,33 +147,33 @@ Separate pipeline to match DjVu constraints:
 * produces DjVu page payloads submitted to a DjVu writer actor
 * supports layered JB2/IW44 output, and optional hidden text
 
-## GPU inference — native wgpu runtime
+## Choosing an inference device
 
-All AI model inference (layout detection and page rotation) runs through a **native WebGPU/wgpu compute runtime** compiled into Lege. ONNX models are parsed and lowered to WGSL compute shaders at startup; compiled kernel pipelines are cached per model resolution and reused across pages.
+By default Lege tries hardware adapters in preference order and uses the first GPU that starts. If no eligible GPU starts, native CPU inference keeps layout and picture detection available. Best runs TileNet on the selected device. Fast uses adaptive binarization. A corrupt layout model stops processing.
 
-- **Windows**: Vulkan backend via wgpu (DX12 dropped 2026-11-08)
-- **Linux**: Vulkan backend via wgpu
-- **macOS**: Metal backend via wgpu
+- Use `lege input.pdf all 1600 --cpu` to skip compute adapter discovery and run Best with TileNet on the CPU. Large pages can take longer.
+- Use `--strict-gpu` to require hardware. Combining both flags fails before processing.
+- Use `lege --status` or `lege --cpu --status` to see the selected provider. `--no-layout` skips the layout model.
 
-No external inference runtime (ONNX Runtime, DirectML, etc.) is required. The
-GPU runtime lives in the ecosystem-level `lege-gpu` crate
-(`../lege-gpu/src/vision/`).
+`LEGE_DISABLE_GPU=1` selects CPU and `WGPU_REQUIRE_REAL_GPU=1` requires hardware. `LEGE_FORCE_CPU_BINARIZATION=1` only affects binarization. After a Windows access violation during automatic GPU startup, Lege restarts before opening the document. It tries GPU initialization without optional features, then tries remaining adapters if it can identify the one that crashed.
+
+The [inference crate](../lege-inference/README.md) includes both backends. Hardware uses Vulkan on Windows and Linux and Metal on macOS.
 
 ## Layout detection
 
-Lege can run GPU-accelerated layout detection to segment a page into regions and apply different encoding strategies. When layout detection is disabled, Lege follows a uniform whole-page processing strategy.
+Lege can run layout detection to segment a page into regions and apply different encoding strategies. When layout detection is disabled, Lege follows a uniform whole-page processing strategy.
 
 ## Binarization and image treatment
 
 * **Text-like regions** are typically converted to **1-bit** (bi-level) using adaptive binarization logic in the encoding layer.
 * **Image-like regions** can be preserved/encoded separately and overlaid onto the output (so photos/diagrams don't get crushed into 1-bit).
-* **Heavy neural binarization** (optional): a small tileable network, distilled from the Sauvola model and DIBCO, for degraded or difficult pages. It runs on the GPU, and on the CPU when the GPU is off.
+* **Heavy neural binarization** (optional): a small tileable network, distilled from the Sauvola model and DIBCO, for degraded or difficult pages. It runs on hardware or with explicit CPU selection.
 
 ## OCR and text layers
 
 OCR is optional:
 
-* **Linux, macOS, and Android**: embedded PP-OCR, on the GPU, through `lege-ocr`. This is the default.
+* **Linux, macOS, and Android**: embedded PP-OCR through `lege-ocr`. This is the default.
 * **Windows**: WinRT OCR, also through `lege-ocr`.
 * **Linux/macOS, opt-in**: Tesseract (`--features tesseract-ocr`), in-process via the `tesseract` crate.
 
@@ -225,7 +224,7 @@ Lege Process is one application family inside the ecosystem workspace rooted at
 * `lege-ipc/` — IPC and shared log types for the CLI and GUI
 * `GUI/liminalUI/` — desktop GUI frontend (`lege-gui`), drawn with liminalkit
 
-Shared ecosystem crates are siblings of this folder: `../lege-gpu`,
+Shared ecosystem crates are siblings of this folder: `../lege-inference`,
 `../lege-ocr`, and `../lege-pdf/write`. Page reading and rendering go through
 the `exprim` engine in the sibling `../../exprim` checkout, which also holds
 the codecs. Shared assets, packaging, and the in-app HTML docs live in

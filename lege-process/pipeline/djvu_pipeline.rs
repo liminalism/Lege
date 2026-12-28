@@ -824,11 +824,7 @@ fn build_djvu_inference_future(
             let page_index = rendered.index;
             let detections = handle
                 .detect(page_index, rendered.inference_image.clone())
-                .await
-                .unwrap_or_else(|e| {
-                    warn_log!("Page {}: inference failed: {}", page_index, e);
-                    Vec::new()
-                });
+                .await?;
 
             let inference_result = InferenceResult {
                 index: rendered.index,
@@ -847,21 +843,7 @@ fn build_djvu_inference_future(
             })
         }) as BoxFuture<'static, Result<DjvuInferenceData>>,
         None => Box::pin(async move {
-            let inference_result = InferenceResult {
-                index: rendered.index,
-                high_res_image: rendered.high_res_image.clone(),
-                inference_image: rendered.inference_image.clone(),
-                detections: Vec::new(),
-                text_layer: None,
-                detections_are_page_space: true,
-                original_width_pts: rendered.original_width_pts,
-                original_height_pts: rendered.original_height_pts,
-                has_no_detections: true,
-            };
-            Ok(DjvuInferenceData {
-                rendered,
-                inference_result,
-            })
+            Err(anyhow!("Layout enabled on page {} without an inference session", rendered.index))
         }),
     }
 }
@@ -1139,14 +1121,14 @@ fn process_djvu_cpu_intensive_work(
             height,
             &crate::clean_gray::CleanOptions::production_for_height(height, config.invert_input()),
             config.mrc_ink_threshold(),
-            binarize_djvu_image(&binarization_image, &config, false),
+            binarize_djvu_image(&binarization_image, &config, false)?,
         )
     } else if config.is_grayscale_mode() && config.text_format() != "jpeg" {
         let opts =
             crate::clean_gray::CleanOptions::production_for_height(height, config.invert_input());
         // Sauvola mask with a mask-keyed antialiasing collar keeps faint staff lines contiguous in JB2 without emptying the IW44 background.
         let clean_result = if config.mrc_adaptive_mask() {
-            let mask = binarize_djvu_image(&binarization_image, &config, false);
+            let mask = binarize_djvu_image(&binarization_image, &config, false)?;
             crate::clean_gray::clean_page_for_mrc_with_mask(
                 binarization_image.as_raw(),
                 width,
@@ -1171,7 +1153,7 @@ fn process_djvu_cpu_intensive_work(
             }
             Err(e) => {
                 log::warn!("clean-gray failed on DjVu page: {e}; binarizing");
-                binarize_djvu_image(&binarization_image, &config, false)
+                binarize_djvu_image(&binarization_image, &config, false)?
             }
         }
     } else if config.text_format() == "jpeg" {
@@ -1195,7 +1177,7 @@ fn process_djvu_cpu_intensive_work(
             height as u32,
             classifier,
         );
-        binarize_djvu_image(&binarization_image, &config, force_blank_threshold)
+        binarize_djvu_image(&binarization_image, &config, force_blank_threshold)?
     };
 
     let should_dither_regions = config.dither_images()
@@ -1409,7 +1391,7 @@ pub(crate) fn binarize_djvu_image(
     image: &RgbImage,
     config: &PipelineConfig,
     force_blank_threshold: bool,
-) -> Vec<u8> {
+) -> Result<Vec<u8>> {
     if force_blank_threshold {
         crate::debug_log!(
             "Blank page detected via filtered detections, forcing fixed threshold {}",
@@ -1417,7 +1399,7 @@ pub(crate) fn binarize_djvu_image(
         );
     }
     let options = crate::pipeline::policies::binarize_options_for(config, force_blank_threshold);
-    crate::color::binarization::binarize_image_raw(
+    crate::color::binarization::try_binarize_image_raw(
         image.as_raw(),
         image.width() as usize,
         image.height() as usize,

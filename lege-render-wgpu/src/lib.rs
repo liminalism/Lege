@@ -29,7 +29,7 @@ use exprim::render_cpu::{
     MAX_PREPARED_RGB_CONVERSION_BYTES, PreparedGpuCommand, PreparedGpuPath, PreparedGpuPathBatch,
     PreparedRgbImage, PreparedRgbImagePage, RenderStats,
 };
-use lege_gpu::compute::{AdapterInfo, SharedGpuContext, wgpu};
+use lege_inference::compute::{AdapterInfo, SharedGpuContext, wgpu};
 use wgpu::util::DeviceExt;
 
 const WORKGROUP_EDGE: u32 = 16;

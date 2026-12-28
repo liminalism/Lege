@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "tract-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tract-onnx = "=0.23.12"
+tract-linalg = { version = "=0.23.12", features = ["multithread-mm"] }

@@ -18,7 +18,7 @@ status. Inherited workspace fields were resolved where present.
 
 Missing manifest declarations were observed in:
 
-- `lege-gpu`, `lege-ocr`, `lege-misc/xtask`, `lege-pdf/write`, and
+- `lege-inference`, `lege-ocr`, `lege-misc/xtask`, `lege-pdf/write`, and
   `lege-document-ocr/installer-winsafe`.
 - The JBIG2, JPEG2000 and PDF renderer fuzz packages.
 - The renderer's `pdfium-diff` and `pdfium-text-diff` tools.

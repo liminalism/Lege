@@ -20,7 +20,7 @@ record lege-ecosystem.encode-quality.headsup-measurement-2026-08-11/1 : observat
 
 record lege-ecosystem.encode-quality.jp2lam-alpha-channel-20261103/1 : observation {
     title "jp2lam encodes an alpha channel as a fourth/second component with a cdef box; ImageMagick cannot oracle translucent colour"
-    state verified
+    state superseded
     statement """
         An image with one component more than its colour space has colour channels is encoded with the extra component as straight opacity: coded on its own outside the ICT (the transform and the per-component loaders now cover components 0..3 only), declared in a JP2 cdef box identical byte for byte to the one ImageMagick/OpenJPEG writes ((0,0,1),(1,0,2),(2,0,3),(3,1,0)), and reported by this crate's decoder as in_data_alpha. Lossless RGBA and gray+alpha round-trip exactly; lossy keeps use_mct on the colour planes; layers, tiles, bypass and borrowed views combine with it. Perceptual (SSIMULACRA2) targets reject alpha because the metric scores colour only.
 
@@ -37,9 +37,24 @@ record lege-ecosystem.encode-quality.jp2lam-alpha-channel-20261103/1 : observati
     author "Claude"
 }
 
+record lege-ecosystem.encode-quality.jp2lam-alpha-channel-20261103/2 : observation {
+    title "jp2lam encodes an alpha channel as a fourth/second component with a cdef box; ImageMagick cannot oracle translucent colour"
+    state verified
+    statement """
+        An image with one component more than its colour space has colour channels is encoded with the extra component as straight opacity: coded on its own outside the ICT (the transform and the per-component loaders now cover components 0..3 only), declared in a JP2 cdef box identical byte for byte to the one ImageMagick/OpenJPEG writes ((0,0,1),(1,0,2),(2,0,3),(3,1,0)), and reported by this crate's decoder as in_data_alpha. Lossless RGBA and gray+alpha round-trip exactly; lossy keeps use_mct on the colour planes; layers, tiles, bypass and borrowed views combine with it. Perceptual (SSIMULACRA2) targets reject alpha because the metric scores colour only.
+
+        ImageMagick is not usable as an oracle for the colour of translucent pixels: a lossless RGBA JP2 it encodes itself does not round-trip through its rgba: export (4193 of 4234 translucent pixels and all 24 opaque ones differ, identically for our file and its own), while -alpha extract reproduces the alpha plane exactly. The alpha test therefore checks the alpha plane exactly and that OpenJPEG's rgba: export of our file equals its export of ImageMagick's own lossless encode of the same pixels.
+        """
+    observed_at git:dd6747e0abb146e90bda4847cccef0069ec4d320
+    method command
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.encode-quality.jp2lam-alpha-channel-20261103/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.encode-quality.jp2lam-encoder-review-fixes-20261103/1 : observation {
     title "jp2lam encoder-review fixes: decoder 5/3 fallback bug, precinct limit, Lege facade misuse"
-    state verified
+    state superseded
     statement """
         Working an external review of jp2lam as a general encoder turned up three defects beyond the review's list. (1) The decoder's checked i128 inverse 5/3 fallback, taken whenever inverse_fast_path_is_safe predicts i32 overflow (9+ decomposition levels on 8-bit data, fewer on 16-bit), used the odd sample's own slot instead of the mirrored even sample at the right edge of even-length lines; streams decoded exactly by OpenJPEG 2.5 (ImageMagick) came back wrong from jp2lam (150x97 at 9 levels: 13454 of 14550 samples). (2) The encoder writes one precinct per subband with PPx=PPy=15, so any tile crossing a multiple of 32768 samples produced packets the precinct partition does not match; such tilings are now rejected and TilePolicy::Auto picks a precinct-sized tile. (3) Lossless RGB never uses the RCT (native_use_mct is 9/7-only), contrary to the review's claim; documented, not changed.
 
@@ -58,9 +73,31 @@ record lege-ecosystem.encode-quality.jp2lam-encoder-review-fixes-20261103/1 : ob
     author "Claude"
 }
 
+record lege-ecosystem.encode-quality.jp2lam-encoder-review-fixes-20261103/2 : observation {
+    title "jp2lam encoder-review fixes: decoder 5/3 fallback bug, precinct limit, Lege facade misuse"
+    state verified
+    statement """
+        Working an external review of jp2lam as a general encoder turned up three defects beyond the review's list. (1) The decoder's checked i128 inverse 5/3 fallback, taken whenever inverse_fast_path_is_safe predicts i32 overflow (9+ decomposition levels on 8-bit data, fewer on 16-bit), used the odd sample's own slot instead of the mirrored even sample at the right edge of even-length lines; streams decoded exactly by OpenJPEG 2.5 (ImageMagick) came back wrong from jp2lam (150x97 at 9 levels: 13454 of 14550 samples). (2) The encoder writes one precinct per subband with PPx=PPy=15, so any tile crossing a multiple of 32768 samples produced packets the precinct partition does not match; such tilings are now rejected and TilePolicy::Auto picks a precinct-sized tile. (3) Lossless RGB never uses the RCT (native_use_mct is 9/7-only), contrary to the review's claim; documented, not changed.
+
+        Lege's facade (lege-process/encoding/jp2.rs) discarded every Jp2Settings field but rate, and mapped rate through 100/sqrt(rate), which for every ratio above 4 landed on the q50 floor; encode_to_target_size ran a seven-encode quality ladder instead of RateControl::TargetBytes; the display path fell back on any error. Production page/region images already used the verified display path and MRC backgrounds the ApproxQuality preset, which is now spelled out as RateControl::ApproxQuality rather than left to EncodeOptions::quality.
+
+        Open, not attempted: multiple quality layers, Tier-1 mode switches (bypass/termall/segsym exist only under cfg(test) and the packet writer assumes one terminated segment), alpha/cdef, palettes, resolution boxes, a 10-16-bit perceptual metric, and the resolution-dependent ApproxQuality lambda scaling.
+        """
+    observed_at git:94ae2770423ac2f1652073ddb336e6e3848f8666
+    method command
+    watches [
+        "lege-process/encoding/jp2.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "lege-process/Cargo.toml"
+    ]
+    supersedes [ @lege-ecosystem.encode-quality.jp2lam-encoder-review-fixes-20261103/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.encode-quality.jp2lam-layers-and-code-block-styles-20261103/1 : observation {
     title "jp2lam gained quality layers and the six code-block coding switches; both verified against OpenJPEG"
-    state verified
+    state superseded
     statement """
         Quality layers (CodingOptions::layers): the final layer is the rate control's own selection and each lower layer is PCRD rerun on measured-MSE curves truncated at the final pass counts, so layers nest and the decoded picture equals the single-layer one; only packet headers are added (83 bytes on a 256x192 Count(4) encode). OpenJPEG decoded that file layer by layer at 17.9, 20.9, 28.0 and 38.5 dB. Single-layer output stayed byte-identical across nine configurations. The first attempt failed on multi-block bands because inclusion tag-tree values were set per block during coding; a parent node's value must be final before its first leaf is coded, so all first inclusions of a band are now set before any block's header bits.
 
@@ -80,9 +117,26 @@ record lege-ecosystem.encode-quality.jp2lam-layers-and-code-block-styles-2026110
     author "Claude"
 }
 
+record lege-ecosystem.encode-quality.jp2lam-layers-and-code-block-styles-20261103/2 : observation {
+    title "jp2lam gained quality layers and the six code-block coding switches; both verified against OpenJPEG"
+    state verified
+    statement """
+        Quality layers (CodingOptions::layers): the final layer is the rate control's own selection and each lower layer is PCRD rerun on measured-MSE curves truncated at the final pass counts, so layers nest and the decoded picture equals the single-layer one; only packet headers are added (83 bytes on a 256x192 Count(4) encode). OpenJPEG decoded that file layer by layer at 17.9, 20.9, 28.0 and 38.5 dB. Single-layer output stayed byte-identical across nine configurations. The first attempt failed on multi-block bands because inclusion tag-tree values were set per block during coding; a parent node's value must be final before its first leaf is coded, so all first inclusions of a band are now set before any block's header bits.
+
+        Code-block style (CodingOptions::code_block_style): all six Annex D switches are written to COD and honoured by the encoder, which took a general per-pass loop (the all-off style keeps the tuned single-segment path, byte-identical). The decoder gained raw-segment decoding and Table D.9 segmentation, so bypass streams no longer fail. Twelve style combinations round-trip exactly lossless, within 2 of OpenJPEG lossy, and with layers plus tiles. Two decoder decisions: a segmentation-symbol mismatch on the last pass a stream carries is tolerated, because a rate-truncated codeword loses its marker first; and the ERTERM flush keeps the reference accounting (the byte at the write position is excluded, matching RefMq), since including it changed decoded symbols.
+
+        Open: OpenJPEG prints "PTERM check failure: N synthetized 0xFF markers" for predictable-termination streams that PCRD truncated mid-codeword (21 warnings across the lossy style sweep, none on lossless or layered-lossless). Truncating only at terminated passes when predictable_termination is set would remove it at some rate cost; not done. Lege's Jp2Settings has no field for the style, so Lege cannot select it yet.
+        """
+    observed_at git:7eaef90ff61c025a5001bcc0883abdd066470d24
+    method command
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.encode-quality.jp2lam-layers-and-code-block-styles-20261103/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.encode-quality.no-sibling-checkout-dependencies-20261103/1 : observation {
     title "No Lege crate depends on a sibling checkout: jpxl-perceptual from crates.io, liminalkit from GitHub"
-    state verified
+    state superseded
     statement """
         A scan of every Cargo.toml in the Lege, JPXL, AKR and liminalkit checkouts for path dependencies leaving their own repository found two: jp2lam's jpxl-perceptual (../../../jpegXL-rs/JPXL/...) and the liminalUI GUI's five liminalkit crates (../../../../liminalkit/...). jp2lam now takes jpxl-perceptual 0.3.0 from crates.io, whose src/ is byte-identical to the JPXL checkout; the full jp2lam suite passes on it and  for jp2lam 0.3.0 packages 94 files and verifies. The GUI takes liminalkit from github.com/liminalism/liminalkit branch main, which Cargo.lock pins at 19c5cd393ad6, the commit the sibling checkout was already on; lege and lege-gui-liminalui check with all targets. liminalkit is not on crates.io. In-repo path dependencies and the root [patch] entries for the in-tree codecs are unchanged: those crates' canonical source is this repository.
         """
@@ -96,9 +150,27 @@ record lege-ecosystem.encode-quality.no-sibling-checkout-dependencies-20261103/1
     author "Claude"
 }
 
+record lege-ecosystem.encode-quality.no-sibling-checkout-dependencies-20261103/2 : observation {
+    title "No Lege crate depends on a sibling checkout: jpxl-perceptual from crates.io, liminalkit from GitHub"
+    state verified
+    statement """
+        A scan of every Cargo.toml in the Lege, JPXL, AKR and liminalkit checkouts for path dependencies leaving their own repository found two: jp2lam's jpxl-perceptual (../../../jpegXL-rs/JPXL/...) and the liminalUI GUI's five liminalkit crates (../../../../liminalkit/...). jp2lam now takes jpxl-perceptual 0.3.0 from crates.io, whose src/ is byte-identical to the JPXL checkout; the full jp2lam suite passes on it and  for jp2lam 0.3.0 packages 94 files and verifies. The GUI takes liminalkit from github.com/liminalism/liminalkit branch main, which Cargo.lock pins at 19c5cd393ad6, the commit the sibling checkout was already on; lege and lege-gui-liminalui check with all targets. liminalkit is not on crates.io. In-repo path dependencies and the root [patch] entries for the in-tree codecs are unchanged: those crates' canonical source is this repository.
+        """
+    observed_at git:093e961c62b3ca11aa16d539537bcce73772ceda
+    method command
+    watches [
+        "lege-process/GUI/liminalUI/Cargo.toml",
+        "Cargo.lock",
+        "Cargo.toml",
+        "lege-process/Cargo.toml"
+    ]
+    supersedes [ @lege-ecosystem.encode-quality.no-sibling-checkout-dependencies-20261103/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.jp2lam.crates-io-path-dependency/1 : observation {
     title "jp2lam publish depends on a path-only sibling crate"
-    state verified
+    state superseded
     scope [ path "lege-codecs/jp2lam/Cargo.toml", path "lege-codecs/jp2lam/README.md" ]
     statement """
         jp2lam 0.3.0 depends on jpxl-perceptual 0.3.0 by path (jpegXL-rs/JPXL/crates/jpxl-perceptual) with default-features false, and the dependency is not optional, so lossless encodes link it too. cargo publish rewrites a path dependency to the registry and fails unless jpxl-perceptual 0.3.0 is already published. The crate has no image::ImageEncoder implementation; the image crate is only pulled in by the cli feature. The README features section still tells dependents to use version 0.1 while the manifest is 0.3.0. License is MIT OR Apache-2.0, and the ISO text under research/ is outside the published include set.
@@ -109,9 +181,23 @@ record lege-ecosystem.jp2lam.crates-io-path-dependency/1 : observation {
     author "dk"
 }
 
+record lege-ecosystem.jp2lam.crates-io-path-dependency/2 : observation {
+    title "jp2lam publish depends on a path-only sibling crate"
+    state verified
+    scope [ path "lege-codecs/jp2lam/Cargo.toml", path "lege-codecs/jp2lam/README.md" ]
+    statement """
+        jp2lam 0.3.0 depends on jpxl-perceptual 0.3.0 by path (jpegXL-rs/JPXL/crates/jpxl-perceptual) with default-features false, and the dependency is not optional, so lossless encodes link it too. cargo publish rewrites a path dependency to the registry and fails unless jpxl-perceptual 0.3.0 is already published. The crate has no image::ImageEncoder implementation; the image crate is only pulled in by the cli feature. The README features section still tells dependents to use version 0.1 while the manifest is 0.3.0. License is MIT OR Apache-2.0, and the ISO text under research/ is outside the published include set.
+        """
+    observed_at git:24c10cbd0e3a6197d6dfcb0e80b1422aa62957d9
+    method manual
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.jp2lam.crates-io-path-dependency/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.jp2lam.encoder-codestream-recipe/1 : observation {
     title "jp2lam encode writes one fixed Part 1 coding recipe"
-    state verified
+    state superseded
     scope [
         path "lege-codecs/jp2lam/src/j2k/markers.rs",
         path "lege-codecs/jp2lam/src/plan/**",
@@ -133,9 +219,33 @@ record lege-ecosystem.jp2lam.encoder-codestream-recipe/1 : observation {
     author "dk"
 }
 
+record lege-ecosystem.jp2lam.encoder-codestream-recipe/2 : observation {
+    title "jp2lam encode writes one fixed Part 1 coding recipe"
+    state verified
+    scope [
+        path "lege-codecs/jp2lam/src/j2k/markers.rs",
+        path "lege-codecs/jp2lam/src/plan/**",
+        path "lege-codecs/jp2lam/src/tiling.rs",
+        path "lege-process/encoding/jp2.rs"
+    ]
+    statement """
+        The production encoder does not expose Part 1 coding parameters. encode_cod writes Scod 0, LRCP only (ProgressionOrder has no other variant), one quality layer, code-block style 0, and either reversible 5/3 or irreversible 9/7. Decomposition count is chosen internally and capped at 5 for gray and 6 for sRGB. Code-block size is 32×32 below quality 30 and 64×64 otherwise. Guard bits are 2. Image and tile origins are 0. Each tile is exactly one tile-part. Precinct index is always 0 (one precinct per subband). Rsiz is 0. Tier-1 can encode arithmetic bypass, predictable termination, and segmentation symbols, but the plan never selects them and the COD marker would not signal them. There is no TLM, PLT, SOP, EPH, ROI, or progression-order change. Lege's Jp2Settings still carries num_resolutions, prog_order, irreversible, tile_size, codeblock, rates, and psnrs; encode() ignores them except to map rate, or the last rates/psnrs entry, onto a single quality number.
+        """
+    observed_at git:24c10cbd0e3a6197d6dfcb0e80b1422aa62957d9
+    method manual
+    watches [
+        "lege-process/encoding/jp2.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "lege-process/Cargo.toml"
+    ]
+    supersedes [ @lege-ecosystem.jp2lam.encoder-codestream-recipe/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.jp2lam.encoder-color-and-sample-limits/1 : observation {
     title "jp2lam encode accepts only unsigned 8–16-bit gray and sRGB"
-    state verified
+    state superseded
     scope [
         path "lege-codecs/jp2lam/src/jp2.rs",
         path "lege-codecs/jp2lam/src/model.rs",
@@ -156,9 +266,27 @@ record lege-ecosystem.jp2lam.encoder-color-and-sample-limits/1 : observation {
     author "dk"
 }
 
+record lege-ecosystem.jp2lam.encoder-color-and-sample-limits/2 : observation {
+    title "jp2lam encode accepts only unsigned 8–16-bit gray and sRGB"
+    state verified
+    scope [
+        path "lege-codecs/jp2lam/src/jp2.rs",
+        path "lege-codecs/jp2lam/src/model.rs",
+        path "lege-codecs/jp2lam/src/plan/**"
+    ]
+    statement """
+        Encoder validation accepts only unsigned samples at precision 8..=16 with dx=dy=1, and only gray or sRGB. Signed samples, chroma subsampling, and any other precision are rejected. EncodingPlan::build_view rejects CMYK as decode-only and rejects YUV/YCbCr. Three-component input always applies the multiple-component transform; there is no way to store components unchanged. There is no alpha, palette, or extra-component colorspace. The JP2 writer emits the signature, file type, image header, optional per-component bit depth, one color-spec box, and the codestream. It does not write a channel definition, palette, component mapping, capture/display resolution, or XML/UUID box. The decoder already accepts CMYK, cdef opacity, and palettes, so those are encode gaps rather than format gaps.
+        """
+    observed_at git:24c10cbd0e3a6197d6dfcb0e80b1422aa62957d9
+    method manual
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.jp2lam.encoder-color-and-sample-limits/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.jp2lam.encoder-content-allocation/1 : observation {
     title "jp2lam content profiles are global; text-versus-photo block classes are unwired"
-    state verified
+    state superseded
     scope [
         path "lege-codecs/jp2lam/src/encode/backend/native/**",
         path "lege-codecs/jp2lam/src/perceptual/**",
@@ -179,9 +307,27 @@ record lege-ecosystem.jp2lam.encoder-content-allocation/1 : observation {
     author "dk"
 }
 
+record lege-ecosystem.jp2lam.encoder-content-allocation/2 : observation {
+    title "jp2lam content profiles are global; text-versus-photo block classes are unwired"
+    state verified
+    scope [
+        path "lege-codecs/jp2lam/src/encode/backend/native/**",
+        path "lege-codecs/jp2lam/src/perceptual/**",
+        path "lege-codecs/jp2lam/src/profile.rs"
+    ]
+    statement """
+        ContentProfile::Document is one global quantizer curve tuned for cleaned text pages. Photo and General share the photographic curve. The live code-block classifier is classify_from_nonzero_fraction and only produces Flat, Gradient, or TexturePhoto. EdgeText and BackgroundNoise exist only under cfg(test). Taubman subband masking is cfg(test); the live rate path passes a neutral weight. The luma contrast mask runs for enumerated gray and sRGB and is skipped for an RGB ICC profile. A mixed page is not split inside the encoder; spatial text-versus-photo allocation has to happen before encode.
+        """
+    observed_at git:24c10cbd0e3a6197d6dfcb0e80b1422aa62957d9
+    method manual
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.jp2lam.encoder-content-allocation/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.jp2lam.encoder-quality-controls/1 : observation {
     title "jp2lam quality field is ApproxQuality; the verified floor is a separate control"
-    state verified
+    state superseded
     scope [
         path "lege-codecs/jp2lam/src/dwt/pcrd.rs",
         path "lege-codecs/jp2lam/src/encode/**",
@@ -204,9 +350,28 @@ record lege-ecosystem.jp2lam.encoder-quality-controls/1 : observation {
     author "dk"
 }
 
+record lege-ecosystem.jp2lam.encoder-quality-controls/2 : observation {
+    title "jp2lam quality field is ApproxQuality; the verified floor is a separate control"
+    state verified
+    scope [
+        path "lege-codecs/jp2lam/src/dwt/pcrd.rs",
+        path "lege-codecs/jp2lam/src/encode/**",
+        path "lege-codecs/jp2lam/src/model.rs",
+        path "lege-codecs/jp2lam/src/plan/**"
+    ]
+    statement """
+        When EncodeOptions.rate_control is absent and quality is below 100, resolve_rate_control selects RateControl::ApproxQuality. That ladder's lambda is scaled by (pixels/12e6)^0.35 and is not a SSIMULACRA2 floor. RateControl::Quality is the verified ssimulacra2-jpxl-1 floor and accepts only 8-bit unsigned gray or enumerated sRGB. A Quality or Perceptual target whose source is under 8px on either side silently becomes lossless. RateControl::Quality { level: 100 } returns InvalidInput; a Perceptual score of 100 returns PerceptualTargetMissed with achieved 0. Exact byte, bits-per-pixel, and ratio targets stay on measured MSE; select_stored_tile_passes does not apply perceptual weighting to them. EncodeOptions::photo, photo_quality, display_photo, and the photographic presets set TilePolicy::Auto, and with max_working_memory unset that tiles at 2048. encode_with_psnr scores only gray and sRGB. Perceptual weighting is also off for qualities 96–99.
+        """
+    observed_at git:24c10cbd0e3a6197d6dfcb0e80b1422aa62957d9
+    method manual
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.jp2lam.encoder-quality-controls/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.jp2lam.encoder-restricted-icc-check/1 : observation {
     title "jp2lam restricted ICC validation checks the header only"
-    state verified
+    state superseded
     scope [ path "lege-codecs/jp2lam/src/model.rs" ]
     statement """
         ColorEncoding::restricted_icc and validate_restricted_icc accept a profile whose length matches the header, whose signature is acsp, whose PCS is XYZ, and whose data color space is GRAY or RGB. They do not check profile class or that the profile is a matrix/TRC restricted profile. A LUT-based RGB profile with that header is embedded unchanged, and the encoder does not convert the samples. Part 1 JP2 does not treat an arbitrary RGB ICC profile as a legal restricted profile.
@@ -217,9 +382,23 @@ record lege-ecosystem.jp2lam.encoder-restricted-icc-check/1 : observation {
     author "dk"
 }
 
+record lege-ecosystem.jp2lam.encoder-restricted-icc-check/2 : observation {
+    title "jp2lam restricted ICC validation checks the header only"
+    state verified
+    scope [ path "lege-codecs/jp2lam/src/model.rs" ]
+    statement """
+        ColorEncoding::restricted_icc and validate_restricted_icc accept a profile whose length matches the header, whose signature is acsp, whose PCS is XYZ, and whose data color space is GRAY or RGB. They do not check profile class or that the profile is a matrix/TRC restricted profile. A LUT-based RGB profile with that header is embedded unchanged, and the encoder does not convert the samples. Part 1 JP2 does not treat an arbitrary RGB ICC profile as a legal restricted profile.
+        """
+    observed_at git:24c10cbd0e3a6197d6dfcb0e80b1422aa62957d9
+    method manual
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.jp2lam.encoder-restricted-icc-check/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.jp2lam.encoder-runtime-edges/1 : observation {
     title "jp2lam max_threads, JP2 box length, and the dead perceptual error"
-    state verified
+    state superseded
     scope [
         path "lege-codecs/jp2lam/src/encode/**",
         path "lege-codecs/jp2lam/src/error.rs",
@@ -238,6 +417,25 @@ record lege-ecosystem.jp2lam.encoder-runtime-edges/1 : observation {
         "lege-codecs/jp2lam/src/model.rs",
         "lege-codecs/jp2lam/tests/lossless_roundtrip.rs"
     ]
+    author "dk"
+}
+
+record lege-ecosystem.jp2lam.encoder-runtime-edges/2 : observation {
+    title "jp2lam max_threads, JP2 box length, and the dead perceptual error"
+    state verified
+    scope [
+        path "lege-codecs/jp2lam/src/encode/**",
+        path "lege-codecs/jp2lam/src/error.rs",
+        path "lege-codecs/jp2lam/src/jp2.rs",
+        path "lege-codecs/jp2lam/src/model.rs"
+    ]
+    statement """
+        ResourceLimits.max_threads does not size a Rayon pool. Some(1) only disables component-level parallelism; DWT and Tier-1 still use the process pool, and any other Some(n) does nothing unless max_working_memory is also large enough for that component path. JP2 box length is a u32, so wrap_codestream fails in box_len when the container would pass 4 GiB; a raw codestream does not have that limit. Jp2LamError::PerceptualNotImplemented remains a public variant and is never returned. Lossy precision 10–16 is accepted by the planner and quantizer; tests/lossless_roundtrip.rs covers those depths on the reversible path, and the integration tests do not cover a lossy 10–16-bit encode.
+        """
+    observed_at git:24c10cbd0e3a6197d6dfcb0e80b1422aa62957d9
+    method manual
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.jp2lam.encoder-runtime-edges/1 ]
     author "dk"
 }
 
@@ -269,7 +467,7 @@ record lege-ecosystem.jp2lam.lege-jp2-call-sites/1 : observation {
 
 record lege-ecosystem.observation.a-bitonal-djvu-page-costs-more-in-iw44-than-in-jb2/1 : observation {
     title "A bitonal DjVu page spends most of its encode time on an all-white IW44 background, not on JB2"
-    state verified
+    state superseded
     scope [
         path "lege-codecs/djvulibrust/src/doc/page_encoder.rs",
         path "lege-codecs/djvulibrust/src/encode/iw44/**"
@@ -280,6 +478,25 @@ record lege-ecosystem.observation.a-bitonal-djvu-page-costs-more-in-iw44-than-in
     observed_at git:ca90b1f74165ec5a879dfa84c38aabb55002df4e
     method instrumented
     watches [ "lege-codecs/djvulibrust/src/doc/page_encoder.rs" ]
+}
+
+record lege-ecosystem.observation.a-bitonal-djvu-page-costs-more-in-iw44-than-in-jb2/2 : observation {
+    title "A bitonal DjVu page spends most of its encode time on an all-white IW44 background, not on JB2"
+    state verified
+    scope [
+        path "lege-codecs/djvulibrust/src/doc/page_encoder.rs",
+        path "lege-codecs/djvulibrust/src/encode/iw44/**"
+    ]
+    statement """
+        PageComponents::encode emits an IW44 BG44 background layer for every JB2 page, including a page whose background is entirely white. At A4 and 300 dpi that layer was 466 ms of a 540 ms page, against 19 ms for the JB2 symbol coder itself. Optimizing the IW44 coefficient coder is therefore what actually speeds up Lege's document pages, and the JB2 path is not the bottleneck it looks like. Two follow-ups this exposes: bg_subsample defaults to 1 in this crate while DjVuLibre's c44 defaults to 3, which would cut that blank layer roughly ninefold but changes output and is a policy call; and shapes_to_encoder_format emits one shape per component with every parent -1, so the automatic path never produces MATCHED_COPY or REFINE -- compression left on the table rather than a speed problem.
+        """
+    observed_at git:ca90b1f74165ec5a879dfa84c38aabb55002df4e
+    method instrumented
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [
+        @lege-ecosystem.observation.a-bitonal-djvu-page-costs-more-in-iw44-than-in-jb2/1
+    ]
+    author "dk"
 }
 
 record lege-ecosystem.observation.bpg-variance-separates-line-art/1 : observation {
@@ -315,6 +532,40 @@ record lege-ecosystem.observation.bpg-variance-separates-line-art/3 : observatio
     method observation
     supersedes [ @lege-ecosystem.observation.bpg-variance-separates-line-art/2 ]
     author "GitHub Uploader"
+}
+
+record lege-ecosystem.observation.colab-cpu-vision-smoke-20261227/1 : observation {
+    title "Colab high-memory CPU probes match seven decoded regions while raw RF-DETR-S outputs differ"
+    state verified
+    scope [ path "lege-gpu/src/vision/**", path "lege-process/models/**" ]
+    statement """
+        Two temporary CPU sessions each reported 52,214 MiB RAM and eight logical CPUs. On the Intel Xeon run, the RF-DETR-S synthetic pattern produced a maximum raw box difference of 911.67 in 640-space and a maximum score difference of 0.02123. That comparison is unresolved. It does not certify layout parity. On AMD EPYC 7B12, a synthetic illustrated page produced seven matching first-stage regions at confidence 0.35 and class-aware suppression 0.50. Minimum same-class box IoU was 0.98801 and maximum matched confidence difference was about 0.002. Raw same-index boxes still differed by up to 752.86. Query order and low-confidence proposals need separate analysis. One Rust layout call took 6.94 seconds and the reference took 0.72 seconds. Single calls cannot establish throughput. TileNet on a 128 × 128 synthetic tile differed by at most 5.67 × 10⁻⁷ in both sessions. These are smoke tests only. The next run must save per-layer outputs, align detected regions independently of query order and isolate the first divergent operator. Both sessions were terminated. Reduced public workspace release probes disabled LTO, used 16 codegen units and two Rayon threads with LEGE_DISABLE_GPU=1. ONNX Runtime 1.32.0 CPU used two threads and exact FP16 initializer widening for layout. Only the decoded synthetic page passed the proposed first-stage matching criteria. The model hashes matched the checkout. Neither full exports nor future CPU routing were tested on Colab.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    method instrumented
+    watches [ "lege-gpu/src/vision/**", "lege-process/models/*.onnx" ]
+    author "dk"
+}
+
+record lege-ecosystem.observation.cpu-layout-precision/1 : observation {
+    title "Layout confidence drift predates CPU optimization"
+    state verified
+    scope [ path "lege-inference/src/vision/onnx/graph.rs", path "tools/inference/**" ]
+    statement """
+        On a separate 961 by 1400 page, default CPU layout agreed exactly with the original Rust result and kept the same classes as hardware. At 0.35 the maximum confidence difference against the independent FP32 oracle was 0.011057. Selecting FP16 weights reduced it to 0.000003. At 0.20 FP16 introduced a separate difference against the GPU. Use the frozen CPU for regression diagnosis and compare kept regions as well as raw scores. The extra page remains outside the proposed ORT bound.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    method instrumented
+    watches [
+        "lege-inference/src/vision/onnx/**",
+        "lege-process/models/layout-rfdetr-s.onnx",
+        "tools/inference/**"
+    ]
+    supported_by [
+        @lege-ecosystem.evidence.cpu-inference-layout-heldout/1,
+        @lege-ecosystem.evidence.cpu-inference-layout-precision/1
+    ]
+    author "dk"
 }
 
 record lege-ecosystem.observation.defects-seen-in-flat-control-flow-review/1 : observation {
@@ -588,7 +839,7 @@ record lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/3 : observation {
 
 record lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/4 : observation {
     title "Legacy symbol substitution is lossy; explicit exact symbol presets now preserve input pixels"
-    state verified
+    state superseded
     scope [ path "lege-codecs/jbig2enc-rust/**", path "lege-process/**" ]
     statement """
         As of the 2026-11-01 working tree on HEAD95b571373a37c199ce92e0ce9c80d7c8a5ff6464, legacy Jbig2Config::text() and text_symbol_unify() remain intentionally lossy and their original byte-hash baselines remain unchanged. The earlier 175/1215-pixel legacy fixture findings and old size comparisons describe that legacy path, not all current configurations. New text_lossless() retains every component, disables input-changing cleanup/substitution, uses full bitmap equality, and preserves nonmatches through separate dictionary/generic representations; its measured variant additionally chooses exact refinement using full-stream costs. All782 confed pages pass exact native/jbig2dec equality in32/64/128/whole-book groups. The17-page mixed corpus passes native/jbig2dec/PDFium/Poppler with zero exact differences, whereas explicit measured lossy output reports20 source differences. New presets use canonical arithmetic termination; legacy callers may select it explicitly without changing pixel fidelity. This supersedes the old blanket claim that no symbol-mode configuration is exact. The Lege application's existing default/GUI/Python exposure was not changed to select the new preset by this crate work; use the explicit library constructor. No source-rights clearance is inferred from codec fidelity.
@@ -597,6 +848,26 @@ record lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/4 : observation {
     method instrumented
     watches [ "lege-codecs/jbig2enc-rust/src/encode/**", "lege-codecs/jbig2enc-rust/tests/**" ]
     supersedes [ @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/3 ]
+    verified_by [
+        @lege-ecosystem.evidence.jbig2-070-canonical-package-20261101,
+        @lege-ecosystem.evidence.jbig2-070-canonical-termination-20261101,
+        @lege-ecosystem.evidence.jbig2-070-exact-components-20261101
+    ]
+    acknowledged true
+    author "dk"
+}
+
+record lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/5 : observation {
+    title "Legacy symbol substitution is lossy; explicit exact symbol presets now preserve input pixels"
+    state verified
+    scope [ path "lege-codecs/jbig2enc-rust/**", path "lege-process/**" ]
+    statement """
+        As of the 2026-11-01 working tree on HEAD95b571373a37c199ce92e0ce9c80d7c8a5ff6464, legacy Jbig2Config::text() and text_symbol_unify() remain intentionally lossy and their original byte-hash baselines remain unchanged. The earlier 175/1215-pixel legacy fixture findings and old size comparisons describe that legacy path, not all current configurations. New text_lossless() retains every component, disables input-changing cleanup/substitution, uses full bitmap equality, and preserves nonmatches through separate dictionary/generic representations; its measured variant additionally chooses exact refinement using full-stream costs. All782 confed pages pass exact native/jbig2dec equality in32/64/128/whole-book groups. The17-page mixed corpus passes native/jbig2dec/PDFium/Poppler with zero exact differences, whereas explicit measured lossy output reports20 source differences. New presets use canonical arithmetic termination; legacy callers may select it explicitly without changing pixel fidelity. This supersedes the old blanket claim that no symbol-mode configuration is exact. The Lege application's existing default/GUI/Python exposure was not changed to select the new preset by this crate work; use the explicit library constructor. No source-rights clearance is inferred from codec fidelity.
+        """
+    observed_at git:95b571373a37c199ce92e0ce9c80d7c8a5ff6464
+    method instrumented
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/4 ]
     verified_by [
         @lege-ecosystem.evidence.jbig2-070-canonical-package-20261101,
         @lege-ecosystem.evidence.jbig2-070-canonical-termination-20261101,
@@ -634,7 +905,7 @@ record lege-ecosystem.observation.jbig2enc-inert-config-fields/2 : observation {
 
 record lege-ecosystem.observation.jbig2enc-inert-config-fields/3 : observation {
     title "Legacy config invariance measurements do not imply all current symbol paths ignore tolerance or DPI"
-    state verified
+    state superseded
     scope [ path "lege-codecs/jbig2enc-rust/**" ]
     statement """
         2026-11-01 working-tree source review on HEAD95b571373a37c199ce92e0ce9c80d7c8a5ff6464: the earlier480x320 fixture's unchanged outputs under dpi/duplicate_line_removal/match_tolerance were measurements of that historical legacy path, not proof of general field inertness. Current match_tolerance is read by legacy refinement in document.rs and by the new bounded planner candidate threshold in symbol/optimizer.rs, plus topology-safe unify/refinement guards in unify_apply.rs. Exact matches and selected refinements still preserve pixels; the explicit measured lossy per-instance error cap remains separate. Top-level dpi is read by exact component extraction with cleanup disabled; that read alone does not prove a byte change for a particular input. duplicate_line_removal still has no runtime read in the inspected encoder sources outside configuration construction; exact presets force it false. No new Python option exposure was added here, and the binding's prior rejection behavior was not remeasured in this review. Constructors plus documented field scope should guide callers; the old three-field blanket inertness claim is no longer a safe description of every current encoding path.
@@ -643,6 +914,22 @@ record lege-ecosystem.observation.jbig2enc-inert-config-fields/3 : observation {
     method manual
     watches [ "lege-codecs/jbig2enc-rust/src/encode/**" ]
     supersedes [ @lege-ecosystem.observation.jbig2enc-inert-config-fields/2 ]
+    verified_by [ @lege-ecosystem.evidence.jbig2-070-canonical-package-20261101 ]
+    acknowledged true
+    author "dk"
+}
+
+record lege-ecosystem.observation.jbig2enc-inert-config-fields/4 : observation {
+    title "Legacy config invariance measurements do not imply all current symbol paths ignore tolerance or DPI"
+    state verified
+    scope [ path "lege-codecs/jbig2enc-rust/**" ]
+    statement """
+        2026-11-01 working-tree source review on HEAD95b571373a37c199ce92e0ce9c80d7c8a5ff6464: the earlier480x320 fixture's unchanged outputs under dpi/duplicate_line_removal/match_tolerance were measurements of that historical legacy path, not proof of general field inertness. Current match_tolerance is read by legacy refinement in document.rs and by the new bounded planner candidate threshold in symbol/optimizer.rs, plus topology-safe unify/refinement guards in unify_apply.rs. Exact matches and selected refinements still preserve pixels; the explicit measured lossy per-instance error cap remains separate. Top-level dpi is read by exact component extraction with cleanup disabled; that read alone does not prove a byte change for a particular input. duplicate_line_removal still has no runtime read in the inspected encoder sources outside configuration construction; exact presets force it false. No new Python option exposure was added here, and the binding's prior rejection behavior was not remeasured in this review. Constructors plus documented field scope should guide callers; the old three-field blanket inertness claim is no longer a safe description of every current encoding path.
+        """
+    observed_at git:95b571373a37c199ce92e0ce9c80d7c8a5ff6464
+    method manual
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.observation.jbig2enc-inert-config-fields/3 ]
     verified_by [ @lege-ecosystem.evidence.jbig2-070-canonical-package-20261101 ]
     acknowledged true
     author "dk"
@@ -676,7 +963,7 @@ record lege-ecosystem.observation.jbig2enc-py-round-trip-verified/2 : observatio
 
 record lege-ecosystem.observation.jbig2enc-py-round-trip-verified/3 : observation {
     title "jbig2enc Python binding round-trips pixel-exactly in every mode"
-    state verified
+    state superseded
     scope [ path "lege-codecs/jbig2enc-rust/python/**" ]
     statement """
         The jbig2enc pyo3 binding encodes and decodes back byte-identical pixels on a 480x320 glyph page in all exercised modes: standalone generic region (2876 B), standalone symbol mode (1027 B), PDF fragment without globals, PDF fragment with a 64-byte shared dictionary, and a three-page document sharing one dictionary. Zero differing pixels in every case, so both encoder modes are lossless at the exposed settings and the multi-page shared-dictionary symbol indices line up. Verified through the installed wheel (jbig2enc-0.5.4-cp311-abi3-manylinux_2_34_x86_64) in a clean virtualenv, 20 pytest tests green; cargo clippy --release clean.
@@ -685,6 +972,21 @@ record lege-ecosystem.observation.jbig2enc-py-round-trip-verified/3 : observatio
     method command
     watches [ "lege-codecs/jbig2enc-rust/python/**", "lege-codecs/jbig2enc-rust/src/**" ]
     supersedes [ @lege-ecosystem.observation.jbig2enc-py-round-trip-verified/2 ]
+    verified_by [ @lege-ecosystem.evidence.stale-observation-requeue-20260908/1 ]
+    author "dk"
+}
+
+record lege-ecosystem.observation.jbig2enc-py-round-trip-verified/4 : observation {
+    title "jbig2enc Python binding round-trips pixel-exactly in every mode"
+    state verified
+    scope [ path "lege-codecs/jbig2enc-rust/python/**" ]
+    statement """
+        The jbig2enc pyo3 binding encodes and decodes back byte-identical pixels on a 480x320 glyph page in all exercised modes: standalone generic region (2876 B), standalone symbol mode (1027 B), PDF fragment without globals, PDF fragment with a 64-byte shared dictionary, and a three-page document sharing one dictionary. Zero differing pixels in every case, so both encoder modes are lossless at the exposed settings and the multi-page shared-dictionary symbol indices line up. Verified through the installed wheel (jbig2enc-0.5.4-cp311-abi3-manylinux_2_34_x86_64) in a clean virtualenv, 20 pytest tests green; cargo clippy --release clean.
+        """
+    observed_at git:823d46ddc946bb5d6ac8fc360a9d9ba6506d7a7d
+    method command
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem.observation.jbig2enc-py-round-trip-verified/3 ]
     verified_by [ @lege-ecosystem.evidence.stale-observation-requeue-20260908/1 ]
     author "dk"
 }
@@ -830,13 +1132,26 @@ record lege-ecosystem.observation.ppocrv6-wgpu-blockers-resolved-20260822/2 : ob
 
 record lege-ecosystem.observation.renderer-crates-io-readiness-20261109/1 : observation {
     title "Renderer crates.io readiness audit: packaging small, manifests and names block publication"
-    state verified
+    state superseded
     statement """
         cargo package --list over the 27 lege-pdf crates (2026-11-09): all far below 10 MB (about 2.6 MB total; pdf-font largest at about 0.9 MB). Dev artifacts that would ship: pdf-font/tools/gen_cmaps.py (contains a private /mnt path), pdf-image/tests/fixtures/*.truth.bin and *.src.bin (about 2 MB raw golden outputs), pdf-render-cpu/benches, pdf-postprocess/examples, and pdf-cli, pdf-render-wgpu and pdf-test-support lack publish = false. Blockers: root [workspace.dependencies] pdf-*/jp2lam/jbig2enc-rust entries are path-only with no version; the names pdf-syntax, pdf-color, pdf-font, pdf-content, pdf-text and pdf-cli are taken on crates.io; pdf-image needs the unreleased jp2lam 0.3.1 (DecodeMetadata::reduce_levels); description is missing in most render crates and license in lege-pdf-write and lege-gpu; workspace license is AGPL-3.0-only though CRATES-IO-PLAN.md records MIT as intended, lege-pdf-read says Apache-2.0, and no crate packages a LICENSE file or the Foxit font notice. The candidate names imprim, pinxel, rastra, redda, nitid, pagella, charta and lege-pdf-render were free.
         """
     observed_at git:fd17bdd9c43fa624587a518c292354daa51b81a1
     method command
     watches [ "Cargo.toml", "lege-pdf/**/Cargo.toml", "lege-pdf/CRATES-IO-PLAN.md" ]
+    author "dk"
+}
+
+record lege-ecosystem.observation.renderer-crates-io-readiness-20261109/2 : observation {
+    title "Renderer crates.io readiness audit: packaging small, manifests and names block publication"
+    state verified
+    statement """
+        cargo package --list over the 27 lege-pdf crates (2026-11-09): all far below 10 MB (about 2.6 MB total; pdf-font largest at about 0.9 MB). Dev artifacts that would ship: pdf-font/tools/gen_cmaps.py (contains a private /mnt path), pdf-image/tests/fixtures/*.truth.bin and *.src.bin (about 2 MB raw golden outputs), pdf-render-cpu/benches, pdf-postprocess/examples, and pdf-cli, pdf-render-wgpu and pdf-test-support lack publish = false. Blockers: root [workspace.dependencies] pdf-*/jp2lam/jbig2enc-rust entries are path-only with no version; the names pdf-syntax, pdf-color, pdf-font, pdf-content, pdf-text and pdf-cli are taken on crates.io; pdf-image needs the unreleased jp2lam 0.3.1 (DecodeMetadata::reduce_levels); description is missing in most render crates and license in lege-pdf-write and lege-gpu; workspace license is AGPL-3.0-only though CRATES-IO-PLAN.md records MIT as intended, lege-pdf-read says Apache-2.0, and no crate packages a LICENSE file or the Foxit font notice. The candidate names imprim, pinxel, rastra, redda, nitid, pagella, charta and lege-pdf-render were free.
+        """
+    observed_at git:fd17bdd9c43fa624587a518c292354daa51b81a1
+    method command
+    watches [ "Cargo.toml", "lege-pdf/**/Cargo.toml", "Cargo.lock" ]
+    supersedes [ @lege-ecosystem.observation.renderer-crates-io-readiness-20261109/1 ]
     author "dk"
 }
 
@@ -1014,7 +1329,7 @@ record lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/1 : 
 
 record lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/2 : observation {
     title "All ten findings of the 2026-09-05 TrueTyping/halftone review are fixed and corpus-validated"
-    state verified
+    state superseded
     scope [ path "lege-codecs/jbig2enc-rust/**", path "lege-process/**" ]
     statement """
         Implemented at working tree on 2325cfd6 (uncommitted): jbig2enc halftone emits ceil(log2(patterns)) gray-code planes, edge cells are edge-replicated, quantizer and dictionary agree on round(i*M*M/(N-1)) populations, sharpening_l is a real unsharp mask (default 0.0 keeps prior output), lossless doc is honest; paper whitening rolls off smoothly above PAPER_WHITE_FLOOR (color_processing::halftone_ink_from_gray). TrueTyping: components that cannot be valid simple glyphs (size, contour or point budget) go to a per-page lossless JBIG2 residual drawn under the text; truetype_writer returns errors instead of narrowing counts; one outline recognised as two strings gets two CIDs; the OCR layer keeps words no glyph covers; Freya gates halftone on the effective encoder and clears it when reflow is entered. Tests: jbig2enc 211 pass (1 pre-existing failure decode_refine_templates::grtemplate1_tpgron), lege lib 338 pass. Corpus: 20-page subsets of the three largest to-sort books (globalhistory, crusades, wheels) with --text-format truetyping --halftone decode cleanly in mutool, every page has normal ink coverage, line-art map pages survive via the residual, halftoned photos have correct tone. Validation first exposed the fixed-threshold CLI default (see decision simple-cli-default-binarization-is-adaptive).
@@ -1030,6 +1345,29 @@ record lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/2 : 
     derived_from [ @lege-ecosystem.observation.truetyping-halftone-review-20260905 ]
     supersedes [ @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/1 ]
     verified_by [ @lege-ecosystem.evidence.stale-observation-requeue-20260908/1 ]
+}
+
+record lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/3 : observation {
+    title "All ten findings of the 2026-09-05 TrueTyping/halftone review are fixed and corpus-validated"
+    state verified
+    scope [ path "lege-codecs/jbig2enc-rust/**", path "lege-process/**" ]
+    statement """
+        Implemented at working tree on 2325cfd6 (uncommitted): jbig2enc halftone emits ceil(log2(patterns)) gray-code planes, edge cells are edge-replicated, quantizer and dictionary agree on round(i*M*M/(N-1)) populations, sharpening_l is a real unsharp mask (default 0.0 keeps prior output), lossless doc is honest; paper whitening rolls off smoothly above PAPER_WHITE_FLOOR (color_processing::halftone_ink_from_gray). TrueTyping: components that cannot be valid simple glyphs (size, contour or point budget) go to a per-page lossless JBIG2 residual drawn under the text; truetype_writer returns errors instead of narrowing counts; one outline recognised as two strings gets two CIDs; the OCR layer keeps words no glyph covers; Freya gates halftone on the effective encoder and clears it when reflow is entered. Tests: jbig2enc 211 pass (1 pre-existing failure decode_refine_templates::grtemplate1_tpgron), lege lib 338 pass. Corpus: 20-page subsets of the three largest to-sort books (globalhistory, crusades, wheels) with --text-format truetyping --halftone decode cleanly in mutool, every page has normal ink coverage, line-art map pages survive via the residual, halftoned photos have correct tone. Validation first exposed the fixed-threshold CLI default (see decision simple-cli-default-binarization-is-adaptive).
+        """
+    observed_at git:823d46ddc946bb5d6ac8fc360a9d9ba6506d7a7d
+    method command
+    watches [
+        "lege-process/encoding/glyphfont.rs",
+        "lege-process/core/pdf_artifact.rs",
+        "lege-process/core/truetype_writer.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "lege-process/Cargo.toml"
+    ]
+    derived_from [ @lege-ecosystem.observation.truetyping-halftone-review-20260905 ]
+    supersedes [ @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/2 ]
+    verified_by [ @lege-ecosystem.evidence.stale-observation-requeue-20260908/1 ]
+    author "dk"
 }
 
 record lege-ecosystem.observation.truetyping-letters-ride-off-their-baseline/1 : observation {
@@ -1273,6 +1611,19 @@ record lege-ecosystem.observation.viewer-broken-page-was-retried-forever/2 : obs
     author "dk"
 }
 
+record lege-ecosystem.observation.vision-cpu-reference-feasibility-20261227/1 : observation {
+    title "CPU reference can run the default vision models but layout and tiled binarization need faster kernels"
+    state verified
+    scope [ path "lege-gpu/src/vision/**", path "lege-process/color/binarization.rs" ]
+    statement """
+        Scoping software fallback for issue 48 exposed an integration and throughput gap. LayoutDetector requires CompiledGraph, yet the release OnnxSession::run_cpu with GPU disabled ran RF-DETR-S in 6.00 and 5.81 seconds on two scanned pages on an i7-13700H. Identical normalized 640-square inputs in ONNX Runtime 1.32 CPU with six intra-op threads took 0.62 seconds each after widening half initializers to float in scratch copies. At 0.20 confidence and class-aware NMS 0.50 both had the same sixteen classes and matched boxes with minimum IoU 0.994, including an illustration. This checks first-stage detections only. Unmodified mixed-type layout, dewarp and OCR graphs failed ORT type checks. Native CPU returned finite tensors for both dewarp shapes, PP-OCR detection 640 square and recognition width 320, and TileNet on synthetic data. One 512-square TileNet tile took over 20 seconds, so retaining adaptive CPU fallback is practical while optimizing. These probes do not establish full export parity, throughput under parallel load, or the cause of the native startup crash.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    method instrumented
+    watches [ "lege-gpu/src/vision/**", "lege-process/models/*.onnx", "lege-ocr/assets/*.onnx" ]
+    author "dk"
+}
+
 record lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/1 : observation {
     title "Windows OCR first-pass benchmark on a 200-page scanned book"
     state superseded
@@ -1322,7 +1673,7 @@ record lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/2 : ob
 
 record lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/3 : observation {
     title "Windows OCR first-pass benchmark on a 200-page scanned book"
-    state verified
+    state superseded
     scope [
         path "lege-document-ocr/**",
         path "lege-gpu/**",
@@ -1338,4 +1689,48 @@ record lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/3 : ob
     derived_from [ @lege-ecosystem.work.ocr-backend-scheduler/4 ]
     supersedes [ @lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/2 ]
     verified_by [ @lege-ecosystem.evidence.stale-observation-requeue-20260908/1 ]
+}
+
+record lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/4 : observation {
+    title "Windows OCR first-pass benchmark on a 200-page scanned book"
+    state verified
+    scope [
+        path "lege-document-ocr/**",
+        path "lege-gpu/**",
+        path "lege-ocr/**",
+        path "lege-pdf/read/**"
+    ]
+    statement """
+        On the Windows i7-13700H/RTX 4060 host, four Windows Runtime OCR document workers at a 12 MP page cap processed the 200-page sample in 42.161 seconds (4.744 pages/s), versus 184.148 seconds for one document worker and 727.013 seconds for four Paddle/WGPU workers. The integrated PP-OCRv6-tiny TensorRT path later processed the 10-page sample in 2.731 seconds during post-commit validation; conservative spacing correction improved normalized WER from 9.934% to 9.335% and CER from 2.024% to 1.964%, with a warm 2.225-second corrected run versus 2.134 seconds without correction.
+        """
+    observed_at git:823d46ddc946bb5d6ac8fc360a9d9ba6506d7a7d
+    method command
+    watches [ "lege-document-ocr/**", "lege-ocr/**", "lege-gpu/**", "Cargo.toml", "Cargo.lock" ]
+    derived_from [ @lege-ecosystem.work.ocr-backend-scheduler/4 ]
+    supersedes [ @lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/3 ]
+    verified_by [ @lege-ecosystem.evidence.stale-observation-requeue-20260908/1 ]
+    author "dk"
+}
+
+record lege-ecosystem.observation.worker-probes-again-after-adapter-exclusion/1 : observation {
+    title "Excluding all adapters disables layout but repeats WGPU discovery outside worker startup"
+    state verified
+    scope [
+        path "lege-gpu/src/vision/runtime/device.rs",
+        path "lege-process/core/main.rs",
+        path "lege-process/pipeline/helper_functions.rs"
+    ]
+    statement """
+        The Windows release GUI worker processing two synthetic pages with layout, Best, JBIG2, no OCR and no cover logged four enumerations of two adapters when both were skipped, including calls after startup. LEGE_DISABLE_GPU=1 logged zero. Both completed with NoLayout, adaptive text and matching reopened per-page render hashes. User history writes were unavailable under sandboxing. The preflight discards its boolean and GpuContext::shared retains only success. A subsequent call can therefore enter driver code after the guarded interval. The Windows child-exit test passed early, late, ordinary and repeated cases. This is a separate exposure from the issue 48 report, whose exact native fault is unknown.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    method instrumented
+    watches [
+        "lege-process/core/main.rs",
+        "lege-process/pipeline/helper_functions.rs",
+        "lege-gpu/src/vision/runtime/device.rs",
+        "lege-process/color/binarization.rs",
+        "lege-process/GUI/liminalUI/src/worker_process.rs"
+    ]
+    author "dk"
 }

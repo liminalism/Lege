@@ -26,7 +26,7 @@ What it does, in order:
      inference time: Mul by a scale constant, then Add of a shift constant.
 
   4. Renames the graph input to the name lege-vision matches models by
-     (`lege-gpu/src/vision/onnx/load.rs`: `pp_det_image` / `pp_rec_image`). Stock
+     (`lege-inference/src/vision/onnx/load.rs`: `pp_det_image` / `pp_rec_image`). Stock
      Paddle exports call it `x`, which collides with the paddle-rotate target's
      fixed 224x224 shape and fails graph construction with a confusing error.
 

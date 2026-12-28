@@ -439,7 +439,7 @@ pub fn should_force_blank_page_threshold(
     // The binarizer model leaves blank paper white; only the adaptive CPU fallback turns paper noise into ink.
     if !config.binarization().force_cpu
         && !config.binarization().fast
-        && crate::color::binarizes_on_gpu()
+        && crate::color::binarization::uses_tilenet()
     {
         return false;
     }

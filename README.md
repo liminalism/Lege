@@ -2,7 +2,7 @@
 
 Lege prepares scanned books and documents for e-ink readers. It takes PDFs, sequential image folders, and Internet Archive JP2 collections — the usual output of a book scanner, or an Archive.org download whose pages have yellowed and whose file is hundreds of megabytes — and writes a PDF or DjVu that turns pages quickly and stays small. Layout detection can keep photographs and diagrams out of the text binarizer, so the text becomes a compact bi-level layer while pictures stay continuous-tone.
 
-The same processing core ships as the `lege` command-line tool and the `lege-gui` desktop app. A page is rendered, optionally segmented, then encoded by region: JBIG2 or CCITT Group 4 for text, JPEG 2000 or JPEG for images, or a layered DjVu of JB2 plus IW44. OCR is optional. The default build embeds PP-OCR and runs it through Lege's own GPU runtime; Windows uses the system OCR service, and Tesseract is an opt-in legacy backend on Linux and macOS. Version 1.5.1 is the current processor release. The full guide, with the interface screenshots, build steps, and pipeline stages, is [lege-process/README.md](lege-process/README.md).
+The same processing core ships as the `lege` command-line tool and the `lege-gui` desktop app. A page is rendered, optionally segmented, then encoded by region: JBIG2 or CCITT Group 4 for text, JPEG 2000 or JPEG for images, or a layered DjVu of JB2 plus IW44. OCR is optional. The default build embeds PP-OCR and runs it through Lege's built-in CPU or GPU inference engine. Windows uses the system OCR service. Tesseract is an opt-in legacy backend on Linux and macOS. Version 1.5.1 is the current processor release. The full guide, with the interface screenshots, build steps, and pipeline stages, is [lege-process/README.md](lege-process/README.md).
 
 ## Projects
 
@@ -14,9 +14,9 @@ The e-ink processor: library, `lege` CLI, and the liminalUI desktop GUI (`lege-g
 
 What is left of the PDF stack in this repository: `write` (`lege-pdf-write`) is the typed append-only emitter the processor and the sibling Liminaldoc tools share, and `pdf-integrity` is a separate forensic-triage workspace. Reading, rendering, printing and the agent CLI moved to exprim (below). [lege-pdf/README.md](lege-pdf/README.md).
 
-### lege-gpu
+### lege-inference
 
-Shared wgpu compute: Sauvola binarization, image resize, and the ONNX runtime that runs layout detection and PP-OCR. No ONNX Runtime or TensorRT dependency on the default path. [lege-gpu/README.md](lege-gpu/README.md).
+Native CPU and wgpu execution for layout, neural binarization, page flattening and PP-OCR. Use `lege --cpu --status` to check the CPU route without probing adapters. [lege-inference/README.md](lege-inference/README.md).
 
 ### lege-ocr
 

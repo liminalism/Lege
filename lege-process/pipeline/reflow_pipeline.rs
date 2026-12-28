@@ -276,15 +276,7 @@ async fn analyze_source_page(
         );
         hints = inference_handle
             .detect(page_index, inference_image)
-            .await
-            .unwrap_or_else(|e| {
-                warn_log!(
-                    "[Reflow] Page {}: layout detection failed: {}",
-                    page_index,
-                    e
-                );
-                Vec::new()
-            });
+            .await?;
         let (page_w, page_h) = (high_res.width(), high_res.height());
         for det in hints.iter_mut() {
             if crate::pipeline::policies::is_in_inference_space(&det.bbox, spec) {
@@ -862,7 +854,7 @@ fn binarize_reflow_canvas(
     if cancellation.is_cancelled() {
         return Err(anyhow!("Reflow binarization cancelled before CPU work"));
     }
-    let binarized = crate::pipeline::djvu_pipeline::binarize_djvu_image(&canvas, config, false);
+    let binarized = crate::pipeline::djvu_pipeline::binarize_djvu_image(&canvas, config, false)?;
     if cancellation.is_cancelled() {
         return Err(anyhow!("Reflow binarization cancelled after CPU work"));
     }

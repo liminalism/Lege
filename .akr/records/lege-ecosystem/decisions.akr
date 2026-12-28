@@ -31,7 +31,7 @@ record lege-ecosystem.decision.a-fold-may-not-change-a-letters-counters/1 : deci
     }
     derived_from [ @lege-ecosystem.work.glyph-font-text-output ]
     supported_by [
-        @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/2,
+        @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/3,
         @lege-ecosystem.observation.truetyping-text-identity-moved-letters-off-their-baseline/2
     ]
 }
@@ -50,6 +50,30 @@ record lege-ecosystem.decision.annotator-abandon-takes-pp-label/1 : decision {
         On the user's pool project the pass labelled 441,661 of 452,569 abandon boxes in 17 s; 10,908 remain on 9,581 pages. PP's own errors (e.g. running heads called paragraph titles) now appear as ordinary labels to correct in review.
         """
     supported_by [ @lege-ecosystem.evidence.liminal-annotator-folder-projects-tests-20261109/1 ]
+    author "dk"
+}
+
+record lege-ecosystem.decision.automatic-inference-prefers-gpu/1 : decision {
+    title "Choose a usable GPU for automatic inference"
+    state active
+    scope [
+        path "lege-inference/src/vision/**",
+        path "lege-process/GUI/liminalUI/src/worker_process.rs",
+        path "lege-process/color/binarization.rs",
+        path "lege-process/core/main.rs",
+        path "lege-process/lege-ipc/src/gpu_startup.rs"
+    ]
+    topic automatic-inference-provider
+    decision """
+        Automatic inference uses the first eligible GPU that initializes successfully. It uses native CPU when GPU startup is unavailable. Explicit CPU and strict GPU requests remain available.
+        """
+    context """
+        The user wants inference to use GPU memory while host memory serves page processing. Comparable CPU throughput does not justify choosing CPU when a supported GPU can run the job.
+        """
+    consequences """
+        Try a baseline GPU device and remaining eligible adapters after initialization failures. Windows recovery runs before documents are opened. Best uses TileNet on the selected provider. CPU scheduling remains independent of provider selection.
+        """
+    supported_by [ @lege-ecosystem.evidence.cpu-inference-pass11-scheduling ]
     author "dk"
 }
 
@@ -234,7 +258,7 @@ record lege-ecosystem.decision.jbig2-is-the-default-pdf-text-format-again/3 : de
     supersedes [ @lege-ecosystem.decision.jbig2-is-the-default-pdf-text-format-again/2 ]
     supported_by [
         @lege-ecosystem.evidence.jbig2-generic-default-costs-little-20260906/1,
-        @lege-ecosystem.evidence.truetyping-parallel-probe-benchmark-2026-09-05/1,
+        @lege-ecosystem.evidence.truetyping-parallel-probe-benchmark-2026-09-05/2,
         @lege-ecosystem.observation.truetyping-dictionary-lock-serialized-every-page/2
     ]
     author "dk"
@@ -256,7 +280,7 @@ record lege-ecosystem.decision.jbig2-symbol-substitution-is-opt-in/1 : decision 
         """
     supported_by [
         @lege-ecosystem.evidence.jbig2-generic-default-costs-little-20260906/1,
-        @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/4
+        @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/5
     ]
     author "GitHub Uploader"
 }
@@ -405,7 +429,7 @@ record lege-ecosystem.decision.pagepress-boundary-rasterizer-vs-editor/1 : decis
         Rasterizer work stays in lege-process; editor/assembly features go to PagePress. PagePress must not gain a lege-process dependency; merge stays clean.
         """
     supported_by [
-        @lege-ecosystem.evidence.pagepress-boundary-clean/1,
+        @lege-ecosystem.evidence.pagepress-boundary-clean/2,
         @lege-ecosystem.evidence.pagepress-tests/1
     ]
     author "dk"
@@ -851,7 +875,7 @@ record lege-ecosystem.decision.vulkan-replaces-dx12/1 : decision {
         """
     supported_by [
         @lege-ecosystem.evidence.lege-gpu-tensor-core-gemm-20261108/1,
-        @lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/3
+        @lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/4
     ]
     author "dk"
 }

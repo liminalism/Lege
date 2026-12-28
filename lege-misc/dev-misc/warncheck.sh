@@ -96,16 +96,16 @@ ws "djvu_debug"                   -p lege --features djvu_debug
 ws "no-include-shaders"           -p lege --features no-include-shaders
 run "android (aarch64)"           cargo check -p lege --target aarch64-linux-android --features android --all-targets
 
-echo "== lege-gpu =="
-ws "default"                      -p lege-gpu
-ws "debug-logging"                -p lege-gpu --features debug-logging
-ws "layout-detection"             -p lege-gpu --features layout-detection
-ws "presentation"                 -p lege-gpu --features presentation
-ws "debug-layers"                 -p lege-gpu --features debug-layers
+echo "== lege-inference =="
+ws "default"                      -p lege-inference
+ws "debug-logging"                -p lege-inference --features debug-logging
+ws "layout-detection"             -p lege-inference --features layout-detection
+ws "presentation"                 -p lege-inference --features presentation
+ws "debug-layers"                 -p lege-inference --features debug-layers
 # Not `--all-features`: `android` is guarded by a deliberate `compile_error!` in
-# lege-gpu/src/lib.rs ("only valid for Android targets"), so --all-features can
+# lege-inference/src/lib.rs ("only valid for Android targets"), so --all-features can
 # never pass on a desktop host. This is every feature except that one.
-ws "all desktop features"         -p lege-gpu --features layout-detection,debug-logging,presentation,debug-layers
+ws "all desktop features"         -p lege-inference --features layout-detection,debug-logging,presentation,debug-layers
 
 echo "== lege-ocr =="
 ws "default"                      -p lege-ocr
@@ -147,7 +147,7 @@ echo "== release profile (debug_assertions off) =="
 rel "lege default"                -p lege
 rel "lege debug-logging"          -p lege --features debug-logging
 run "lege android (aarch64)"      cargo check -p lege --target aarch64-linux-android --features android --all-targets --profile release
-rel "lege-gpu default"            -p lege-gpu
+rel "lege-inference default"            -p lege-inference
 rel "lege-ocr default"            -p lege-ocr
 rel "workspace"                   --workspace
 mprel ../exprim/codecs/jp2lam/Cargo.toml        "jp2lam default"

@@ -142,6 +142,49 @@ record lege-ecosystem.milestone.business-pdf-ocr-cli/2 : milestone {
     }
 }
 
+record lege-ecosystem.milestone.lege-inference-cpu/1 : milestone {
+    title "Deliver CPU inference in lege-inference with correctness before optimization"
+    state proposed
+    scope [
+        path "lege-document-ocr/crates/pipeline/**",
+        path "lege-gpu/**",
+        path "lege-ocr/**",
+        path "lege-process/**"
+    ]
+    intent """
+        Rename lege-gpu to lege-inference and make native CPU inference a first-class option for the models Lege ships. Keep layout and image preservation available after GPU initialization failure. Reuse the existing ONNX preparation and CPU reference. Keep ONNX Runtime as a test oracle. Evaluate alternatives only against the same parity and performance gates.
+
+        The June adapter loop and August selection checks handle returned failures. Software adapters are rejected for layout. Issue 48 was reported before the December worker retry and showed process termination after the adapter count. A count alone proves neither suitability nor the fault location. A failed preflight is currently discarded and only successful contexts are cached, so later consumers can probe again outside the retry window. Prevent repeated discovery without conflating a broken model with a missing GPU.
+
+        Plan in order from fixed references through rename, dispatch, recovery, model parity, high-memory Colab sessions and reopened exports. Only after that gate begin iterative optimization. Treat the proposed numerical and speed gates as pre-implementation criteria to validate on the fixed corpus. No blanket claim of parity across other ONNX models or hardware.
+        """
+    trace [
+        "The user requested the lege-inference rename, correctness before optimization and high-memory Colab tests. Existing CPU graph execution makes integration and independent validation the first priority.",
+        "Skipping every adapter completed the Windows worker but enumerated four times. Cache the job decision so later consumers cannot reopen a failed startup path.",
+        "High-memory Colab showed seven matching decoded regions despite large raw box differences. Require both first-divergence traces and class-aware comparisons before tuning kernels."
+    ]
+    acceptance {
+        check correctness {
+            statement """
+                Independent frozen oracles, all six default graphs, optional paths, typed fallback, Windows fault containment, two fresh high-memory CPU sessions and reopened document checks pass before optimization.
+                """
+            method observation
+        }
+        check delivery {
+            statement """
+                Review packaged CLI and GUI, platform coverage, diagnostics, operator-facing fallback changes and remaining unverified hardware.
+                """
+            method manual
+        }
+        check optimization {
+            statement """
+                For each adopted optimization preserve numerical and document behavior, measure speed and memory against the frozen reference and retain rollback.
+                """
+            method observation
+        }
+    }
+}
+
 record lege-ecosystem.milestone.pagepress-mvp/1 : milestone {
     title "PagePress MVP: image-to-PDF CLI plus GUI"
     state completed

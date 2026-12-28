@@ -17,7 +17,7 @@ gpu = []
 bytemuck = { workspace = true }
 thiserror = { workspace = true }
 exprim = { workspace = true }
-lege-gpu = { path = "../lege-gpu" }
+lege-inference = { path = "../lege-inference" }
 
 [dev-dependencies]
 exprim = { workspace = true, features = ["test-support"] }

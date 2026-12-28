@@ -5,12 +5,11 @@ build {
     tool "akr 0.10.0"
     grammar "0.1"
     vocabulary "0.3"
-    commit git:c9887444099e1a5b73624b008ece96ab4a0d3d08
-    source_graph "sha256:48b38a21decf99ba46cebf78ab7c054c175c04eafbbb24bdbdc4a4a5c6ff3890"
+    source_graph "sha256:0e98f55ee18f021d5269401d4a8a58a1baea89aca897dd1b281bf1d70feecb6e"
 }
 
 source ".akr/project.akr" {
-    hash "sha256:1c68f28282e87162c61e62b9779adde4c9a07d8017858bcc681c6c12f55dfb8a"
+    hash "sha256:457bd796664e21fdc74ebf03e3091a9c7eb84a99de05132cc4d9c38ee40b3176"
     records 0
 }
 
@@ -30,8 +29,8 @@ source ".akr/records/lege-ecosystem-perf/evidence.akr" {
 }
 
 source ".akr/records/lege-ecosystem-perf/observations.akr" {
-    hash "sha256:8bdac1212ca66fff9feeabbb28e71aa8a25f3462cf80a5554c61cd627710cde1"
-    records 13
+    hash "sha256:0bbd5a245bffff23014e4b4180872e4474920d3d5f8ec810333ebb985562adb4"
+    records 22
 }
 
 source ".akr/records/lege-ecosystem-perf/papercuts.akr" {
@@ -55,33 +54,33 @@ source ".akr/records/lege-ecosystem-perf/work.akr" {
 }
 
 source ".akr/records/lege-ecosystem/assessments.akr" {
-    hash "sha256:e74e24bb08f067ca064be619efc2b5ce97e74001769b969cccde069969176b1d"
+    hash "sha256:729e191913bdbef149c9c360e86b62d405a494d8bc486fabc566738456ce9a14"
     records 10
 }
 
 source ".akr/records/lege-ecosystem/decisions.akr" {
-    hash "sha256:1a0a41f67747af34623e9411c8e2aee6c4d833e2a414a5ddb5934a5bc619bffa"
-    records 33
+    hash "sha256:9fea1968f1beb0efeb7100408b50ca1403686d678ff83ac33c8d55804f657976"
+    records 34
 }
 
 source ".akr/records/lege-ecosystem/evidence.akr" {
-    hash "sha256:5e5ff669f6d11ff76205858237709b166ffd7a73db5abd06ddf0da62d80023c5"
-    records 352
+    hash "sha256:8f48d11312b8b029286fe85461338b351d460d86275dd2288cdd671ba3dcb47e"
+    records 412
 }
 
 source ".akr/records/lege-ecosystem/milestones.akr" {
-    hash "sha256:aecdd6ee9c6e7f5cdb0123ead9f04d30b92964fc6bcde3e2c44248a7c5c77108"
-    records 3
+    hash "sha256:4bd590a2b903f6edfff4f044e89e0a788062a85c3b1e904d31969bf16891fbbd"
+    records 4
 }
 
 source ".akr/records/lege-ecosystem/observations.akr" {
-    hash "sha256:cc07163f9dbb9b0312f7158306d4d252dc4340a4e9ae1afac7c85c06419730f5"
-    records 68
+    hash "sha256:9d16532c8a6febef088c32110b797c745aab449f05c5c6b1ffa99c7a5fbae1f4"
+    records 90
 }
 
 source ".akr/records/lege-ecosystem/papercuts.akr" {
-    hash "sha256:e718bb416fb27383b608ea662ae522bdb85f2f78fac79597ffddb19649681319"
-    records 364
+    hash "sha256:6fd122dcc0f0a5b582c369c8dd0c66bb0b9a4742fdb3a95a24786c4bfd9df775"
+    records 385
 }
 
 source ".akr/records/lege-ecosystem/policies.akr" {
@@ -100,20 +99,26 @@ source ".akr/records/lege-ecosystem/requirements.akr" {
 }
 
 source ".akr/records/lege-ecosystem/work.akr" {
-    hash "sha256:9cac62b50194c86a34284bd96ef41d3c5807e6c9dfc28cf4320041e3aa669664"
-    records 181
+    hash "sha256:500a80cfc9c84688005bc88f558deba587540329b95df9bfa7916c74c34fe3f5"
+    records 190
 }
 
 resolution @lege-ecosystem.assessment.glyph-outlines-rasterized-into-a-jbig2-layer/1 {
     slot derived_from
     to @lege-ecosystem.decision.jbig2-is-the-default-pdf-text-format-again/3
-    hash "sha256:9307fd369d48abc2bd5a6360976b4f55b95a56d2cb7411603491c3bccf581646"
+    hash "sha256:fc39f1162aafbf005cac99e74bdf26e95dd733ef088928defa66e63ac6b06ca4"
 }
 
 resolution @lege-ecosystem.decision.a-fold-may-not-change-a-letters-counters/1 {
     slot derived_from
     to @lege-ecosystem.work.glyph-font-text-output/1
     hash "sha256:4bccecef0f6a7d1e3ed6da32f0f139498c6cc76f16f8f9931f6b24889b29a0f9"
+}
+
+resolution @lege-ecosystem.decision.automatic-inference-prefers-gpu/1 {
+    slot supported_by
+    to @lege-ecosystem.evidence.cpu-inference-pass11-scheduling/1
+    hash "sha256:2c2ed8dcd5ef562c5d1e9aed86ccb9e5ee411b81c89b7803dcf53e55867e012a"
 }
 
 resolution @lege-ecosystem.decision.binarization-best-model-fast-adaptive/1 {
@@ -124,8 +129,8 @@ resolution @lege-ecosystem.decision.binarization-best-model-fast-adaptive/1 {
 
 resolution @lege-ecosystem.decision.binarization-best-model-fast-adaptive/1 {
     slot supported_by
-    to @lege-ecosystem.evidence.binarizer-tiles-large-pages-20261114/1
-    hash "sha256:51dc62568cd13844bee4a3c9626effd70a126b357179a4bdec15caabba591283"
+    to @lege-ecosystem.evidence.binarizer-tiles-large-pages-20261114/2
+    hash "sha256:f41cd24ef2f8081a6498e4e8ed6dc15ff09fe15174cf541a4eaae45b4de0500c"
 }
 
 resolution @lege-ecosystem.decision.binarization-best-model-fast-adaptive/1 {
@@ -323,7 +328,7 @@ resolution @lege-ecosystem.decision.truetyping-is-the-default-pdf-text-format/2 
 resolution @lege-ecosystem.decision.truetyping-leaves-bilevel-sources-alone/1 {
     slot depends_on
     to @lege-ecosystem.decision.jbig2-is-the-default-pdf-text-format-again/3
-    hash "sha256:9307fd369d48abc2bd5a6360976b4f55b95a56d2cb7411603491c3bccf581646"
+    hash "sha256:fc39f1162aafbf005cac99e74bdf26e95dd733ef088928defa66e63ac6b06ca4"
 }
 
 resolution @lege-ecosystem.evidence.glyphfont-speck-filter-crusades-20260906/1 {
@@ -335,7 +340,7 @@ resolution @lege-ecosystem.evidence.glyphfont-speck-filter-crusades-20260906/1 {
 resolution @lege-ecosystem.evidence.jbig2-generic-default-costs-little-20260906/1 {
     slot derived_from
     to @lege-ecosystem.decision.jbig2-symbol-substitution-is-opt-in/1
-    hash "sha256:bfe38b46a6ab997210808a46c6f57f27089db767e72cfd2a3d1f3b8f5352578d"
+    hash "sha256:ea0eaca1132773a13c00ca322f5d0c4958bf51812f0ff06617398fa5cfe60c92"
 }
 
 resolution @lege-ecosystem.evidence.jbig2-generic-default-costs-little-20260906/1 {
@@ -398,7 +403,31 @@ resolution @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/4 {
     hash "sha256:6276db42a024ec2ad52fcc4320877f03e772521048ca440e7165996dad48c4d6"
 }
 
+resolution @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/5 {
+    slot verified_by
+    to @lege-ecosystem.evidence.jbig2-070-canonical-package-20261101/1
+    hash "sha256:30213b5db0ee7540056f6e35a5ca99a7cbb5c6165bc04f6c527111eae0593ac1"
+}
+
+resolution @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/5 {
+    slot verified_by
+    to @lege-ecosystem.evidence.jbig2-070-canonical-termination-20261101/1
+    hash "sha256:28247c650bee9d5307c7d6f47906a70e0deef9f1b2203916e450251ec587bb99"
+}
+
+resolution @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/5 {
+    slot verified_by
+    to @lege-ecosystem.evidence.jbig2-070-exact-components-20261101/1
+    hash "sha256:6276db42a024ec2ad52fcc4320877f03e772521048ca440e7165996dad48c4d6"
+}
+
 resolution @lege-ecosystem.observation.jbig2enc-inert-config-fields/3 {
+    slot verified_by
+    to @lege-ecosystem.evidence.jbig2-070-canonical-package-20261101/1
+    hash "sha256:30213b5db0ee7540056f6e35a5ca99a7cbb5c6165bc04f6c527111eae0593ac1"
+}
+
+resolution @lege-ecosystem.observation.jbig2enc-inert-config-fields/4 {
     slot verified_by
     to @lege-ecosystem.evidence.jbig2-070-canonical-package-20261101/1
     hash "sha256:30213b5db0ee7540056f6e35a5ca99a7cbb5c6165bc04f6c527111eae0593ac1"
@@ -429,6 +458,12 @@ resolution @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905
 }
 
 resolution @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/2 {
+    slot derived_from
+    to @lege-ecosystem.observation.truetyping-halftone-review-20260905/2
+    hash "sha256:9b5b2383b32ada45594bbcf100ac16c31e40e60c8af05ab5d390dfac90183a81"
+}
+
+resolution @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/3 {
     slot derived_from
     to @lege-ecosystem.observation.truetyping-halftone-review-20260905/2
     hash "sha256:9b5b2383b32ada45594bbcf100ac16c31e40e60c8af05ab5d390dfac90183a81"
@@ -509,7 +544,7 @@ resolution @lege-ecosystem.work.glyph-font-text-output/1 {
 resolution @lege-ecosystem.work.glyph-font-text-output/1 {
     slot implements
     to @lege-ecosystem.decision.jbig2-is-the-default-pdf-text-format-again/3
-    hash "sha256:9307fd369d48abc2bd5a6360976b4f55b95a56d2cb7411603491c3bccf581646"
+    hash "sha256:fc39f1162aafbf005cac99e74bdf26e95dd733ef088928defa66e63ac6b06ca4"
 }
 
 resolution @lege-ecosystem.work.gui-file-tiles-grouped-by-kind/1 {
@@ -1378,8 +1413,14 @@ resolution @lege-ecosystem-perf.renderer-headsup.all-renderers-averages-20261106
 
 resolution @lege-ecosystem-perf.renderer-headsup.minified-stencil-coverage-20261106/1 {
     slot derived_from
-    to @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/2
-    hash "sha256:c99351693dbeb525893b97b74148319f4d0eed3211169e2de2f52a3fd1f6df4f"
+    to @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/3
+    hash "sha256:acca30b5d4199e9b961ddf08ede119a77e1bbe7076f0b350c43397272f0f1c29"
+}
+
+resolution @lege-ecosystem-perf.renderer-headsup.minified-stencil-coverage-20261106/2 {
+    slot derived_from
+    to @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/3
+    hash "sha256:acca30b5d4199e9b961ddf08ede119a77e1bbe7076f0b350c43397272f0f1c29"
 }
 
 resolution @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/1 {
@@ -1389,6 +1430,12 @@ resolution @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/1 
 }
 
 resolution @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/2 {
+    slot derived_from
+    to @lege-ecosystem-perf.renderer-headsup.all-renderers-averages-20261106/1
+    hash "sha256:7dfc8de30a4aae6ca41971f240bde5639d8f71c4ce6c66778e97da02603e67cc"
+}
+
+resolution @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/3 {
     slot derived_from
     to @lege-ecosystem-perf.renderer-headsup.all-renderers-averages-20261106/1
     hash "sha256:7dfc8de30a4aae6ca41971f240bde5639d8f71c4ce6c66778e97da02603e67cc"
@@ -1442,12 +1489,17 @@ seal @lege-ecosystem.assessment.glyph-outlines-rasterized-into-a-jbig2-layer/1 {
 
 seal @lege-ecosystem.decision.a-fold-may-not-change-a-letters-counters/1 {
     state active
-    hash "sha256:c03abc4aab720877b48debfb1b74b5e3ebacb7f16dd3abf6cf7d16a1ad61f401"
+    hash "sha256:ee9ebd0fea5f290f0d9bc7742d12e6a1d1068d036f37b26e060930e9a47df47e"
 }
 
 seal @lege-ecosystem.decision.annotator-abandon-takes-pp-label/1 {
     state active
     hash "sha256:6e982cf65dbedb2d669b76c4ba068a221f513b29f492ee0d7bce817dfb51335f"
+}
+
+seal @lege-ecosystem.decision.automatic-inference-prefers-gpu/1 {
+    state active
+    hash "sha256:b86a6e28971dcf3634f4d6b570b36d220cbd0680e29a923e85fd1e0d1a0f21cf"
 }
 
 seal @lege-ecosystem.decision.binarization-best-model-fast-adaptive/1 {
@@ -1482,12 +1534,12 @@ seal @lege-ecosystem.decision.jbig2-is-the-default-pdf-text-format-again/2 {
 
 seal @lege-ecosystem.decision.jbig2-is-the-default-pdf-text-format-again/3 {
     state active
-    hash "sha256:9307fd369d48abc2bd5a6360976b4f55b95a56d2cb7411603491c3bccf581646"
+    hash "sha256:fc39f1162aafbf005cac99e74bdf26e95dd733ef088928defa66e63ac6b06ca4"
 }
 
 seal @lege-ecosystem.decision.jbig2-symbol-substitution-is-opt-in/1 {
     state active
-    hash "sha256:bfe38b46a6ab997210808a46c6f57f27089db767e72cfd2a3d1f3b8f5352578d"
+    hash "sha256:ea0eaca1132773a13c00ca322f5d0c4958bf51812f0ff06617398fa5cfe60c92"
 }
 
 seal @lege-ecosystem.decision.jp2-region-floor-splits-by-region-size/1 {
@@ -1522,7 +1574,7 @@ seal @lege-ecosystem.decision.nup-grid-is-read-in-the-sheets-own-frame/1 {
 
 seal @lege-ecosystem.decision.pagepress-boundary-rasterizer-vs-editor/1 {
     state active
-    hash "sha256:2de6f110abfb494877d8049e3bca1c0f64b963946f7f14a20f4c84079da3b597"
+    hash "sha256:bc4effd1320373f0946e3c0832d75324312c82b69bff2c69bf1ce27195094c50"
 }
 
 seal @lege-ecosystem.decision.pipeline-memory-policy-from-external-review/1 {
@@ -1602,7 +1654,7 @@ seal @lege-ecosystem.decision.truetyping-renders-in-grayscale-by-default/1 {
 
 seal @lege-ecosystem.decision.vulkan-replaces-dx12/1 {
     state active
-    hash "sha256:fe86d9e06320559b44cad5dc80dcc30b865353c446d50949953c37f26b11974d"
+    hash "sha256:7c414d20e89f051a5f04dd32fbb871e21b0a010c0e2461bf11db13088d451069"
 }
 
 seal @lege-ecosystem.decode-optimization/1 {
@@ -1721,23 +1773,43 @@ seal @lege-ecosystem.encode-quality.improve-photographic-rate-control/1 {
 }
 
 seal @lege-ecosystem.encode-quality.jp2lam-alpha-channel-20261103/1 {
+    state superseded
+    hash "sha256:b80e41e3632d968408e5b09f3df35bc5fd3f7c95da826efb29622a5639161c15"
+}
+
+seal @lege-ecosystem.encode-quality.jp2lam-alpha-channel-20261103/2 {
     state verified
-    hash "sha256:64987520a9f5ad803225968064637d50b88a6fbac9cc947adc4803630a62e8a2"
+    hash "sha256:d7352dfcc816873a62caeb5e2a5607e2f12c2647452f02314554dfc83011eb57"
 }
 
 seal @lege-ecosystem.encode-quality.jp2lam-encoder-review-fixes-20261103/1 {
+    state superseded
+    hash "sha256:a48d3edc021535ae4096392b595e5946253e1409d260fa5a4916e8d09ac2d6b9"
+}
+
+seal @lege-ecosystem.encode-quality.jp2lam-encoder-review-fixes-20261103/2 {
     state verified
-    hash "sha256:37d462035ee587b3da8f6bd904bfa2a757c79df967fab945b7bd89473d9103ed"
+    hash "sha256:696a231a38fa79d4132dda8d9951441382e1ab42aa02d82b38fb4c11cdfef7c2"
 }
 
 seal @lege-ecosystem.encode-quality.jp2lam-layers-and-code-block-styles-20261103/1 {
+    state superseded
+    hash "sha256:415d89bbba82f46d97bd93f0ff1ce3339325fd86e140772ac386755f0c79fd35"
+}
+
+seal @lege-ecosystem.encode-quality.jp2lam-layers-and-code-block-styles-20261103/2 {
     state verified
-    hash "sha256:f358927c225c1fde7d3a4357a070e18a766b7cbf593a441fe32e713bc0506b28"
+    hash "sha256:36e9855649da43896aaba1637acd9b0d47662f871e660dab97f282c1b917cd94"
 }
 
 seal @lege-ecosystem.encode-quality.no-sibling-checkout-dependencies-20261103/1 {
+    state superseded
+    hash "sha256:9948a3fc7215c9bdaf8d6414c9e89efc68d3999429c5b168c1fd829241d717ed"
+}
+
+seal @lege-ecosystem.encode-quality.no-sibling-checkout-dependencies-20261103/2 {
     state verified
-    hash "sha256:761c9e1da2b35c010b7de1313a75b3bee65a6e68c7fc1d2efe6e889209ad99b6"
+    hash "sha256:682b713e519ae71b53a5eb2ada683a851816d32dfdf73071a159d2f142c2d655"
 }
 
 seal @lege-ecosystem.encode-quality.root-cause/1 {
@@ -1836,8 +1908,13 @@ seal @lege-ecosystem.evidence.b14-group-speed-ab-20261108/1 {
 }
 
 seal @lege-ecosystem.evidence.best-fast-binarizers-and-drag-out-20261114/1 {
+    state superseded
+    hash "sha256:c37b99f9add56d119fe796550744950aaf552a5918708ec34c01e63eedcfd281"
+}
+
+seal @lege-ecosystem.evidence.best-fast-binarizers-and-drag-out-20261114/2 {
     state verified
-    hash "sha256:bfc7ecc7c56c9de25307d380f9f434cc5f643e08f9d50fba9eb35cf0be30e856"
+    hash "sha256:7ada6b1234af5ba4dc0ac65230b6316e6708c9de15ba9bd096dbca5113623d3c"
 }
 
 seal @lege-ecosystem.evidence.binarizer-model-vs-adaptive-on-20-books-20261114/1 {
@@ -1846,8 +1923,13 @@ seal @lege-ecosystem.evidence.binarizer-model-vs-adaptive-on-20-books-20261114/1
 }
 
 seal @lege-ecosystem.evidence.binarizer-tiles-large-pages-20261114/1 {
+    state superseded
+    hash "sha256:a76d58b7ff9172d4a107b3b0e495f70cc97df295efe2558d6014339bacc4983b"
+}
+
+seal @lege-ecosystem.evidence.binarizer-tiles-large-pages-20261114/2 {
     state verified
-    hash "sha256:51dc62568cd13844bee4a3c9626effd70a126b357179a4bdec15caabba591283"
+    hash "sha256:f41cd24ef2f8081a6498e4e8ed6dc15ff09fe15174cf541a4eaae45b4de0500c"
 }
 
 seal @lege-ecosystem.evidence.calrgb-adaptation-matrix-cache-landed/1 {
@@ -1858,6 +1940,246 @@ seal @lege-ecosystem.evidence.calrgb-adaptation-matrix-cache-landed/1 {
 seal @lege-ecosystem.evidence.context-menu-watch-msvc-integration-20261104/1 {
     state verified
     hash "sha256:16736f93063919b68c341a7c1be91a445d0c72c764732667bff8a3af2201ae86"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-activation-colab/1 {
+    state verified
+    hash "sha256:4e6e2c59addde1f4541bc3c00dd759bdcf5b1aa5b7a6053ec40de6f7fe8db132"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-activation-exports/1 {
+    state verified
+    hash "sha256:199f96dd1ebf43403756b8442de790ff326b2fc4c3a9f4fe650d883daca473aa"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-activation-pages/1 {
+    state verified
+    hash "sha256:cca301e2c4f9791cd13bc1a848b8a6b8d0d90624cf6e64c8b2596a8f6931ab5b"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-activation-windows/1 {
+    state verified
+    hash "sha256:68c4cc5ce544ed6425ef932e6dced7db0de707f1ade5a78a09adf5d7a3ce45f9"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-colab-correctness/1 {
+    state verified
+    hash "sha256:ba4c1701187aa215f69f1733ce1272c0d17a881a1bcc1d43559500ac0d16e627"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-colab-stress/1 {
+    state verified
+    hash "sha256:b0ecd6867111c92417b323487afa2145085db70de295ce03873190e064437124"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-consumer-builds/1 {
+    state verified
+    hash "sha256:605c1249b61b23bc52018d3dd243cbf642b6dd96657916b897a72f4cde4a4218"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-dispatch/1 {
+    state verified
+    hash "sha256:4294116547945e30f929fcaec1f02fc9b3ed1fdd0c90973d71698b3a8080fd8d"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-layout-heldout/1 {
+    state verified
+    hash "sha256:8a6abf73138c866ded5f10d145a83e4fe4649b6032b8bfb6134e6c3f38aee68c"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-layout-precision/1 {
+    state verified
+    hash "sha256:25435bb60422b683ff51c13d095c0c8dd6e07731b6668c73ae8f3efe26b4eb8b"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-manifest/1 {
+    state verified
+    hash "sha256:0bb6f9a7ab0fd8c35ef16abbf7bb73355f52952331fb82e9b42e80f2ddd5351b"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-native-colab-replicates/1 {
+    state verified
+    hash "sha256:c9db575a0e8e1626acd2bfa4d242478e338f9d7466b14dee5f7d489a0f9713d6"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-native-exports/1 {
+    state verified
+    hash "sha256:eb13a602dff8585a76aa70f97382ebbaf0c0bd5aff06801743ff555ed873b701"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-native-gpu-timing/1 {
+    state verified
+    hash "sha256:36f4e825fd3b32f143e5a30faa8caf753143033197025bc08566a99f2e2a352d"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-native-kernels/1 {
+    state verified
+    hash "sha256:0231649aeea56ec7945b1991f36046fc80f1fc9460523a288f5bf59cc3186026"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-native-pages/1 {
+    state verified
+    hash "sha256:941128df1b79cc5713838ae6050da83eabfb9e3d8a4768cd7f0ae16ef80e9332"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-native-windows/1 {
+    state verified
+    hash "sha256:d69784c7189a1c1a39903d293df29f9d568d2e2e44472ed3f448e763b06a78e7"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-paired-timings/1 {
+    state verified
+    hash "sha256:4bc78158ab1d4ee5a2787be271c834f652cbeb96e2189ce42d2787f86fad1b5d"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-panel-trials/1 {
+    state verified
+    hash "sha256:ccd3c2898265c0d6669d2c64a6fb38ae4116197b03c444e87c6877c653f729ed"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass10-candidate/1 {
+    state verified
+    hash "sha256:f131aa9f4fd0c8489d6806a8ae30e80b6f9c79e6501133257bfc7e192207220e"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass11-scheduling/1 {
+    state verified
+    hash "sha256:2c2ed8dcd5ef562c5d1e9aed86ccb9e5ee411b81c89b7803dcf53e55867e012a"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass7-layout-ablation/1 {
+    state verified
+    hash "sha256:f156112796771f7de36693b1d3fc1acf742fd9de02029f9fea45ad3a15e57279"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass7-page-controls/1 {
+    state verified
+    hash "sha256:2b6294181d05bf9dc95743a4d8cc28b607405e0d09482bc4355ea93fa82ace2c"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass8-colab/1 {
+    state verified
+    hash "sha256:5de2ad384f6e204c4b3d655687c018e2dae4fd5bc7eb4c52a44e4cba21079464"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass8-pages/1 {
+    state verified
+    hash "sha256:2e205ec77b4897e259d0e12ce05b2004870044c1a987696257afdcde62dab410"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass8-resource-variation/1 {
+    state verified
+    hash "sha256:c78a5952944a4b3f703fd8def2532c71552ecd027f30a869a06c7a28c5189825"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass9-attention-probe/1 {
+    state verified
+    hash "sha256:c00b087f3bc81295620d81578662eb8e8a2ad0141c2fa6d468b9d27306895e17"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass9-colab/1 {
+    state verified
+    hash "sha256:212c4626a6574ab23ace49de9002a9020f2fea4b70463f88c897fc82d5f9bda7"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pass9-pages/1 {
+    state verified
+    hash "sha256:d72d2e5758b45c8616f01d64d66a051a8c390ba84ea2c8d5c488aeb0a81f4faf"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-pipeline/1 {
+    state verified
+    hash "sha256:6c6dea4aa130e49140309a024e437b3a402533eeaf12ab8d3fa615d47fecaa78"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-reference-bundle/1 {
+    state verified
+    hash "sha256:c7df7a8d71669baf3c082832e518063885688eb97e848e77a6a9a93b8ad63d64"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-reopened-documents/1 {
+    state verified
+    hash "sha256:d327aacc58dfd64ffdb90af658ee00d49485be89d51c713d23b6d0de2f4ac7f0"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-tract-comparison/1 {
+    state verified
+    hash "sha256:0fa705dd913f360682d67ca0695a58d69dd07575ef44a4035c15c91ba5317bde"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-tract-replication/1 {
+    state verified
+    hash "sha256:2f596dc5a6c1b3bd2e315c3c03b7d7cdeff2e9698599154c6feab7c3c559758d"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-windows-models/1 {
+    state verified
+    hash "sha256:c821efe9dd2b3f023701c81a4ee31233a5917990c6df3f10e1ac8991183efc06"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-windows-operators/1 {
+    state verified
+    hash "sha256:41714d90be390d934a087e40962af0f97784781f81882d6e6e8a3a5cc5d5c369"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-windows-rollback/1 {
+    state verified
+    hash "sha256:41ffd76230a7f6dffb40c78ea066bd5f15e9714306517a5769d5a59db5b71827"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-colab/1 {
+    state verified
+    hash "sha256:a5921d8d18aeab6df11ae12b3a5b5b2d4a8a85e1ae07cc33e8d59eef99f7959d"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-exports/1 {
+    state verified
+    hash "sha256:a2858376449a06ca5503e3d8f1475db3a7c98cc07baa09de75c2dd43a0922b8e"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-heldout/1 {
+    state verified
+    hash "sha256:65a5d770b077cc0153becea49110b239745499dee223d025207ab046404cae40"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-overlap/1 {
+    state verified
+    hash "sha256:2e88c15bc4c3ac8aea0dc2b8200a30fa9848b74613313c518cab9988cdc2fc37"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-pages/1 {
+    state verified
+    hash "sha256:2e2d4b2a6a0fc71f0206950dbdd091f5d8c014bb46c3899aba1d47fd76fc5da6"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-probes/1 {
+    state verified
+    hash "sha256:9ea18515cd781e6fa72b1748b0538767ff89c5eb5fd385c3fe94aee83ef147e3"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-repeat/1 {
+    state verified
+    hash "sha256:ebe0aa1d932a6dc253390f7023f7f6155706e6872df01b9fc26d5dbf316c5a7c"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-scheduling/1 {
+    state verified
+    hash "sha256:e06461b1796a1b75679f9ae4c8acc673c8b1a8ed2e3b8ac2fbac03d871113a96"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-thread-sweep/1 {
+    state verified
+    hash "sha256:dc3e35d42b1944beb5d242f4deeecda2169ff01923694eca2688bec1c6f2e6f1"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-winograd-pass5-windows/1 {
+    state verified
+    hash "sha256:64b7914206fbff62a1c9eb4222aafbd35aa151601c43abd2b243be3bae8e20fc"
+}
+
+seal @lege-ecosystem.evidence.cpu-inference-worker-recovery/1 {
+    state verified
+    hash "sha256:3af7dbbb03da79b47c87003334a3710882599451e1aa5ec5b63f8081996d10a0"
 }
 
 seal @lege-ecosystem.evidence.decode-fix-plan-import-dispositioned-20260908/1 {
@@ -2046,8 +2368,13 @@ seal @lege-ecosystem.evidence.document-ocr-winsafe-crate-tests-20260815/1 {
 }
 
 seal @lege-ecosystem.evidence.embedded-about-built-output/1 {
+    state superseded
+    hash "sha256:185721be326838535ef7a7d0df13095c0f2e3ea0aee84ecc259767974272f62e"
+}
+
+seal @lege-ecosystem.evidence.embedded-about-built-output/2 {
     state verified
-    hash "sha256:a8789b5f320bb121452cd2b5ed5d6a764bd7186072e92d764b9597d0f2e59162"
+    hash "sha256:6197eea3f12f05ed74b9d2c3638644f679a5446013ebc3bee2fbab9180c3ac72"
 }
 
 seal @lege-ecosystem.evidence.epub-output-preflight-cli-20260822/1 {
@@ -2158,6 +2485,16 @@ seal @lege-ecosystem.evidence.glyphfont-stage3-verification/1 {
 seal @lege-ecosystem.evidence.glyphfont-stage4-verification/1 {
     state verified
     hash "sha256:d0712a7aca4c8c5070cebde637d6624158c3377c116c6f92712dca92e95d1f11"
+}
+
+seal @lege-ecosystem.evidence.gpu-first-inference-library-t4/1 {
+    state verified
+    hash "sha256:7c8839d2539f5ee13391186fd191ac6ec8f9229d212b4baf408e954d23a68b0e"
+}
+
+seal @lege-ecosystem.evidence.gpu-first-wiring-colab/1 {
+    state verified
+    hash "sha256:b4ad1f9bbd94c370f5b8ab7aea736a30aea41026f3efd3cc669a9c15771f30ae"
 }
 
 seal @lege-ecosystem.evidence.grayscale-truetyping-gray-background-not-reproduced-20261114/1 {
@@ -2661,8 +2998,13 @@ seal @lege-ecosystem.evidence.mit-license-notice-audit/1 {
 }
 
 seal @lege-ecosystem.evidence.mit-license-readme-freya/1 {
+    state superseded
+    hash "sha256:c9b13d28cd239eec54f38736894abfc7ae4415e69e7c409680eb8f3d585845cd"
+}
+
+seal @lege-ecosystem.evidence.mit-license-readme-freya/2 {
     state verified
-    hash "sha256:453349f26b7160f2f90472198bda1f794d132e3d8508854e754f75dec8d223ee"
+    hash "sha256:e970753deaa2132fa0c325ce277b7196ccba184233dd9a0c733f18075eeabcdf"
 }
 
 seal @lege-ecosystem.evidence.native-pdf-agent-tool-plan/1 {
@@ -2761,8 +3103,13 @@ seal @lege-ecosystem.evidence.packaged-tensorrt-layout-discovery-20260815/1 {
 }
 
 seal @lege-ecosystem.evidence.pagepress-boundary-clean/1 {
+    state superseded
+    hash "sha256:0536c2d7c66b5682bad5bec22dacce20130eeb4673ea892928740ad16c18b5c5"
+}
+
+seal @lege-ecosystem.evidence.pagepress-boundary-clean/2 {
     state verified
-    hash "sha256:ddf272f0ca8b067aae1615c3cc13de2662e3a400a0936a7f2b6a25b6845602fb"
+    hash "sha256:498a8eeb3c71f38690881fae76e8898535d9a8a85811d113c92dfd28dad93ae7"
 }
 
 seal @lege-ecosystem.evidence.pagepress-builds-against-exprim-20261127/1 {
@@ -3041,8 +3388,13 @@ seal @lege-ecosystem.evidence.renderer-scoping-round3-corpus-gate-20261108/1 {
 }
 
 seal @lege-ecosystem.evidence.renderer-scoping-round3-timing-20261108/1 {
+    state superseded
+    hash "sha256:faafceb8c6b8f931cbf81641a8cae36c923f7a0a4cbdbcf680ffcbbee5214081"
+}
+
+seal @lege-ecosystem.evidence.renderer-scoping-round3-timing-20261108/2 {
     state verified
-    hash "sha256:d2234d5996d0fb39713a924ed6ef65f6290c21a43e84f193980c46733e42d42c"
+    hash "sha256:537c6a4ac80d4aad87fb1e39ccbd22553cad29fd3633c6f873f8a49273eee40f"
 }
 
 seal @lege-ecosystem.evidence.rfdetr-default-layout-model-20261108/1 {
@@ -3171,13 +3523,23 @@ seal @lege-ecosystem.evidence.structures-jbig2-ink-support-oracle/1 {
 }
 
 seal @lege-ecosystem.evidence.structures-jbig2-payload-roundtrip/1 {
+    state superseded
+    hash "sha256:38882d366fd672e80bf80d40fba8063788dc44f605f06afc18cd382494914858"
+}
+
+seal @lege-ecosystem.evidence.structures-jbig2-payload-roundtrip/2 {
     state verified
-    hash "sha256:49d131b4cf7b1430fd23713569013e92bc1213fd5f028e44a9a5537ca62dec98"
+    hash "sha256:874889797b7e010c3b02e12c422ff866701fa2621ddd78ddbe7a2cc3c5f3d49a"
 }
 
 seal @lege-ecosystem.evidence.structures-jbig2-payload-roundtrip-corrected/1 {
+    state superseded
+    hash "sha256:a47c5d7852a997a49f4fce9ab1eb5693101ff301912256530bfb4cde730c8bb0"
+}
+
+seal @lege-ecosystem.evidence.structures-jbig2-payload-roundtrip-corrected/2 {
     state verified
-    hash "sha256:de8e976b84cc5fddfaab206320212a033cbab637020aa792452569dfab625bb5"
+    hash "sha256:ebcec90f722187e51f6c79e37beb857615bc5e286d8dbba231ea0b9620e3044c"
 }
 
 seal @lege-ecosystem.evidence.structures-layout-nms-trace/1 {
@@ -3276,8 +3638,13 @@ seal @lege-ecosystem.evidence.truetyping-jbig2-gernet-raster-agreement/1 {
 }
 
 seal @lege-ecosystem.evidence.truetyping-parallel-probe-benchmark-2026-09-05/1 {
+    state superseded
+    hash "sha256:c86934ec53c08e7365516ef415e207eb3e2473ad34ea23a9b53ac5247a14d625"
+}
+
+seal @lege-ecosystem.evidence.truetyping-parallel-probe-benchmark-2026-09-05/2 {
     state verified
-    hash "sha256:b80f2621bff507c0437dc07d1345c94c4ab846eaf9f36c12b90a86f6022efb22"
+    hash "sha256:5da8ad846f29a1558c43a5a9291aee912f5cba086a67bddf6363122f569d7295"
 }
 
 seal @lege-ecosystem.evidence.truetyping-promotion-verification/1 {
@@ -3326,8 +3693,13 @@ seal @lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/2 {
 }
 
 seal @lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/3 {
+    state superseded
+    hash "sha256:9bf2d727bb6b68fb13b67b544e10ee6038237c5f1f954f7d4a1de0abe0df9b29"
+}
+
+seal @lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/4 {
     state verified
-    hash "sha256:10fb5406342f041459cb4d97ccb779acffbf2aed042d7eaae1c989baff96c8bb"
+    hash "sha256:4facadbcbea97282a676ef1fb8d8a00a1e0748d381ce2e507e3d3c813c5d6a6c"
 }
 
 seal @lege-ecosystem.evidence.windows-ocr-200-page-benchmark-20260814/1 {
@@ -3416,43 +3788,78 @@ seal @lege-ecosystem.evidence.workspace-check-20260908/1 {
 }
 
 seal @lege-ecosystem.jp2lam.crates-io-path-dependency/1 {
+    state superseded
+    hash "sha256:766a9c59cbba358677675359f449355b35e49eddf16595785df08efd426ac05b"
+}
+
+seal @lege-ecosystem.jp2lam.crates-io-path-dependency/2 {
     state verified
-    hash "sha256:42c6aea1f373b7ff42784a1cd56e563838c87604ceb0f2b4b06b1b64164dfccf"
+    hash "sha256:d1488e0734494da4f31d5c446f90ed3b32c1799e5de4bb46ac579d8cb6eae07e"
 }
 
 seal @lege-ecosystem.jp2lam.encoder-codestream-recipe/1 {
+    state superseded
+    hash "sha256:df5625cc4386b793d803dcff0c03130b374cefc7fbafd6295ce22f608594cb5b"
+}
+
+seal @lege-ecosystem.jp2lam.encoder-codestream-recipe/2 {
     state verified
-    hash "sha256:bb52c6bca07bad5bd8b19956363903519c2ec493be2cae674011fdcb5e58d469"
+    hash "sha256:cb856c37a41aaef5ceedc72e809ba48b26ef375ec44e3ad11b2abcb2f6ebcb0c"
 }
 
 seal @lege-ecosystem.jp2lam.encoder-color-and-sample-limits/1 {
+    state superseded
+    hash "sha256:6b2fabd116b88b76d524dcc030810d82ec55c739502fc2060db0d537b9d7c064"
+}
+
+seal @lege-ecosystem.jp2lam.encoder-color-and-sample-limits/2 {
     state verified
-    hash "sha256:a788501e1dd40956970ebafe9c868cbddcfc39d6c6b24ffdd3e209028d47700c"
+    hash "sha256:c056497ea6c664d0a3ca9316a05d5ccf81e95fd3020849cd3cc16fcbc6220d61"
 }
 
 seal @lege-ecosystem.jp2lam.encoder-content-allocation/1 {
+    state superseded
+    hash "sha256:ae1e41c98e07d64ffc23f7564bd9ac46df10de42ff85aef35c45c5201b072958"
+}
+
+seal @lege-ecosystem.jp2lam.encoder-content-allocation/2 {
     state verified
-    hash "sha256:451a53e0488125a9bd4c0755d94708f27b4b2286e11b763ff3167031e6249d28"
+    hash "sha256:967b4d785fbdfb0b17080563c0d02a86f2e58ce26d8fb9e5bedab2783525cd44"
 }
 
 seal @lege-ecosystem.jp2lam.encoder-quality-controls/1 {
+    state superseded
+    hash "sha256:16db245bf24b65b024cd20353d98b37f78202a12fac1b48117d4d5089f6adefe"
+}
+
+seal @lege-ecosystem.jp2lam.encoder-quality-controls/2 {
     state verified
-    hash "sha256:e653fec83045485ed5985f931617df7ff4614ad2bf5a8c234014a5047184f511"
+    hash "sha256:f64c04b1a9eef926fc25fa4ae3a7e720f32e2ba3f45ebf2049802a5798e01043"
 }
 
 seal @lege-ecosystem.jp2lam.encoder-restricted-icc-check/1 {
+    state superseded
+    hash "sha256:ee14c080c817253592f5036d400b5700cc1de631cc2e205333b56a65b627d389"
+}
+
+seal @lege-ecosystem.jp2lam.encoder-restricted-icc-check/2 {
     state verified
-    hash "sha256:a3108fae5a04b91a2bb55856036d7352652706d09ed4b93759f4a82dd9ba6ab8"
+    hash "sha256:4c61c9a6f29731e502932a4091e7e634d2c9f1e82fb15925793ea6a6c7aa2e98"
 }
 
 seal @lege-ecosystem.jp2lam.encoder-runtime-edges/1 {
+    state superseded
+    hash "sha256:f7169c82ebe6a5fc77d53902542e52dae702eb2a32e6bc6045eb5b03fcbfd979"
+}
+
+seal @lege-ecosystem.jp2lam.encoder-runtime-edges/2 {
     state verified
-    hash "sha256:99cd1f2cb885380d3d46780077a3814ebeb340e11fc52227322737319a59245e"
+    hash "sha256:527b69b74b79df8b2b796564b9dee4b515ec888a6dcbe4170c3ec4439306be74"
 }
 
 seal @lege-ecosystem.jp2lam.lege-approxquality-is-a-fallback-and-a-background-path/1 {
     state verified
-    hash "sha256:17d3e0174eb4f816f588b7d51b22a2bb142c6f4ca9d87d35f7f2507cb68aef1a"
+    hash "sha256:1cef09d5fb366274d31b3a66ab4d982328f3e9cde2cfae37373978912d912235"
 }
 
 seal @lege-ecosystem.jp2lam.lege-jp2-call-sites/1 {
@@ -3496,8 +3903,13 @@ seal @lege-ecosystem.milestone.pagepress-mvp/1 {
 }
 
 seal @lege-ecosystem.observation.a-bitonal-djvu-page-costs-more-in-iw44-than-in-jb2/1 {
+    state superseded
+    hash "sha256:03f12ffd3f7327d9685793ebd0d4eecc05667b4e63d2f35398a17480a76b321c"
+}
+
+seal @lege-ecosystem.observation.a-bitonal-djvu-page-costs-more-in-iw44-than-in-jb2/2 {
     state verified
-    hash "sha256:0c9d12809284b62cf5ccaf16a7b112e6ea1a4eb17c37ddbcd0284446bb3c27d2"
+    hash "sha256:b00438ce07b273c35ec8ebdee4e07ead9c040c9cbb62e8eb59c515373c873b4d"
 }
 
 seal @lege-ecosystem.observation.bpg-variance-separates-line-art/1 {
@@ -3513,6 +3925,16 @@ seal @lege-ecosystem.observation.bpg-variance-separates-line-art/2 {
 seal @lege-ecosystem.observation.bpg-variance-separates-line-art/3 {
     state verified
     hash "sha256:dccb7a10130f803bea34f857c00ab59b973db96fd192526b84360c976b3774b3"
+}
+
+seal @lege-ecosystem.observation.colab-cpu-vision-smoke-20261227/1 {
+    state verified
+    hash "sha256:f4924fbc903641f2314b81772425941ccd11806e63d8b3505f49fbe7411f90d7"
+}
+
+seal @lege-ecosystem.observation.cpu-layout-precision/1 {
+    state verified
+    hash "sha256:87df818dc0c7026f36c1c36f94192027e6a385164b42474d30c9413551ec426a"
 }
 
 seal @lege-ecosystem.observation.defects-seen-in-flat-control-flow-review/1 {
@@ -3586,8 +4008,13 @@ seal @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/3 {
 }
 
 seal @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/4 {
+    state superseded
+    hash "sha256:34cf710ee8866ecbafe31f65b5bbfba747f78b6270b265206c027c158c2f97f5"
+}
+
+seal @lege-ecosystem.observation.jbig2-symbol-mode-is-lossy/5 {
     state verified
-    hash "sha256:0a8b3f3f81305240897d55407073ec6492840e28bfd829e7e5cca7ea59e6f68a"
+    hash "sha256:bd14e0e69c2a44fc55ae8ca87229755c4680e007e417bd21d92e5ad9b9e7eddb"
 }
 
 seal @lege-ecosystem.observation.jbig2enc-inert-config-fields/1 {
@@ -3601,8 +4028,13 @@ seal @lege-ecosystem.observation.jbig2enc-inert-config-fields/2 {
 }
 
 seal @lege-ecosystem.observation.jbig2enc-inert-config-fields/3 {
+    state superseded
+    hash "sha256:91c392f1d02898b65d8dc64874cb8d76b2fa7ee58bbfc56c5a99bda8a77d85d3"
+}
+
+seal @lege-ecosystem.observation.jbig2enc-inert-config-fields/4 {
     state verified
-    hash "sha256:193194ddae94fef8322d5bdeeee00c8463f310749c71cbb74a4de251ee4f26a2"
+    hash "sha256:5feba3825440d3d8d2f5b5b5b519776647c31970c218782d4e671f6e6fd6985e"
 }
 
 seal @lege-ecosystem.observation.jbig2enc-py-round-trip-verified/1 {
@@ -3616,8 +4048,13 @@ seal @lege-ecosystem.observation.jbig2enc-py-round-trip-verified/2 {
 }
 
 seal @lege-ecosystem.observation.jbig2enc-py-round-trip-verified/3 {
+    state superseded
+    hash "sha256:c6ce072a30e911bec7313afe247263d558411b62da617df9564a19585b308eab"
+}
+
+seal @lege-ecosystem.observation.jbig2enc-py-round-trip-verified/4 {
     state verified
-    hash "sha256:4834b9cb3dc32ffb6703d00cc78627f16abfe86bbfe126233d1f150c7572ddd2"
+    hash "sha256:8159c151f5ea819741c506fb480214e42e380c031696ca30af9f455883671343"
 }
 
 seal @lege-ecosystem.observation.layout-model-eval-20261108/1 {
@@ -3656,8 +4093,13 @@ seal @lege-ecosystem.observation.ppocrv6-wgpu-blockers-resolved-20260822/2 {
 }
 
 seal @lege-ecosystem.observation.renderer-crates-io-readiness-20261109/1 {
+    state superseded
+    hash "sha256:913a92d094f5f10ccbcb47ce02a40b61e8ddff7321827e4fbaed82fbe2985035"
+}
+
+seal @lege-ecosystem.observation.renderer-crates-io-readiness-20261109/2 {
     state verified
-    hash "sha256:0809ecdb4576c2cb73ea7b6c2fd8b91f11556de6a8e026b9651464b7d887b5e8"
+    hash "sha256:2fb77d2658bc5658e90511ab6554c20447a518e165bfb06e256df8dcadf76b53"
 }
 
 seal @lege-ecosystem.observation.tilenet-ink-weight-on-reduced-scans-20261227/1 {
@@ -3701,8 +4143,13 @@ seal @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/1 {
 }
 
 seal @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/2 {
+    state superseded
+    hash "sha256:86604b4088cd106599190e26b35ce8131866fe78f185465be67aa3a6cd5960e6"
+}
+
+seal @lege-ecosystem.observation.truetyping-halftone-review-fixes-20260905/3 {
     state verified
-    hash "sha256:bcc78951a74054949fc7ec15ceb2d16ee0b191a80e37173291bc6ba92bd3db27"
+    hash "sha256:b58adebaf8a5771b75224d1cafb353ab3e62e253a610605ceda29972b59491da"
 }
 
 seal @lege-ecosystem.observation.truetyping-letters-ride-off-their-baseline/1 {
@@ -3755,6 +4202,11 @@ seal @lege-ecosystem.observation.viewer-broken-page-was-retried-forever/2 {
     hash "sha256:95776a633bda1e162c1186e2a7442cb081fbcab7dfa07571801c812b6b88df14"
 }
 
+seal @lege-ecosystem.observation.vision-cpu-reference-feasibility-20261227/1 {
+    state verified
+    hash "sha256:f3d7f7c608d16e8972a1943daa637aef37917d118faf886824f4a9f31b421d41"
+}
+
 seal @lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/1 {
     state superseded
     hash "sha256:653e6c7830c183b216662ccdb4bc35e86837b3973e8c097417a2b4cf497c063b"
@@ -3766,8 +4218,18 @@ seal @lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/2 {
 }
 
 seal @lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/3 {
+    state superseded
+    hash "sha256:202b7089e531d4c6fbae2a8636b00b3230e7e36a0d897553cdbc1d0f8e69b936"
+}
+
+seal @lege-ecosystem.observation.windows-ocr-200-page-benchmark-20260814/4 {
     state verified
-    hash "sha256:dc75608271cc66ec8375cd1bdc55e286190201803380c8036f351f90d6022875"
+    hash "sha256:d46948b8e7509dee3dfa3a55daaa04da0fbe2123ef17cc11dc583cc3564740bc"
+}
+
+seal @lege-ecosystem.observation.worker-probes-again-after-adapter-exclusion/1 {
+    state verified
+    hash "sha256:369b035c05bf21f91105e5673f859b45d245e174d625832c43ebf5ef7f0e592d"
 }
 
 seal @lege-ecosystem.papercut.a-broad-identifier-search-returned-akr-record/1 {
@@ -3903,6 +4365,11 @@ seal @lege-ecosystem.papercut.a-windows-print-test-initially-used-intersects/1 {
 seal @lege-ecosystem.papercut.a-windows-print-test-initially-used-intersects/2 {
     state verified
     hash "sha256:e424396b1940de032043ae809b643b829503c99fd7b4c98d30f33f2d09f50b1e"
+}
+
+seal @lege-ecosystem.papercut.after-cargo-re-sorted-the-renamed-workspace/1 {
+    state verified
+    hash "sha256:8e31d6b9a794e1d0b3e621a212e1d2f479c6496c458ec4ba6da911153c03edb7"
 }
 
 seal @lege-ecosystem.papercut.after-continuation-prior-tmp-benchmark-inputs/1 {
@@ -4095,6 +4562,11 @@ seal @lege-ecosystem.papercut.akr-supersede-old-with-new-refuses-with-akr/2 {
     hash "sha256:8444bee4d288eef0235f3002f428f6ae55d3210c4197ba32dab20a0582f1bca9"
 }
 
+seal @lege-ecosystem.papercut.an-exec-client-disconnected-while-the-colab/1 {
+    state verified
+    hash "sha256:d376f1692efeeb5ab45f20938f7ba75a1afabe1c7274e40a70feb5a197086b29"
+}
+
 seal @lege-ecosystem.papercut.an-initial-cargo-test-session-handle/1 {
     state superseded
     hash "sha256:a38425f38dda612903d6da81f37969f163ff1bfb92b3412997347fe7583b01ae"
@@ -4190,6 +4662,11 @@ seal @lege-ecosystem.papercut.cargo-test-p-lege-gpu-unexpectedly-builds/2 {
     hash "sha256:a8aad21146bd3856273e4aa7e93d1ae1e18f7dafeaf02015e59ca51c71d080e6"
 }
 
+seal @lege-ecosystem.papercut.checking-high-memory-flags-with-colab-new-help/1 {
+    state verified
+    hash "sha256:2b4d0fc99238cd28a8a75feb3e7526c8efc69fef80991e0f433cd13b247033c6"
+}
+
 seal @lege-ecosystem.papercut.clap-derived-tensorrtpaddle-as-the-surprising/1 {
     state superseded
     hash "sha256:610a4048e8d08245049822562e5412bb8df42c4cbf65aa7881511dc31266d064"
@@ -4208,6 +4685,26 @@ seal @lege-ecosystem.papercut.cleaning-the-task-created-temporary-akr-test/1 {
 seal @lege-ecosystem.papercut.cleaning-the-task-created-temporary-akr-test/2 {
     state verified
     hash "sha256:6b26e193140ab6928f7332fcc3988c1370d4b7705ed66a2d2a6afe66edac4edd"
+}
+
+seal @lege-ecosystem.papercut.colab-cli-even-run-help-needs-writable-cli-log/1 {
+    state verified
+    hash "sha256:5d6386b3079708224439d56632494cc30d1bdf8d2b988a0ffe9d88d94fd27a3b"
+}
+
+seal @lege-ecosystem.papercut.colab-exec-retained-python-bindings-but-reset/1 {
+    state verified
+    hash "sha256:d66643c4cc54e80b4d3e1f090d32ad25817861b2bc0346e3e583daab817f3117"
+}
+
+seal @lege-ecosystem.papercut.colab-run-reported-ready-then-lost-the/1 {
+    state verified
+    hash "sha256:1d7318816b2e69aa99ade3cd0a91405096fac5e2535e9a657c68046439221c3e"
+}
+
+seal @lege-ecosystem.papercut.colab-run-showed-kernel-prints-but-discarded/1 {
+    state verified
+    hash "sha256:5601b717017d4cf987e6e6b3e60204f5ee8f0a9a2d4a2df996ef77684741d1f9"
 }
 
 seal @lege-ecosystem.papercut.collated-1-papercuts-from-dustrag/1 {
@@ -4685,6 +5182,11 @@ seal @lege-ecosystem.papercut.nothing-warns-when-a-scope-or-watch-glob/2 {
     hash "sha256:1f98300a9f28c45c5a757198e940d431701e7cc3200cd322f7f6c2784bd3d7e4"
 }
 
+seal @lege-ecosystem.papercut.observation-slots-require-a-resolved-commit/1 {
+    state verified
+    hash "sha256:54f9b6747ad2e884cce5d721d2129e8e507efd8c365d72814c13f918734a7934"
+}
+
 seal @lege-ecosystem.papercut.pdf-verification-attempted-qpdf-check-but-qpdf/1 {
     state superseded
     hash "sha256:94cc8f00543ab59ae4c07eed38312ebffcba530ec200cc90cda28f2c3e1d96c0"
@@ -4693,6 +5195,11 @@ seal @lege-ecosystem.papercut.pdf-verification-attempted-qpdf-check-but-qpdf/1 {
 seal @lege-ecosystem.papercut.pdf-verification-attempted-qpdf-check-but-qpdf/2 {
     state verified
     hash "sha256:2ad4adb53a8d5128ccc8b9e86154ca90fd84e65fc42eb5811de1402144d6e5ba"
+}
+
+seal @lege-ecosystem.papercut.poppler-could-not-open-a-damaged-scan-for-a-cpu/1 {
+    state verified
+    hash "sha256:7a9a2593e7acda1f8636be10f3b27ed20193cb723d189328800c273d1620a919"
 }
 
 seal @lege-ecosystem.papercut.poppler-failed-to-read-the-supplied-source-pdf/1 {
@@ -4710,6 +5217,11 @@ seal @lege-ecosystem.papercut.preparing-the-cloud-commit-exposed-broad-pbm/2 {
     hash "sha256:2d7b19a8f1e92d58e15d50601d37e9a9d2eff638f20bb67d66e72f1ce6006ef2"
 }
 
+seal @lege-ecosystem.papercut.projecting-the-linux-cli-onto-colab-without-the/1 {
+    state verified
+    hash "sha256:799a2f4540b85ad434bc07789d71a43de9bf5773d0cb2a98931227434e91378d"
+}
+
 seal @lege-ecosystem.papercut.python-3-13-processpoolexecutor-map-eagerly/1 {
     state superseded
     hash "sha256:ef09cb712f867d4fef0ee97e683971ec6c9cb1dd5da59e7bfdb25a8b440fb8b2"
@@ -4718,6 +5230,11 @@ seal @lege-ecosystem.papercut.python-3-13-processpoolexecutor-map-eagerly/1 {
 seal @lege-ecosystem.papercut.python-3-13-processpoolexecutor-map-eagerly/2 {
     state verified
     hash "sha256:5c018a1d919538ac9cafeedd5e1a7d3d8e324312fdf1f0f779033d6ba9f254f2"
+}
+
+seal @lege-ecosystem.papercut.reading-back-the-optimization-trace-needed-a/1 {
+    state verified
+    hash "sha256:52eae6530489b33d54e435656eba20ad55346783718929aa987fb0996aab2084"
 }
 
 seal @lege-ecosystem.papercut.real-gpu-lege-ocr-test-binaries-sigsegv-during/1 {
@@ -4753,6 +5270,11 @@ seal @lege-ecosystem.papercut.replacing-the-jbig2-component-extractor-exposed/1 
 seal @lege-ecosystem.papercut.replacing-the-jbig2-component-extractor-exposed/2 {
     state verified
     hash "sha256:9ccc4af8f0a01a7c1da9fbbd8b164b85b753f7fc7868d1866faab506301865af"
+}
+
+seal @lege-ecosystem.papercut.replaying-the-separate-tract-benchmark-with/1 {
+    state verified
+    hash "sha256:b1473b3371494da70a1871fcfa2121ee66cb9549c2799a0bf6923c8386a10d94"
 }
 
 seal @lege-ecosystem.papercut.review-cli-fallback-akr-start-takes-a/1 {
@@ -4960,6 +5482,11 @@ seal @lege-ecosystem.papercut.the-cli-treats-a-bare-numeric-positional/2 {
     hash "sha256:2795e9e2ea85bade9178d05f70b8629b4d81cc391ad8d1e201035d94b887b78f"
 }
 
+seal @lege-ecosystem.papercut.the-colab-pdf-session-dropped-the-exec/1 {
+    state verified
+    hash "sha256:68e18987cfb4d095b4a130a43e4e21d1752dda3a8ac903749980c20b8e74955a"
+}
+
 seal @lege-ecosystem.papercut.the-crates-io-versions-page-was-inaccessible/1 {
     state superseded
     hash "sha256:b9487428738e5fcc2babc34c792519adc882b9f4b2b31c3ef34c9e9051e143fc"
@@ -4978,6 +5505,11 @@ seal @lege-ecosystem.papercut.the-desktop-shell-exposes-neither-cmake-nor-cl/1 {
 seal @lege-ecosystem.papercut.the-desktop-shell-exposes-neither-cmake-nor-cl/2 {
     state verified
     hash "sha256:1c29ee33ec721f12e8c161e18ef673daaf363394ccd8ea51c01d495ec63fab55"
+}
+
+seal @lege-ecosystem.papercut.the-desktop-workspace-expects-an-adjacent/1 {
+    state verified
+    hash "sha256:b03f2fae9e950dab9178837b39650c8b58608d3e2defeda50f98282016f725ee"
 }
 
 seal @lege-ecosystem.papercut.the-encode-quality-work-record-points-to-mnt/1 {
@@ -5038,6 +5570,11 @@ seal @lege-ecosystem.papercut.the-handoff-path-used-lowercase-lege-ecosystem/1 {
 seal @lege-ecosystem.papercut.the-handoff-path-used-lowercase-lege-ecosystem/2 {
     state verified
     hash "sha256:ba3db49a54225a8a586cd2199c56faaa4089d3a4378f05b36aa913f713ac80f8"
+}
+
+seal @lege-ecosystem.papercut.the-high-ram-scheduling-runner-refused-the/1 {
+    state verified
+    hash "sha256:c7f824766f30fef477fc645bee191360d1798def1c56c69afc7075789e894b92"
 }
 
 seal @lege-ecosystem.papercut.the-integer-extent-fpdf-renderpagebitmap-api/1 {
@@ -5245,6 +5782,11 @@ seal @lege-ecosystem.papercut.the-scoping-20261108-measurement-harnesses/2 {
     hash "sha256:c310354193edbe73a96de5da885c0ce46c0e33b767f0f6dce8eab460afbd3244"
 }
 
+seal @lege-ecosystem.papercut.the-scratch-projection-microbenchmark-initially/1 {
+    state verified
+    hash "sha256:b8357a44c74ea5418cb570593914bc7e7c673e54d663a796cb0fe5c0df9802a4"
+}
+
 seal @lege-ecosystem.papercut.the-session-8c-49-94mp-oracle-sweep-makes-no/1 {
     state superseded
     hash "sha256:9270897105970b8e0680f8b69d2a7569112fca9e42e313383731517be2a6637a"
@@ -5263,6 +5805,11 @@ seal @lege-ecosystem.papercut.the-shared-context-prefers-discrete-when/1 {
 seal @lege-ecosystem.papercut.the-shared-context-prefers-discrete-when/2 {
     state verified
     hash "sha256:c04694cea93038edf580574f3e85c7e855b2dff1cc00903c5dfda85250cf8f7e"
+}
+
+seal @lege-ecosystem.papercut.the-standalone-cpu-probe-failed-with-lnk1107/1 {
+    state verified
+    hash "sha256:c7920e69dffb3f821c3c22fbdded546bbd20052b273d2a140fdf7904eeef1a65"
 }
 
 seal @lege-ecosystem.papercut.the-standard-symspell-readme-s-displayed/1 {
@@ -5293,6 +5840,11 @@ seal @lege-ecosystem.papercut.the-verified-gitleaks-installer-was-rejected/1 {
 seal @lege-ecosystem.papercut.the-verified-gitleaks-installer-was-rejected/2 {
     state verified
     hash "sha256:eedfd384875631f0d8300a33390fd7e0359f9a7ded8934a4eb3ec5d0c2d89694"
+}
+
+seal @lege-ecosystem.papercut.the-windows-colab-cli-writes-its-log-even-for/1 {
+    state verified
+    hash "sha256:f3c3bdf7ff260f3ec347334bb85d9b2b972f0225c5216720b66c562667524ac5"
 }
 
 seal @lege-ecosystem.papercut.the-windows-djvu-writer-creates-a-work/1 {
@@ -5330,9 +5882,19 @@ seal @lege-ecosystem.papercut.the-work-proposal-rejected-a-generic-summary/2 {
     hash "sha256:35b347f38c987ffa4165657818d11a2a58fc36c5515f06307e274c1627b5e938"
 }
 
+seal @lege-ecosystem.papercut.tract-optimization-rejected-symbolic-dimensions/1 {
+    state verified
+    hash "sha256:f92d0d381473f7cddb7aa0328bca1d0298a7774cab02e5f62157e4552f4a7c53"
+}
+
 seal @lege-ecosystem.papercut.tried-running-lege-cli-with-pages-10-14/1 {
     state verified
     hash "sha256:a2dec00c71e1e894790e533885615f56cc945a909c572a0e2d6a2e4d1f1584db"
+}
+
+seal @lege-ecosystem.papercut.when-reclassifying-historical-command-output/1 {
+    state verified
+    hash "sha256:0037c98d41dcc90f56196306080dfd4c53e115e1662c527a1928edca8802881b"
 }
 
 seal @lege-ecosystem.papercut.while-auditing-proposed-records-the-cli/1 {
@@ -5535,6 +6097,11 @@ seal @lege-ecosystem.papercut.while-proposing-work-from-a-new-internal-plan/2 {
     hash "sha256:3b99253fa7ef6f7657dfb3dbbb1d717f63bf986bd24e381c45f2cd56c6c293d5"
 }
 
+seal @lege-ecosystem.papercut.while-rechecking-the-cpu-measurement-acceptance/1 {
+    state verified
+    hash "sha256:3e5438e3a056f49aa8b4d8b79646e96e1643bc065587819e47d5cc5a79dbc5d9"
+}
+
 seal @lege-ecosystem.papercut.while-recording-a-review-assessment-knowledge/1 {
     state superseded
     hash "sha256:a30a129d3c5cd646b9d20139f33159c37de98ffdbed276750bfa663a614f46c9"
@@ -5723,6 +6290,21 @@ seal @lege-ecosystem.work.context-menu-watch/1 {
 seal @lege-ecosystem.work.core-recommendation/1 {
     state abandoned
     hash "sha256:6b2e3e3a7c954277d9c5bb235e10c816987be2073208fc8300a5792bba2e2946"
+}
+
+seal @lege-ecosystem.work.cpu-inference-baseline/1 {
+    state completed
+    hash "sha256:c8fc091d0fed7660e77d5b2a76631e8889cb94e8000aaeafdad51c4e471b62f9"
+}
+
+seal @lege-ecosystem.work.cpu-inference-dispatch/1 {
+    state completed
+    hash "sha256:4c14d7387bd31701a1b5c8fe65aae5ece67712aa7bd14e5ad7ec06ab60282844"
+}
+
+seal @lege-ecosystem.work.cpu-inference-rename/1 {
+    state completed
+    hash "sha256:3dc3e2be02d2e61ab9c9bc95d655ba5e75959eed951f10ce2d546627147a73fc"
 }
 
 seal @lege-ecosystem.work.current-decoder-pipeline/1 {
@@ -6951,13 +7533,23 @@ seal @lege-ecosystem-perf.renderer-headsup.all-renderers-averages-20261106/1 {
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.font-index-lazy-sparse-20261104/1 {
+    state superseded
+    hash "sha256:e2ee92bf7973c493295b9d0f088a024bde66531ad6a310b26b319d0accb713e0"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.font-index-lazy-sparse-20261104/2 {
     state verified
-    hash "sha256:066097a44eb24405063b09677492718f94a3d7d5b7779669fad7bb2196a31987"
+    hash "sha256:37a9e5e50bfb342aad3f341081db4c991b6ca9866d06f682d8f4de1c16a36786"
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.jpx-headroom-fix-20261104/1 {
+    state superseded
+    hash "sha256:a8dbaa5768383d0394dc81133aaa29d83322b8d2125bfebe3389c0f4bba93549"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.jpx-headroom-fix-20261104/2 {
     state verified
-    hash "sha256:c02cfa93ab3142cfdb97fee85cdb3605d3e24dd45ee17a3b831cb8668c4c5104"
+    hash "sha256:bda7df51e533cfbaed532bc8f7f272ea1bc23a6537436bb393443f2d80624657"
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.lege-vs-rust-renderers-20261104/1 {
@@ -6966,18 +7558,33 @@ seal @lege-ecosystem-perf.renderer-headsup.lege-vs-rust-renderers-20261104/1 {
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.memory-lege-vs-pdfium-processes-20261104/1 {
+    state superseded
+    hash "sha256:10901b6140d22ec0e4f8ab81320a9b80f3472cf8359f9074f8d686576b1c91db"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.memory-lege-vs-pdfium-processes-20261104/2 {
     state verified
-    hash "sha256:89367adab415036b06afd75c7a61971774209c23690d870647b16932c9104bfc"
+    hash "sha256:a179c9bf783d9b08969ad30d5aa36ae580e3c4a8dc2edfec55d931e69861ca6f"
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.merged-three-areas-20261104/1 {
+    state superseded
+    hash "sha256:c54efd6f04077e4d71170bc73ff339d24f3a15f1a5c3ae7aeabbf431a6c3ecdb"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.merged-three-areas-20261104/2 {
     state verified
-    hash "sha256:cba3d059d81d2add84c75f770d1bf0db9be15d02ec2387a0101dee58282dfd00"
+    hash "sha256:d43deeb68d5b620f0f5573fe3c69a3a9faf2c510bc628abbcc4d6878194ff359"
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.minified-stencil-coverage-20261106/1 {
+    state superseded
+    hash "sha256:e3f25bb9be6d21d287ab54108a7970e03a789522f925304d9488c669eece445c"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.minified-stencil-coverage-20261106/2 {
     state verified
-    hash "sha256:dedb086506ccfda734a1ee10a239861bcfc08ae2512ed6bb4b450e4cd95cbeac"
+    hash "sha256:8e4d4766f20744c0a0a941a3c51d39a74f232ca3d61f3961b69e3e43924e8bd9"
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/1 {
@@ -6986,23 +7593,43 @@ seal @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/1 {
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/2 {
+    state superseded
+    hash "sha256:ee117f0fbd8b938d3a9b0420cf790b606d867e71a6428b6f8ec9f0e339cedc5c"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/3 {
     state verified
-    hash "sha256:c99351693dbeb525893b97b74148319f4d0eed3211169e2de2f52a3fd1f6df4f"
+    hash "sha256:acca30b5d4199e9b961ddf08ede119a77e1bbe7076f0b350c43397272f0f1c29"
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.round3-merged-20261104/1 {
+    state superseded
+    hash "sha256:6b2a120fdd27f6f58427d3baaf6a7e58c1d36d4a23d76b4a9f4db802ead633ec"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.round3-merged-20261104/2 {
     state verified
-    hash "sha256:a38f0e8acd47c938b7e234252ff080670104399051708c4b2b6dec00f0555412"
+    hash "sha256:7cb1405fa04a5067dd6134bebb57ff202ff6f8f80b1142db142f56ecad4e3f93"
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.round4-followups-20261104/1 {
+    state superseded
+    hash "sha256:c6e5ab55841223aa8257514ee5e9cf78f149bb3e43a7059d56549f7e34938464"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.round4-followups-20261104/2 {
     state verified
-    hash "sha256:8610e4c940abe7e7179172b38ac1a6df6e9e6c85bf1fdbdc6e0355a859f85ec7"
+    hash "sha256:a042ccd13e61346f704e6799041fb0ad33d5884c291eaf6a83f34aeb5c9b0ac4"
 }
 
 seal @lege-ecosystem-perf.renderer-headsup.timing-variance-20261104/1 {
+    state superseded
+    hash "sha256:00f67056cb6f97b413c319e5e88e36457bb4d0ecc5169cdb0657dda0ad21ae1f"
+}
+
+seal @lege-ecosystem-perf.renderer-headsup.timing-variance-20261104/2 {
     state verified
-    hash "sha256:99aa2d1bfec82b35e6288f85befcfcf17134e427a8bde16f5efcf39008a0e25a"
+    hash "sha256:c56f84a9612251012d41afcd6b06fa9b411e440e2872822dd2be59aaad1e2d2d"
 }
 
 seal @lege-ecosystem-perf.requirement.what-large-render-means-for-this-problem/1 {

@@ -341,6 +341,18 @@ record lege-ecosystem.papercut.a-windows-print-test-initially-used-intersects/2 
     created_at 2026-11-03
 }
 
+record lege-ecosystem.papercut.after-cargo-re-sorted-the-renamed-workspace/1 : papercut {
+    title "After Cargo re-sorted the renamed workspace crate the Colab byte hash…"
+    state verified
+    statement """
+        After Cargo re-sorted the renamed workspace crate the Colab byte hash no longer matched a textual substitution. Compare parsed lock data ignoring order and retain both exact hashes.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.after-continuation-prior-tmp-benchmark-inputs/1 : papercut {
     title "After continuation, prior /tmp benchmark inputs/oracles and transient…"
     state superseded
@@ -869,6 +881,18 @@ record lege-ecosystem.papercut.akr-supersede-old-with-new-refuses-with-akr/2 : p
     created_at 2026-09-08
 }
 
+record lege-ecosystem.papercut.an-exec-client-disconnected-while-the-colab/1 : papercut {
+    title "An exec client disconnected while the Colab build was active. The…"
+    state verified
+    statement """
+        An exec client disconnected while the Colab build was active. The runtime kept compiling, so the recovery cell checked both process and log before starting the pilot.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab-cli"
+    author "codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.an-initial-cargo-test-session-handle/1 : papercut {
     title "An initial cargo test session handle disappeared before polling; a…"
     state superseded
@@ -1102,6 +1126,18 @@ record lege-ecosystem.papercut.cargo-test-p-lege-gpu-unexpectedly-builds/2 : pap
     created_at 2026-08-22
 }
 
+record lege-ecosystem.papercut.checking-high-memory-flags-with-colab-new-help/1 : papercut {
+    title "Checking high-memory flags with colab new --help attempted a local…"
+    state verified
+    statement """
+        Checking high-memory flags with colab new --help attempted a local log-directory write and raised WinError 183 in the workspace sandbox. Running that same help command with normal Colab permissions worked.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab-cli"
+    author "codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.clap-derived-tensorrtpaddle-as-the-surprising/1 : papercut {
     title "Clap derived `TensorRtPaddle` as the surprising CLI value…"
     state superseded
@@ -1150,6 +1186,54 @@ record lege-ecosystem.papercut.cleaning-the-task-created-temporary-akr-test/2 : 
     supersedes [ @lege-ecosystem.papercut.cleaning-the-task-created-temporary-akr-test/1 ]
     author "codex"
     created_at 2026-10-27
+}
+
+record lege-ecosystem.papercut.colab-cli-even-run-help-needs-writable-cli-log/1 : papercut {
+    title "Colab CLI even run --help needs writable CLI log configuration. Under…"
+    state verified
+    statement """
+        Colab CLI even run --help needs writable CLI log configuration. Under managed workspace isolation it reports WinError 183 on an existing directory until run with access.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "codex"
+    created_at 2026-12-27
+}
+
+record lege-ecosystem.papercut.colab-exec-retained-python-bindings-but-reset/1 : papercut {
+    title "Colab exec retained Python bindings but reset the working directory…"
+    state verified
+    statement """
+        Colab exec retained Python bindings but reset the working directory between cells. Use an explicit workspace path each time. The portable CLI checkout also needs lege-misc/assets/icon.png even without the GUI.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "codex"
+    created_at 2026-12-27
+}
+
+record lege-ecosystem.papercut.colab-run-reported-ready-then-lost-the/1 : papercut {
+    title "Colab run reported READY then lost the connection in its initial…"
+    state verified
+    statement """
+        Colab run reported READY then lost the connection in its initial prelude, before sending a manifest. Retrying in a fresh session.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "codex"
+    created_at 2026-12-27
+}
+
+record lege-ecosystem.papercut.colab-run-showed-kernel-prints-but-discarded/1 : papercut {
+    title "Colab run showed kernel prints but discarded inherited subprocess…"
+    state verified
+    statement """
+        Colab run showed kernel prints but discarded inherited subprocess stdout and stderr. Relay child output through Python and reject missing summaries even on exit zero.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.collated-1-papercuts-from-dustrag/1 : papercut {
@@ -4031,6 +4115,18 @@ record lege-ecosystem.papercut.nothing-warns-when-a-scope-or-watch-glob/2 : pape
     created_at 2026-09-08
 }
 
+record lege-ecosystem.papercut.observation-slots-require-a-resolved-commit/1 : papercut {
+    title "Observation slots require a resolved commit value for observed_at. HEAD…"
+    state verified
+    statement """
+        Observation slots require a resolved commit value for observed_at. HEAD works for completing a check but returns AKR-P021 for an observation.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "akr"
+    author "codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.pdf-verification-attempted-qpdf-check-but-qpdf/1 : papercut {
     title "PDF verification attempted `qpdf --check`, but qpdf is not installed in…"
     state superseded
@@ -4053,6 +4149,18 @@ record lege-ecosystem.papercut.pdf-verification-attempted-qpdf-check-but-qpdf/2 
     supersedes [ @lege-ecosystem.papercut.pdf-verification-attempted-qpdf-check-but-qpdf/1 ]
     author "codex"
     created_at 2026-08-13
+}
+
+record lege-ecosystem.papercut.poppler-could-not-open-a-damaged-scan-for-a-cpu/1 : papercut {
+    title "Poppler could not open a damaged scan for a CPU layout comparison.…"
+    state verified
+    statement """
+        Poppler could not open a damaged scan for a CPU layout comparison. MuPDF recovered the page tree with a warning and rendered both selected pages for identical tensor comparisons.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "Poppler"
+    author "Codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.poppler-failed-to-read-the-supplied-source-pdf/1 : papercut {
@@ -4092,6 +4200,18 @@ record lege-ecosystem.papercut.preparing-the-cloud-commit-exposed-broad-pbm/2 : 
     created_at 2026-11-02
 }
 
+record lege-ecosystem.papercut.projecting-the-linux-cli-onto-colab-without-the/1 : papercut {
+    title "Projecting the Linux CLI onto Colab without the desktop GUI still left…"
+    state verified
+    statement """
+        Projecting the Linux CLI onto Colab without the desktop GUI still left a weak debug-logging feature referring to the omitted GUI dependency. Remove both from the projected manifest and verify every remaining package against the lock.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.python-3-13-processpoolexecutor-map-eagerly/1 : papercut {
     title "Python 3.13 ProcessPoolExecutor.map eagerly queues and buffers all…"
     state superseded
@@ -4116,6 +4236,18 @@ record lege-ecosystem.papercut.python-3-13-processpoolexecutor-map-eagerly/2 : p
     supersedes [ @lege-ecosystem.papercut.python-3-13-processpoolexecutor-map-eagerly/1 ]
     author "codex"
     created_at 2026-11-04
+}
+
+record lege-ecosystem.papercut.reading-back-the-optimization-trace-needed-a/1 : papercut {
+    title "Reading back the optimization trace needed a retry. knowledge.trace…"
+    state verified
+    statement """
+        Reading back the optimization trace needed a retry. knowledge.trace takes key while knowledge.get requires ref even for a bare key. An alias would make the pair easier to use together.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "akr"
+    author "codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.real-gpu-lege-ocr-test-binaries-sigsegv-during/1 : papercut {
@@ -4201,6 +4333,18 @@ record lege-ecosystem.papercut.replacing-the-jbig2-component-extractor-exposed/2
     supersedes [ @lege-ecosystem.papercut.replacing-the-jbig2-component-extractor-exposed/1 ]
     author "codex"
     created_at 2026-11-01
+}
+
+record lege-ecosystem.papercut.replaying-the-separate-tract-benchmark-with/1 : papercut {
+    title "Replaying the separate tract benchmark with sorted JSON keys skipped…"
+    state verified
+    statement """
+        Replaying the separate tract benchmark with sorted JSON keys skipped valid records because the controller expected model first. Dispatch on the comparator field instead.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.review-cli-fallback-akr-start-takes-a/1 : papercut {
@@ -4691,6 +4835,18 @@ record lege-ecosystem.papercut.the-cli-treats-a-bare-numeric-positional/2 : pape
     created_at 2026-09-04
 }
 
+record lege-ecosystem.papercut.the-colab-pdf-session-dropped-the-exec/1 : papercut {
+    title "The Colab PDF session dropped the exec connection before the projection…"
+    state verified
+    statement """
+        The Colab PDF session dropped the exec connection before the projection trial started. A new cell checked the process, log and source backup were absent before replaying the same command once.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab-cli"
+    author "codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.the-crates-io-versions-page-was-inaccessible/1 : papercut {
     title "The crates.io versions page was inaccessible through the web reader,…"
     state superseded
@@ -4741,6 +4897,17 @@ record lege-ecosystem.papercut.the-desktop-shell-exposes-neither-cmake-nor-cl/2 
     supersedes [ @lege-ecosystem.papercut.the-desktop-shell-exposes-neither-cmake-nor-cl/1 ]
     author "codex"
     created_at 2026-11-04
+}
+
+record lege-ecosystem.papercut.the-desktop-workspace-expects-an-adjacent/1 : papercut {
+    title "The desktop workspace expects an adjacent LiminalKit version…"
+    state verified
+    statement """
+        The desktop workspace expects an adjacent LiminalKit version unavailable on its public main branch. Fresh Colab runs need a locked inference-only projection.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    author "codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.the-encode-quality-work-record-points-to-mnt/1 : papercut {
@@ -4881,6 +5048,18 @@ record lege-ecosystem.papercut.the-handoff-path-used-lowercase-lege-ecosystem/2 
     supersedes [ @lege-ecosystem.papercut.the-handoff-path-used-lowercase-lege-ecosystem/1 ]
     author "root"
     created_at 2026-09-04
+}
+
+record lege-ecosystem.papercut.the-high-ram-scheduling-runner-refused-the/1 : papercut {
+    title "The high-RAM scheduling runner refused the standard T4 verification…"
+    state verified
+    statement """
+        The high-RAM scheduling runner refused the standard T4 verification runtime before building. The GPU correctness run needed its own memory threshold and a high-RAM T4 for release linking.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "codex"
+    created_at 2026-12-28
 }
 
 record lege-ecosystem.papercut.the-integer-extent-fpdf-renderpagebitmap-api/1 : papercut {
@@ -5386,6 +5565,18 @@ record lege-ecosystem.papercut.the-scoping-20261108-measurement-harnesses/2 : pa
     created_at 2026-11-08
 }
 
+record lege-ecosystem.papercut.the-scratch-projection-microbenchmark-initially/1 : papercut {
+    title "The scratch projection microbenchmark initially extracted the new…"
+    state verified
+    statement """
+        The scratch projection microbenchmark initially extracted the new attention wrapper with the panel kernels and failed because standalone Tensor was undefined. Stop the extraction at the last needed product helper.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "inference benchmark"
+    author "codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.the-session-8c-49-94mp-oracle-sweep-makes-no/1 : papercut {
     title "The Session 8c 49.94MP oracle sweep makes no raw checkpoint for hours:…"
     state superseded
@@ -5432,6 +5623,18 @@ record lege-ecosystem.papercut.the-shared-context-prefers-discrete-when/2 : pape
     supersedes [ @lege-ecosystem.papercut.the-shared-context-prefers-discrete-when/1 ]
     author "codex"
     created_at 2026-08-13
+}
+
+record lege-ecosystem.papercut.the-standalone-cpu-probe-failed-with-lnk1107/1 : papercut {
+    title "The standalone CPU probe failed with LNK1107 against the workspace…"
+    state verified
+    statement """
+        The standalone CPU probe failed with LNK1107 against the workspace release Rayon archive because it contains LLVM bitcode. Compiling the probe with thin LTO and embedded bitcode linked successfully.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "rustc"
+    author "codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.the-standard-symspell-readme-s-displayed/1 : papercut {
@@ -5506,6 +5709,18 @@ record lege-ecosystem.papercut.the-verified-gitleaks-installer-was-rejected/2 : 
     supersedes [ @lege-ecosystem.papercut.the-verified-gitleaks-installer-was-rejected/1 ]
     author "codex"
     created_at 2026-08-23
+}
+
+record lege-ecosystem.papercut.the-windows-colab-cli-writes-its-log-even-for/1 : papercut {
+    title "The Windows Colab CLI writes its log even for subcommand help, which…"
+    state verified
+    statement """
+        The Windows Colab CLI writes its log even for subcommand help, which fails in a workspace-only sandbox. Reading the runtime flags required normal CLI log access.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "colab"
+    author "Codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.the-windows-djvu-writer-creates-a-work/1 : papercut {
@@ -5595,6 +5810,18 @@ record lege-ecosystem.papercut.the-work-proposal-rejected-a-generic-summary/2 : 
     created_at 2026-12-02
 }
 
+record lege-ecosystem.papercut.tract-optimization-rejected-symbolic-dimensions/1 : papercut {
+    title "Tract optimization rejected symbolic dimensions on the shipped TileNet…"
+    state verified
+    statement """
+        Tract optimization rejected symbolic dimensions on the shipped TileNet benchmark. Binding dimensions on temporary copies for both engines fixes the shape conflict.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "tract"
+    author "codex"
+    created_at 2026-12-27
+}
+
 record lege-ecosystem.papercut.tried-running-lege-cli-with-pages-10-14/1 : papercut {
     title "Tried running lege CLI with --pages 10-14 (matching exprim's flag name)…"
     state verified
@@ -5604,6 +5831,18 @@ record lege-ecosystem.papercut.tried-running-lege-cli-with-pages-10-14/1 : paper
     observed_at git:d75b41f7ee4fe34ccc19dfcda444a97379f779c9
     author "gemini"
     created_at 2026-11-27
+}
+
+record lege-ecosystem.papercut.when-reclassifying-historical-command-output/1 : papercut {
+    title "When reclassifying historical command output, knowledge.revise rejects…"
+    state verified
+    statement """
+        When reclassifying historical command output, knowledge.revise rejects null for the optional command field. Setting only method to observation retains the transcript and clears the pipeline exit-status diagnostic.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "akr"
+    author "codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.while-auditing-proposed-records-the-cli/1 : papercut {
@@ -6102,6 +6341,18 @@ record lege-ecosystem.papercut.while-proposing-work-from-a-new-internal-plan/2 :
     supersedes [ @lege-ecosystem.papercut.while-proposing-work-from-a-new-internal-plan/1 ]
     author "codex"
     created_at 2026-08-22
+}
+
+record lege-ecosystem.papercut.while-rechecking-the-cpu-measurement-acceptance/1 : papercut {
+    title "While rechecking the CPU measurement acceptance criteria, I passed key…"
+    state verified
+    statement """
+        While rechecking the CPU measurement acceptance criteria, I passed key to knowledge.get as in knowledge.trace and hit AKR-C003. The read requires ref even for an unversioned key.
+        """
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    about "akr"
+    author "codex"
+    created_at 2026-12-27
 }
 
 record lege-ecosystem.papercut.while-recording-a-review-assessment-knowledge/1 : papercut {

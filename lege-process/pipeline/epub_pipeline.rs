@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
@@ -29,7 +29,7 @@ use crate::pipeline::runtime_limits::PipelineRuntimeLimits;
 use crate::pipeline::source::{PageSource, PdfPageSource, source_stage};
 use crate::progress::{ProcessingStatus, ProgressTracker};
 use crate::types::ContentCategory;
-use crate::{info_log, success_log, warn_log};
+use crate::{info_log, success_log};
 
 #[derive(Debug, Clone)]
 pub struct HocrPage {
@@ -117,65 +117,13 @@ pub async fn create_and_run_epub_pipeline(
     info_log!("[EPUB] Starting EPUB pipeline");
     crate::pipeline::reset_standard_dimensions();
 
-    let mut config = config;
     let source: Arc<dyn PageSource> =
         Arc::new(PdfPageSource::from_session(document, config.clone()));
 
     let inference_handle = if config.enable_layout_detection() {
         crate::pipeline::helper_functions::report_layout_model_loading(progress_tracker);
-        match crate::pipeline::inference::InferenceHandle::new(&config) {
-            Ok(handle) => Some(Arc::new(handle)),
-            Err(e) if crate::pipeline::inference::is_layout_software_adapter_error(e.as_ref()) => {
-                let msg = format!(
-                    "No usable hardware GPU found — wgpu fell back to a CPU/software adapter. \
-                     Layout detection has been disabled for this run. \
-                     Install or update your GPU driver to enable hardware acceleration."
-                );
-                warn_log!("[EPUB] {msg}");
-                progress_tracker.update(crate::progress::ProcessingStatus::PipelineMessage {
-                    stage: "GPU Warning".to_string(),
-                    message: msg,
-                });
-                let mut fallback = (*config).clone();
-                fallback.set_enable_layout_detection(false);
-                config = Arc::new(fallback);
-                None
-            }
-            Err(e) if crate::pipeline::inference::is_gpu_device_error(e.as_ref()) => {
-                let msg = format!(
-                    "GPU initialization failed ({}). Layout detection disabled; \
-                     processing will continue without it. \
-                     Check that your GPU driver supports Vulkan (Windows/Linux) or Metal (macOS).",
-                    e
-                );
-                warn_log!("[EPUB] {msg}");
-                progress_tracker.update(crate::progress::ProcessingStatus::PipelineMessage {
-                    stage: "GPU Warning".to_string(),
-                    message: msg,
-                });
-                let mut fallback = (*config).clone();
-                fallback.set_enable_layout_detection(false);
-                config = Arc::new(fallback);
-                None
-            }
-            Err(e) if !lege_gpu::vision::hardware_gpu_available() => {
-                let msg = format!(
-                    "No usable GPU found ({e}). Layout detection disabled; processing will \
-                     continue without it."
-                );
-                warn_log!("[EPUB] {msg}");
-                eprintln!("[EPUB] {msg}");
-                progress_tracker.update(crate::progress::ProcessingStatus::PipelineMessage {
-                    stage: "GPU Warning".to_string(),
-                    message: msg,
-                });
-                let mut fallback = (*config).clone();
-                fallback.set_enable_layout_detection(false);
-                config = Arc::new(fallback);
-                None
-            }
-            Err(e) => return Err(anyhow!("[EPUB] Failed to create InferenceHandle: {}", e)),
-        }
+        Some(Arc::new(crate::pipeline::inference::InferenceHandle::new(&config)
+            .context("EPUB layout initialization failed")?))
     } else {
         None
     };

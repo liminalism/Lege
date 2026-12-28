@@ -9,7 +9,7 @@ folder. In the GUI it is the **Flatten page** toggle beside Resolution; on the c
 - **Files:** the same weights at two static input shapes, because the graph's reshapes are baked
   for one token grid. `576x384` (`image` [1,3,576,384]) serves views taller than wide (a page);
   `384x576` serves views wider than tall (a spread, a landscape photo). 5.27M parameters, fp16
-  weights (lege-gpu widens them at load), 10.58 MB each. The fp32 twins exist only for
+  weights (lege-inference widens them at load), 10.58 MB each. The fp32 twins exist only for
   cross-checks in ONNX Runtime and are not shipped.
 - **Input:** float32 NCHW, RGB in [0, 1]; mean and standard deviation are folded into the first
   convolution. The view is resized with an antialiasing triangle filter
@@ -23,9 +23,9 @@ folder. In the GUI it is the **Flatten page** toggle beside Resolution; on the c
   `train/export_lege.py`). The mix includes Book3D (tagged MIT on Hugging Face; its authors'
   repository words it as for non-commercial research), kept in its own shard sets. The owner's
   ruling, 2026-11-14: not an issue, Lege is a free non-commercial program.
-- **Runtime:** `lege_gpu::vision::DewarpNet` keeps both graphs compiled; 13 ms per call warm on
+- **Runtime:** `lege_inference::vision::DewarpNet` keeps both graphs compiled; 13 ms per call warm on
   an RTX 4060 Laptop (Vulkan). There is no practical CPU path (fewer than three calls in five
-  minutes on lege-gpu's CPU executor), so without a hardware GPU the step switches itself off
+  minutes on lege-inference's CPU executor), so without a hardware GPU the step switches itself off
   and pages pass through. Embedded behind the `dewarp` feature (default); runtime assets
   `lege-dewarp-576x384.onnx` and `lege-dewarp-384x576.onnx` override the embedded files.
 - **The passes** (`lege-process/dewarp/mod.rs`, a port of the standalone tester): whole frame;

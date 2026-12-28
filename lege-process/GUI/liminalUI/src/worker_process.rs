@@ -644,11 +644,10 @@ pub fn spawn_lege_worker(
         anyhow::anyhow!("Failed to launch lege worker ({:?}): {}", cli_path, e)
     })?;
 
-    let allow_cpu = !std::env::var("WGPU_REQUIRE_REAL_GPU")
-        .is_ok_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
+    let allow_retry = cfg!(windows) && lege_ipc::gpu_startup::may_retry(cmd.get_args());
     monitor_worker(
         child,
-        (cfg!(windows) && allow_cpu).then_some(cmd),
+        allow_retry.then_some(cmd),
         gui_task_id,
         events_tx,
         log_tx,
@@ -702,7 +701,7 @@ fn read_worker_protocol(
 
 fn monitor_worker(
     mut child: std::process::Child,
-    mut cpu_retry: Option<std::process::Command>,
+    mut startup_command: Option<std::process::Command>,
     task_id: u64,
     events: flume::Sender<WorkerProgressUpdate>,
     log_tx: Option<flume::Sender<String>>,
@@ -715,6 +714,7 @@ fn monitor_worker(
         sender: stop_tx,
     };
     std::thread::spawn(move || {
+        let mut startup_retry = lege_ipc::gpu_startup::GpuStartupRetry::default();
         let outcome = loop {
             let attempt = wait_for_worker(
                 &mut child,
@@ -734,11 +734,12 @@ fn monitor_worker(
                     };
                 }
             };
-            if attempt.gpu_startup_crashed()
-                && let Some(mut cmd) = cpu_retry.take()
+            if matches!(attempt.protocol, Ok(WorkerProtocolState::GpuStartup))
+                && let Ok(exit) = &attempt.exit
+                && let Some(cmd) = &mut startup_command
                 && matches!(stop_rx.try_recv(), Err(flume::TryRecvError::Empty))
+                && let Some(message) = startup_retry.next(cmd, exit.code(), &attempt.startup)
             {
-                let message = "GPU startup crashed (0xc0000005). Retrying on CPU without GPU layout detection.";
                 append_worker_log(&format!("task {task_id}: {message}"));
                 append_run_log(&run_log, message);
                 let _ = events.send(WorkerProgressUpdate::Status {
@@ -749,7 +750,7 @@ fn monitor_worker(
                     },
                     metrics: None,
                 });
-                match cmd.env("LEGE_DISABLE_GPU", "1").spawn() {
+                match cmd.spawn() {
                     Ok(next) => {
                         child = next;
                         pid.store(child.id(), Ordering::Release);
@@ -758,7 +759,7 @@ fn monitor_worker(
                     Err(error) => {
                         break WorkerProgressUpdate::Error {
                             task_id,
-                            error: format!("{message} CPU worker failed to start: {error}"),
+                            error: format!("{message} Worker failed to restart: {error}"),
                             metrics: None,
                         };
                     }
@@ -779,6 +780,7 @@ struct WorkerExit {
     exit: std::io::Result<std::process::ExitStatus>,
     protocol: Result<WorkerProtocolState, String>,
     tail: String,
+    startup: lege_ipc::gpu_startup::StartupTrace,
 }
 
 fn wait_for_worker(
@@ -803,10 +805,12 @@ fn wait_for_worker(
     let stderr_run_log = run_log.to_owned();
     let stderr_thread = std::thread::spawn(move || {
         let mut tail = VecDeque::with_capacity(50);
+        let mut startup = lege_ipc::gpu_startup::StartupTrace::default();
         for line in BufReader::new(stderr)
             .lines()
             .map_while(std::result::Result::ok)
         {
+            startup.observe(&line);
             append_worker_log(&format!("task {task_id} stderr: {line}"));
             append_run_log(&stderr_run_log, &format!("stderr: {line}"));
             if tail.len() == 50 {
@@ -817,36 +821,24 @@ fn wait_for_worker(
                 let _ = tx.send(line);
             }
         }
-        tail
+        (tail, startup)
     });
     let exit = wait_for_child(child, stop_rx, None);
     let protocol = stdout_thread
         .join()
         .map_err(|_| "worker stdout reader panicked".to_string())
         .and_then(|result| result.map_err(|error| format!("worker stdout read failed: {error}")));
-    let tail = stderr_thread
-        .join()
-        .unwrap_or_default()
-        .into_iter()
-        .collect::<Vec<_>>()
-        .join("\n");
+    let (tail, startup) = stderr_thread.join().unwrap_or_default();
+    let tail = tail.into_iter().collect::<Vec<_>>().join("\n");
     Ok(WorkerExit {
         exit,
         protocol,
         tail,
+        startup,
     })
 }
 
 impl WorkerExit {
-    fn gpu_startup_crashed(&self) -> bool {
-        const ACCESS_VIOLATION: i32 = 0xc0000005u32 as i32;
-        matches!(self.protocol, Ok(WorkerProtocolState::GpuStartup))
-            && self
-                .exit
-                .as_ref()
-                .is_ok_and(|s| s.code() == Some(ACCESS_VIOLATION))
-    }
-
     fn outcome(self, task_id: u64) -> WorkerProgressUpdate {
         let tail = self.tail;
         match (self.exit, self.protocol) {
@@ -986,20 +978,37 @@ mod tests {
         use std::io::Write;
         let retry = std::env::var("LEGE_DISABLE_GPU").as_deref() == Ok("1");
         println!();
+        if retry {
+            assert_eq!(std::env::var("LEGE_GPU_STARTUP_RETRY").as_deref(), Ok("1"));
+        }
         if retry && case != "twice" {
             println!(r#"{{"type":"completed","task_id":0,"message":"CPU","metrics":null}}"#);
+            return;
+        }
+        if case == "other-adapter"
+            && std::env::var("LEGE_GPU_STARTUP_SKIP").as_deref() == Ok("fedcba0123456789-0")
+        {
+            assert!(!retry);
+            println!(r#"{{"type":"completed","task_id":0,"message":"GPU","metrics":null}}"#);
             return;
         }
         println!(
             r#"{{"type":"status","task_id":0,"status":{{"kind":"pipeline_message","stage":"gpu_device_startup","message":"starting"}},"metrics":null}}"#
         );
         eprintln!("wgpu: found 1 adapter(s)");
+        eprintln!("{}", lege_ipc::gpu_startup::STARTING);
+        if case == "other-adapter" {
+            eprintln!("LEGE_GPU_STARTUP_ADAPTER fedcba0123456789-0");
+        }
         if case == "late" {
             println!(
                 r#"{{"type":"status","task_id":0,"status":{{"kind":"initializing"}},"metrics":null}}"#
             );
         }
         std::io::stdout().flush().unwrap();
+        if case == "cancel" {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
         std::process::exit(if case == "ordinary" {
             1
         } else {
@@ -1009,12 +1018,15 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn gpu_startup_retries_only_a_pre_document_access_violation_once() {
-        for (case, retry, success) in [
-            ("early", true, true),
-            ("late", false, false),
-            ("ordinary", false, false),
-            ("twice", true, false),
+    fn gpu_startup_contains_only_pre_document_access_violations() {
+        for (case, retries, completed) in [
+            ("early", 2, Some("CPU")),
+            ("other-adapter", 2, Some("GPU")),
+            ("late", 0, None),
+            ("ordinary", 0, None),
+            ("twice", 2, None),
+            ("strict", 0, None),
+            ("cancel", 0, None),
         ] {
             let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
             cmd.args([
@@ -1024,6 +1036,8 @@ mod tests {
             ])
             .env("LEGE_TEST_GPU_WORKER", case)
             .env_remove("LEGE_DISABLE_GPU")
+            .env_remove("LEGE_GPU_STARTUP_PLAIN")
+            .env_remove("LEGE_GPU_STARTUP_SKIP")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -1031,7 +1045,15 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let log = directory.path().join("run.log");
             let (tx, rx) = flume::unbounded();
-            let _handle = monitor_worker(child, Some(cmd), 41, tx, None, log.clone()).unwrap();
+            let mut handle = monitor_worker(
+                child,
+                (case != "strict").then_some(cmd),
+                41,
+                tx,
+                None,
+                log.clone(),
+            )
+            .unwrap();
             let mut warnings = 0;
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
@@ -1039,17 +1061,21 @@ mod tests {
                         status: WorkerProcessingStatus::PipelineMessage { stage, .. },
                         ..
                     } if stage == "GPU Warning" => warnings += 1,
+                    WorkerProgressUpdate::Status {
+                        status: WorkerProcessingStatus::PipelineMessage { stage, .. },
+                        ..
+                    } if case == "cancel" && stage == lege_ipc::GPU_STARTUP_STAGE => handle.kill(),
                     WorkerProgressUpdate::Status { .. } => {}
                     WorkerProgressUpdate::Completed {
                         task_id: 41,
                         message,
                         ..
-                    } if message == "CPU" && success => break,
-                    WorkerProgressUpdate::Error { task_id: 41, .. } if !success => break,
+                    } if Some(message.as_str()) == completed => break,
+                    WorkerProgressUpdate::Error { task_id: 41, .. } if completed.is_none() => break,
                     other => panic!("{case}: {other:?}"),
                 }
             }
-            assert_eq!(warnings, usize::from(retry), "{case}");
+            assert_eq!(warnings, retries, "{case}");
             assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).is_err());
             assert!(
                 std::fs::read_to_string(log)

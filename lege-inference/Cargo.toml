@@ -1,0 +1,64 @@
+[package]
+name = "lege-inference"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+description = "Native CPU inference and GPU compute backends for Lege"
+
+[lib]
+name = "lege_inference"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+async-lock = "3.4.2"
+bytemuck = { workspace = true }
+log = { workspace = true }
+memmap2 = "0.9"
+once_cell = { workspace = true }
+thiserror = { workspace = true }
+image = { workspace = true }
+rayon = { workspace = true }
+pollster = "1.0.1"
+winit = { workspace = true, optional = true }
+
+# Vulkan only on Windows and Linux (decision 2026-11-08): it was as fast as or
+# faster than Direct3D 12 on every Lege workload measured, and it is the only
+# backend through which wgpu reaches tensor cores (cooperative matrices). DX12,
+# and with it the static DXC shader compiler and its ATL build requirement, is
+# gone.
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+wgpu = { version = "30.0.0", default-features = false, features = ["std", "wgsl", "vulkan"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30.0.0", default-features = false, features = ["std", "wgsl", "metal"] }
+
+# Android. Not feature-gated: without this section the crate has no `wgpu`
+# dependency at all on Android and cannot compile, since 15 modules reference
+# `wgpu::` unconditionally. A target section that does not match is never
+# resolved, so this is inert on desktop.
+#
+# Vulkan only — no `gl`. See `src/android.rs` for why GLES is not viable here.
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu = { version = "30.0.0", default-features = false, features = ["std", "wgsl", "vulkan"] }
+
+[[example]]
+name = "layout_compare"
+required-features = ["layout-detection"]
+
+[[example]]
+name = "inference_stress"
+required-features = ["layout-detection"]
+
+[features]
+default = []
+# Android platform support. Gates `src/android.rs` and the Android backend
+# policy; building for Android without it is a hard error (see `src/lib.rs`).
+android = []
+layout-detection = []
+presentation = ["dep:winit"]
+debug-logging = []
+debug-layers = []
+
+[lints.clippy]
+cognitive_complexity = "warn"

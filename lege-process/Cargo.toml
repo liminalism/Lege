@@ -48,7 +48,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 fast_image_resize = { version = "6.0.0" }
 bytemuck = { workspace = true }
-lege-gpu = { path = "../lege-gpu" }
+lege-inference = { path = "../lege-inference" }
 lege-ocr = { path = "../lege-ocr", optional = true }
 lege-ipc = { path = "lege-ipc" }
 lege-pdf-write = { path = "../lege-pdf/write" }
@@ -127,14 +127,14 @@ gui = ["dep:lege-gui-liminalui"]
 # Android without it is a hard error (see `core/lib.rs`).
 android = [
     "dep:android_logger",
-    "lege-gpu/android",
+    "lege-inference/android",
     # `?/` so enabling `android` does not itself pull in the optional OCR
     # crate — it only forwards when an OCR feature already enabled it.
     "lege-ocr?/android",
 ]
-debug-logging = ["lege-gpu/debug-logging", "lege-gui-liminalui?/debug-logging"]
+debug-logging = ["lege-inference/debug-logging", "lege-gui-liminalui?/debug-logging"]
 jp2-lam = ["dep:jp2lam"]
-layout-detection = ["lege-gpu/layout-detection"]
+layout-detection = ["lege-inference/layout-detection"]
 # Embed the page-flattening model ("Flatten page", `--flatten`): two files,
 # 21 MB together. Without it the model is read from runtime assets, and
 # flattening is skipped when there are none.

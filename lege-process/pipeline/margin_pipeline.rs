@@ -201,8 +201,7 @@ fn build_margin_analysis_future(
                     .unwrap_or_else(|_| analysis_image.clone());
                 handle
                     .detect(page_index, Arc::new(inference_image))
-                    .await
-                    .unwrap_or_default()
+                    .await?
             } else {
                 Vec::new()
             }

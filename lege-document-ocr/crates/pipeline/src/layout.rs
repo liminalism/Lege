@@ -114,7 +114,7 @@ impl LayoutStats {
 }
 
 pub struct LayoutEngine {
-    detector: Mutex<lege_gpu::vision::LayoutDetector>,
+    detector: Mutex<lege_inference::vision::LayoutDetector>,
 }
 
 impl std::fmt::Debug for LayoutEngine {
@@ -125,9 +125,9 @@ impl std::fmt::Debug for LayoutEngine {
 
 impl LayoutEngine {
     pub fn embedded() -> anyhow::Result<Self> {
-        let detector = lege_gpu::vision::LayoutDetector::from_model_bytes(
+        let detector = lege_inference::vision::LayoutDetector::from_model_bytes(
             EMBEDDED_LAYOUT_MODEL,
-            lege_gpu::vision::LayoutConfig::default(),
+            lege_inference::vision::LayoutConfig::default(),
         )?;
         Ok(Self {
             detector: Mutex::new(detector),
@@ -136,9 +136,9 @@ impl LayoutEngine {
 
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let detector = lege_gpu::vision::LayoutDetector::from_model_bytes(
+        let detector = lege_inference::vision::LayoutDetector::from_model_bytes(
             &bytes,
-            lege_gpu::vision::LayoutConfig::default(),
+            lege_inference::vision::LayoutConfig::default(),
         )?;
         Ok(Self {
             detector: Mutex::new(detector),

@@ -4,6 +4,7 @@ use tokio::sync::Semaphore;
 
 use crate::encoding::Jbig2Mode;
 use crate::engine::Detection;
+use crate::info_log;
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     feature = "tesseract-ocr",
@@ -13,7 +14,6 @@ use crate::ocr::check_tesseract_availability;
 use crate::pagerender::NativeTextWord;
 use crate::pipeline::config::PipelineConfig;
 use crate::types::CoverFormat;
-use crate::{info_log, warn_log};
 
 static ENCODE_SEMAPHORE: std::sync::OnceLock<std::sync::Mutex<std::sync::Arc<Semaphore>>> =
     std::sync::OnceLock::new();
@@ -35,110 +35,49 @@ pub fn get_encode_semaphore() -> Option<std::sync::Arc<Semaphore>> {
 pub(crate) fn report_layout_model_loading(progress: &crate::progress::ProgressTracker) {
     progress.update(crate::progress::ProcessingStatus::PipelineMessage {
         stage: "Initializing".to_string(),
-        message: "Loading the layout model onto the GPU...".to_string(),
+        message: "Loading the layout model...".to_string(),
     });
 }
 
-pub(crate) fn report_cpu_binarization_fallback(
+fn report_binarization(
     config: &PipelineConfig,
     progress: &crate::progress::ProgressTracker,
     pipeline_label: &str,
-) {
-    if config.binarization().force_cpu
-        || config.binarization().fast
-        || crate::color::binarizes_on_gpu()
-    {
-        return;
+) -> Result<()> {
+    if config.binarization().force_cpu || config.binarization().fast {
+        return Ok(());
     }
-    let message = concat!(
-        "No usable GPU found: text is binarized on the CPU with the adaptive fallback ",
-        "instead of the binarizer model. Install or update your GPU driver to use the model."
-    )
-    .to_string();
-    // stderr, so a plain CLI run shows it and --gui-worker stdout stays JSON.
+    let message = crate::color::binarization::best_provider()?;
     eprintln!("[{pipeline_label}] {message}");
     progress.update(crate::progress::ProcessingStatus::PipelineMessage {
-        stage: "CPU binarization fallback".to_string(),
-        message,
+        stage: "Binarization".to_string(),
+        message: message.to_owned(),
     });
-}
-
-fn report_layout_switched_off(progress: &crate::progress::ProgressTracker) {
-    progress.set_feature_flags(false);
-    if progress.current_metrics().mode == crate::progress::ProgressMode::Layout {
-        progress.set_mode_enum(crate::progress::ProgressMode::NoLayout);
-    }
+    Ok(())
 }
 
 pub(crate) fn initialize_inference_or_fallback(
-    mut config: Arc<PipelineConfig>,
+    config: Arc<PipelineConfig>,
     progress: &crate::progress::ProgressTracker,
     pipeline_label: &str,
 ) -> Result<(
     Arc<PipelineConfig>,
     Option<Arc<crate::pipeline::inference::InferenceHandle>>,
 )> {
-    report_cpu_binarization_fallback(&config, progress, pipeline_label);
+    report_binarization(&config, progress, pipeline_label)?;
     if !config.enable_layout_detection() {
         return Ok((config, None));
     }
 
     report_layout_model_loading(progress);
-    match crate::pipeline::inference::InferenceHandle::new(&config) {
-        Ok(handle) => Ok((config, Some(Arc::new(handle)))),
-        Err(error)
-            if crate::pipeline::inference::is_layout_software_adapter_error(error.as_ref()) =>
-        {
-            let message = "No usable hardware GPU found — wgpu fell back to a CPU/software \
-                           adapter. Layout detection has been disabled for this run. Install or \
-                           update your GPU driver to enable hardware acceleration."
-                .to_string();
-            warn_log!("[{}] {}", pipeline_label, message);
-            progress.update(crate::progress::ProcessingStatus::PipelineMessage {
-                stage: "GPU Warning".to_string(),
-                message,
-            });
-            Arc::make_mut(&mut config).set_enable_layout_detection(false);
-            report_layout_switched_off(progress);
-            Ok((config, None))
-        }
-        Err(error) if crate::pipeline::inference::is_gpu_device_error(error.as_ref()) => {
-            let message = format!(
-                "GPU initialization failed ({}). Layout detection disabled; processing will \
-                 continue without it. Check that your GPU driver supports Vulkan (Windows/Linux) or \
-                 Metal (macOS).",
-                error
-            );
-            warn_log!("[{}] {}", pipeline_label, message);
-            progress.update(crate::progress::ProcessingStatus::PipelineMessage {
-                stage: "GPU Warning".to_string(),
-                message,
-            });
-            Arc::make_mut(&mut config).set_enable_layout_detection(false);
-            report_layout_switched_off(progress);
-            Ok((config, None))
-        }
-        Err(error) if !lege_gpu::vision::hardware_gpu_available() => {
-            let message = format!(
-                "No usable GPU found ({error}). Layout detection disabled; processing will \
-                 continue without it."
-            );
-            warn_log!("[{}] {}", pipeline_label, message);
-            eprintln!("[{pipeline_label}] {message}");
-            progress.update(crate::progress::ProcessingStatus::PipelineMessage {
-                stage: "GPU Warning".to_string(),
-                message,
-            });
-            Arc::make_mut(&mut config).set_enable_layout_detection(false);
-            report_layout_switched_off(progress);
-            Ok((config, None))
-        }
-        Err(error) => Err(anyhow!(
-            "[{}] Failed to create InferenceHandle: {}",
-            pipeline_label,
-            error
-        )),
-    }
+    let handle = crate::pipeline::inference::InferenceHandle::new(&config)
+        .with_context(|| format!("[{pipeline_label}] failed to create layout inference session"))?;
+    let selection = lege_inference::vision::InferenceJob::process()?.selection()?;
+    progress.update(crate::progress::ProcessingStatus::PipelineMessage {
+        stage: "Layout".to_string(),
+        message: format!("Layout detection on {}", selection.provider.name()),
+    });
+    Ok((config, Some(Arc::new(handle))))
 }
 
 pub(crate) fn jp2_quality(high_quality: bool) -> u8 {

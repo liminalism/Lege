@@ -4,7 +4,7 @@ use fast_image_resize::{
     images::Image as FirImage,
 };
 use image::{GrayImage, RgbImage};
-use lege_gpu::resize::wgpu::{
+use lege_inference::resize::wgpu::{
     FilterType as WgpuFilterType, ResizeParameters as WgpuResizeParameters, WgpuResizer,
 };
 use log::warn;
@@ -201,6 +201,9 @@ fn bell_filter_type() -> FirFilterType {
 
 // A failed build leaves the cell empty so a later call retries (no stable get_or_try_init).
 fn wgpu_resizer_pool() -> Result<&'static WgpuResizerPool, ResizeError> {
+    if !lege_inference::vision::hardware_gpu_available() {
+        return Err(ResizeError::BackendError("hardware resize unavailable".into()));
+    }
     if let Some(pool) = WGPU_RESIZER_POOL.get() {
         return Ok(pool);
     }

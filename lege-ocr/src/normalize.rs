@@ -1,6 +1,6 @@
 use anyhow::Result;
 use image::{GrayImage, Luma, RgbImage};
-use lege_gpu::binarization::{AdaptiveBinarizeGpuConstants, BinarizationMode, BinarizationParams};
+use lege_inference::binarization::{AdaptiveBinarizeGpuConstants, BinarizationMode, BinarizationParams};
 
 // Output: 0 = ink, 255 = background. Input may be grayscale (JPEG text output), so it is normalized.
 pub fn build_analysis_binary(source: &[u8], image: &RgbImage) -> Vec<u8> {
@@ -84,7 +84,7 @@ pub fn extract_gray_crop(image: &RgbImage, bbox: [u32; 4]) -> Result<(GrayImage,
 
 pub fn binarize_gray_region(gray: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let params = sauvola_params(width, height);
-    lege_gpu::binarization::try_binarize_gray(gray, &params)
+    lege_inference::binarization::try_binarize_gray(gray, &params)
 }
 
 pub fn binarize_gray_region_with_fallback(gray: &[u8], width: u32, height: u32) -> Vec<u8> {
@@ -223,7 +223,7 @@ fn sauvola_params(width: u32, height: u32) -> BinarizationParams {
         height,
         mode: BinarizationMode::Adaptive,
         invert_output: false,
-        k_factor: lege_gpu::binarization::DEFAULT_K_FACTOR,
+        k_factor: lege_inference::binarization::DEFAULT_K_FACTOR,
         threshold_scale: 1.0,
         fixed_threshold: 128,
         adaptive: AdaptiveBinarizeGpuConstants {

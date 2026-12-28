@@ -23,7 +23,7 @@ image = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rayon = { workspace = true }
-lege-gpu = { path = "../lege-gpu", features = ["layout-detection"] }
+lege-inference = { path = "../lege-inference", features = ["layout-detection"] }
 # Serves the `lege-ocr-debug` binary only — nothing under `src/` outside
 # `src/bin/` touches it. Optional because `[[bin]] required-features` does not
 # gate dependency resolution: left unconditional it entered the dependency
@@ -58,7 +58,7 @@ default = []
 # The standalone `lege-ocr-debug` binary and its logging dependency.
 debug-bin = ["dep:env_logger"]
 # Android platform support: routes `default_engine()` to the embedded PP-OCR
-# backend, which is pure Rust on lege-gpu and needs no system OCR service.
+# backend, which is pure Rust on lege-inference and needs no system OCR service.
 android = []
 tesseract-ocr = ["dep:tesseract"]
 paddle-ocr = []

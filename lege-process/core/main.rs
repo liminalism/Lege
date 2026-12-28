@@ -161,7 +161,10 @@ fn should_pause_before_exit(gui_worker: bool, probe_json: bool, pause_on_exit: b
 
         windows_console_process_count()
             // Only Lege on this console: Windows made a temporary one (double-clicked) that vanishes on exit.
-            .map(|count| count <= 1)
+            .map(|count| {
+                let supervisor = std::env::var_os(lege_ipc::gpu_startup::CHILD_ENV).is_some();
+                count <= 1 + u32::from(supervisor)
+            })
             .unwrap_or(false)
     }
 }
@@ -333,8 +336,18 @@ fn fmt4(
         .replacen("{}", &d.to_string(), 1)
 }
 
-fn hardware_acceleration_status() -> (bool, String) {
-    (true, "WGPU (Vulkan/Metal)".to_string())
+fn configure_inference(args: &[String]) -> Result<&'static lege_inference::vision::InferenceJob> {
+    use lege_inference::vision::{InferenceJob, Policy};
+    let policy = match (
+        args.iter().any(|a| a == "--cpu"),
+        args.iter().any(|a| a == "--strict-gpu"),
+    ) {
+        (true, true) => return Err(anyhow!("--cpu conflicts with --strict-gpu")),
+        (true, false) => Policy::Cpu,
+        (false, true) => Policy::Gpu,
+        _ => Policy::Auto,
+    };
+    InferenceJob::configure_process(policy)
 }
 
 #[derive(Default)]
@@ -884,6 +897,7 @@ fn extract_cli_options(args: Vec<String>) -> Result<(Vec<String>, CliOptions)> {
                 opts.flatten = true;
                 i += 2;
             }
+            "--cpu" | "--strict-gpu" => i += 1,
             "--fast-resize" => {
                 opts.fast_resize = true;
                 i += 1;
@@ -1209,8 +1223,6 @@ fn main() -> Result<()> {
 }
 
 fn run_main() -> Result<()> {
-    lege::configure_runtime_env();
-
     #[cfg(target_os = "windows")]
     {
         if let Err(e) = lege::windows_dirs::ensure_directories() {
@@ -1273,11 +1285,6 @@ fn run_main() -> Result<()> {
         return Ok(());
     }
 
-    if args.iter().any(|a| a == "--status") {
-        show_system_status()?;
-        return Ok(());
-    }
-
     if args
         .iter()
         .any(|a| a == "--targets" || a == "--list-targets")
@@ -1314,22 +1321,67 @@ fn run_main() -> Result<()> {
         return Ok(());
     }
 
+    #[cfg(windows)]
+    if std::env::var_os(lege_ipc::gpu_startup::CHILD_ENV).is_none()
+        && !args
+            .iter()
+            .any(|a| a == "--gui-worker" || a == "--probe-json")
+        && lege_ipc::gpu_startup::may_retry(args.iter().skip(1).map(std::ffi::OsStr::new))
+    {
+        let status =
+            lege_ipc::gpu_startup::supervise(&args[1..], lege::progress::termination_requested)?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    lege::configure_runtime_env();
+    let job = configure_inference(&args)?;
+    let show_status = args.iter().any(|a| a == "--status");
     let (args, mut cli_opts) = extract_cli_options(args)?;
     if cli_opts.debug_runtime_stats && !lege::runtime_stats::enabled() {
         lege::runtime_stats::enable();
     }
 
-    if cli_opts.gui_worker {
+    if !cli_opts.probe_json {
         #[cfg(windows)]
-        if !cli_opts.probe_json && std::env::var("LEGE_DISABLE_GPU").as_deref() != Ok("1") {
-            // A native driver fault can kill the process. Only this window is safe to replay.
+        if cli_opts.gui_worker && job.policy() != lege_inference::vision::Policy::Cpu {
             emit_worker_status_json(lege::progress::ProcessingStatus::PipelineMessage {
                 stage: lege_ipc::GPU_STARTUP_STAGE.to_owned(),
                 message: "Initializing GPU...".to_owned(),
             });
-            let _ = lege_gpu::vision::hardware_gpu_available();
         }
-        emit_worker_status_json(lege::progress::ProcessingStatus::Initializing);
+        #[cfg(windows)]
+        if job.policy() != lege_inference::vision::Policy::Cpu {
+            eprintln!("{}", lege_ipc::gpu_startup::STARTING);
+        }
+        let selected = job.selection();
+        #[cfg(windows)]
+        if job.policy() != lege_inference::vision::Policy::Cpu {
+            eprintln!("{}", lege_ipc::gpu_startup::FINISHED);
+        }
+        if cli_opts.gui_worker {
+            emit_worker_status_json(lege::progress::ProcessingStatus::Initializing);
+        }
+        let selected = selected?;
+        let provider = selected.provider.name();
+        let reason = selected.fallback.as_ref().map(ToString::to_string);
+        eprintln!(
+            "inference stage=startup requested={:?} provider={:?} probes={} reason={reason:?}",
+            selected.requested,
+            selected.provider,
+            job.probe_count()
+        );
+        if cli_opts.gui_worker {
+            emit_worker_status_json(lege::progress::ProcessingStatus::PipelineMessage {
+                stage: "Inference".to_owned(),
+                message: match reason {
+                    Some(reason) => format!("Using {provider}. {reason}"),
+                    None => format!("Using {provider}."),
+                },
+            });
+        }
+    }
+
+    if show_status {
+        return show_system_status();
     }
 
     if cli_opts.probe_json {
@@ -3511,6 +3563,17 @@ mod cli_parser_tests {
     }
 
     #[test]
+    fn inference_flags_are_consumed_without_changing_layout_or_best() {
+        for flag in ["--cpu", "--strict-gpu"] {
+            let (rest, options) =
+                extract_cli_options(vec!["lege".into(), flag.into(), "scan.pdf".into()]).unwrap();
+            assert_eq!(rest, ["lege", "scan.pdf"]);
+            assert!(!options.no_layout);
+            assert!(options.binarization.is_none());
+        }
+    }
+
+    #[test]
     fn heavy_flag_selects_onnx_sauvola() {
         let (rest, opts) =
             extract_cli_options(vec!["lege".into(), "scan.jpg".into(), "--heavy".into()])
@@ -4513,7 +4576,12 @@ fn show_system_status() -> Result<()> {
             .replace("{}", &format!("{}", sys.cpus().len()))
     );
 
-    let (accel_enabled, accel_detail) = hardware_acceleration_status();
+    let selected = lege_inference::vision::InferenceJob::process()?.selection()?;
+    let accel_enabled = selected.provider == lege_inference::vision::Provider::Wgpu;
+    let mut accel_detail = selected.provider.name().to_owned();
+    if let Some(reason) = selected.fallback {
+        accel_detail.push_str(&format!(" ({reason})"));
+    }
     let accel_text = if accel_enabled {
         fmt1(
             &CLI_TEXT.main.system_hardware_acceleration_enabled,

@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use exprim::render_api::{
     HostPage, OutputFormat, PostprocessCapabilities, PostprocessOperations, RenderedPage,
 };
-use lege_gpu::compute::{AdapterInfo, SharedGpuContext, wgpu};
+use lege_inference::compute::{AdapterInfo, SharedGpuContext, wgpu};
 use wgpu::util::DeviceExt;
 
 use exprim::postprocess::{

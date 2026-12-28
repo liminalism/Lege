@@ -469,7 +469,7 @@ record lege-ecosystem.evidence.b14-group-speed-ab-20261108/1 : evidence {
 
 record lege-ecosystem.evidence.best-fast-binarizers-and-drag-out-20261114/1 : evidence {
     title "Best/Fast binarizers on the restored kernels, and drag-out with copy, move and shortcut: suites pass, Fast is about twice as fast"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:1c97cfa12404e888dc0aa49090a784a07320db99
@@ -477,6 +477,22 @@ record lege-ecosystem.evidence.best-fast-binarizers-and-drag-out-20261114/1 : ev
     summary """
         Uncommitted working tree on the observed commit, RTX 4060 Laptop. Suites: lege lib 383 (1 ignored), lege bin 24, GUI 90 (5 ignored), lege-gpu 87 (1 ignored, the kernel tests are back), lege-ocr 70, lege-ipc 2; GPU-gated binarization tests 13 pass (Fast on the kernels agrees with the CPU algorithm within 1 % of pixels; tiles equal the whole-page mask). 120 pages at 1200 px, no OCR: Best 14.2 s, Fast 7.8 s, Fast forced to the CPU 8.6 s; 10 pages at 3000 px with Fast 2.7 s; a best-OCR run and a Fast run with every adapter skipped complete. GUI: the Text row is Best | Fast | Grayscale (click test); a drag out of the window now offers copy, shortcut and move (move withheld for inputs while a batch runs), and files that were moved away leave the queue and the tiles (unit test with real files). The drag itself was not exercised by hand: it needs a real pointer drag onto Explorer.
         """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.best-fast-binarizers-and-drag-out-20261114/2 : evidence {
+    title "Best/Fast binarizers on the restored kernels, and drag-out with copy, move and shortcut: suites pass, Fast is about twice as fast"
+    state verified
+    result pass
+    method observation
+    observed_at git:1c97cfa12404e888dc0aa49090a784a07320db99
+    command """
+        cargo test -p lege --lib; -p lege --bin lege; -p lege-gui-liminalui; -p lege-gpu --lib; -p lege-ocr; -p lege-ipc; LEGE_RUN_GPU_TESTS=1 cargo test -p lege --lib color::binarization; lege <book> 20-139 --no-ocr --binarization best|fast; the same with LEGE_FORCE_CPU_BINARIZATION=1; lege <book> 20-29 3000 --binarization fast; lege <book> 20-25 --ocr-mode best
+        """
+    summary """
+        Uncommitted working tree on the observed commit, RTX 4060 Laptop. Suites: lege lib 383 (1 ignored), lege bin 24, GUI 90 (5 ignored), lege-gpu 87 (1 ignored, the kernel tests are back), lege-ocr 70, lege-ipc 2; GPU-gated binarization tests 13 pass (Fast on the kernels agrees with the CPU algorithm within 1 % of pixels; tiles equal the whole-page mask). 120 pages at 1200 px, no OCR: Best 14.2 s, Fast 7.8 s, Fast forced to the CPU 8.6 s; 10 pages at 3000 px with Fast 2.7 s; a best-OCR run and a Fast run with every adapter skipped complete. GUI: the Text row is Best | Fast | Grayscale (click test); a drag out of the window now offers copy, shortcut and move (move withheld for inputs while a batch runs), and files that were moved away leave the queue and the tiles (unit test with real files). The drag itself was not exercised by hand: it needs a real pointer drag onto Explorer.
+        """
+    supersedes [ @lege-ecosystem.evidence.best-fast-binarizers-and-drag-out-20261114/1 ]
     author "dk"
 }
 
@@ -494,7 +510,7 @@ record lege-ecosystem.evidence.binarizer-model-vs-adaptive-on-20-books-20261114/
 
 record lege-ecosystem.evidence.binarizer-tiles-large-pages-20261114/1 : evidence {
     title "Pages over 1.6 MP are binarized in grid-aligned tiles: identical to the whole-page mask, and the jobs that panicked complete"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:1c97cfa12404e888dc0aa49090a784a07320db99
@@ -502,6 +518,22 @@ record lege-ecosystem.evidence.binarizer-tiles-large-pages-20261114/1 : evidence
     summary """
         Uncommitted working tree on the observed commit, RTX 4060 Laptop. Before: any page over about 2.9 MP (target height 2100 and up, every bilevel truetyping page at its 2400 px working height, the cover of a grayscale+truetyping run, crop-margins on a large-format page) died on a wgpu validation error, which is a panic and so never reached the CPU fallback. After: 1024 px tiles with a 128 px discarded border, origins on multiples of 64. The tiled mask of an 1100x900 test page equals the whole-page mask in every pixel (with tile origins off the model's stride-8 grid 0.3 to 1 % of pixels flipped at stroke edges). All six reproductions complete; 10 pages at 3000 px take 12 s and at 4500 px 24 s (adaptive CPU: 4 s at 3000). At 1200 px, 60 pages take 11 s with the model and 5 s on the CPU fallback.
         """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.binarizer-tiles-large-pages-20261114/2 : evidence {
+    title "Pages over 1.6 MP are binarized in grid-aligned tiles: identical to the whole-page mask, and the jobs that panicked complete"
+    state verified
+    result pass
+    method observation
+    observed_at git:1c97cfa12404e888dc0aa49090a784a07320db99
+    command """
+        LEGE_RUN_GPU_TESTS=1 cargo test -p lege --lib color::binarization; lege <book> 20-29 3000|4500; lege <book> 1-1 --grayscale --truetyping; lege <book> 2-4 --truetyping --binarization model; lege <book> 27-27 2100|2400; lege <large-format book> 18-18 --crop-margins
+        """
+    summary """
+        Uncommitted working tree on the observed commit, RTX 4060 Laptop. Before: any page over about 2.9 MP (target height 2100 and up, every bilevel truetyping page at its 2400 px working height, the cover of a grayscale+truetyping run, crop-margins on a large-format page) died on a wgpu validation error, which is a panic and so never reached the CPU fallback. After: 1024 px tiles with a 128 px discarded border, origins on multiples of 64. The tiled mask of an 1100x900 test page equals the whole-page mask in every pixel (with tile origins off the model's stride-8 grid 0.3 to 1 % of pixels flipped at stroke edges). All six reproductions complete; 10 pages at 3000 px take 12 s and at 4500 px 24 s (adaptive CPU: 4 s at 3000). At 1200 px, 60 pages take 11 s with the model and 5 s on the CPU fallback.
+        """
+    supersedes [ @lege-ecosystem.evidence.binarizer-tiles-large-pages-20261114/1 ]
     author "dk"
 }
 
@@ -529,6 +561,630 @@ record lege-ecosystem.evidence.context-menu-watch-msvc-integration-20261104/1 : 
     artifact "tools/context-menu-watch/validation/msvc-integration-20261104.txt"
     summary """
         MSVC x64 C++17 /W4 /WX build produced a standalone executable; 23 integration checks passed, including registry notification detection, new/changed comparison, cancelled/invalid/stale selection refusal, backup failure refusal, confirmed HKCU deletion, exact reg.exe restoration of nested Unicode/type-rich data, reinstallation detection, wider scans, and corrupt baseline rejection. Documentation was reviewed for commands, elevation, baseline/backup locations, and registry-only coverage limits.
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-activation-colab/1 : evidence {
+    title "Two fresh high-memory Colab VMs, locked release inference workspace, unchanged…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Two fresh high-memory Colab VMs, locked release inference workspace, unchanged graph inputs. AMD EPYC passed 32 comparisons and Intel Xeon passed 584 stress calls, zero probes and stable post-warmup RSS. Over the last optimized build, OCR detection was 1.34x/1.30x faster and DocLayout 1.39x/1.33x faster. DocLayout peak fell about 25 percent on both. Detector peak rose 7.2 MiB once and fell 3.6 MiB on replication. TileNet was slower on AMD and slightly faster on Intel. Four-thread isolated tract retained 1.38–1.96x latency advantage across these four widened graphs.
+        Capture ".agent/scratch/inference-cpu/pass4-colab.json": 23909 bytes; sha256:606e12410ab0b5e804ad84470bc18012dddac06b8b3f9ea656bfb114db303d2c (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-activation-exports/1 : evidence {
+    title "After detector optimization all 15 Windows export checks passed, including…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        After detector optimization all 15 Windows export checks passed, including strict, conflict and budget controls. CPU reproduced all 20 frozen layout detections. Reopened PDFs, separate Preserve mask bytes and decoded backgrounds, OCR text, DjVu rasters and EPUB checks passed. Hardware export on RTX 4060 preserved the earlier layout plan. This run does not resolve GPU latency variability or the previously observed held-out ORT confidence drift.
+        Capture ".agent/scratch/inference-cpu/pass4-exports.json": 1667 bytes; sha256:99a72eba9ee1e7cd382722352c44f94fac4ce6b3ffb3f17a912faca4b4047b00 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-activation-pages/1 : evidence {
+    title "Windows release, 14 threads, 768 MiB, both builds allowed two active sessions.…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows release, 14 threads, 768 MiB, both builds allowed two active sessions. All 144 pages across 18 jobs reopened identically. Fast median over four eight-page jobs was 27.51 previous and 34.43 current pages/minute, maximum current 40.80. First and repeat Fast batches both favoured the candidate. Two Best jobs gave 27.09 and 28.29 for the candidate but 9.00 and 31.13 for the previous build. Other CPU load varied, so Best throughput gain remains inconclusive. Layout and JBIG2 on, OCR off, same two illustrated pages repeated four times.
+        Capture ".agent/scratch/inference-cpu/pass4-all-pages.json": 10235 bytes; sha256:7ceb0f1c1cd060c4e8e7434e85e73f928f655c3b5629b0e49ff6f1b613f82bf9 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-activation-windows/1 : evidence {
+    title "Windows locked builds and 193 selected tests passed. The new planner executed…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows locked builds and 193 selected tests passed. The new planner executed 94 HardSwish chains per DocLayout run and 13 GELU chains per OCR graph. All 16 outputs matched frozen bytes. Single-thread median ratios over the preceding optimized native build were 1.19x DocLayout, 1.24x OCR detection, 1.16x recognition. First 14-thread detector ratio 0.83x under concurrent builds. A 24-pair repeat gave 1.47x DocLayout, 1.43x detector, 1.40x recognizer and lower p95 for each. DocLayout peak fell from 119 to 81 MiB on that repeat.
+        Capture ".agent/scratch/inference-cpu/pass4-windows.json": 29369 bytes; sha256:bd4843471ce566c6dc318fb065b099407ac169ebad5a7892ec2df54e6cca08e8 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-colab-correctness/1 : evidence {
+    title "On the high-memory EPYC VM all 32 optimized cases matched the separately built…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        On the high-memory EPYC VM all 32 optimized cases matched the separately built original CPU exactly. Zero mask flips. All independent ORT gates passed on the two synthetic inputs for each of eight graphs, one and four threads. Seven Rust and three controller tests also passed. The projected workspace used dependency checksums from the original lock. The two optimized sessions had distinct boot IDs, the same source overlay and valid local checksums. No active Colab sessions remained.
+        Capture ".agent/scratch/inference-cpu/optimized-correctness/run.log": 46951 bytes; sha256:ba9479c33735ea69f5dc5a639c9eecaaabb99d94d3a2c052eca7f25f25339bed (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-colab-stress/1 : evidence {
+    title "On a separate high-memory Xeon VM all eight ordered chunks of 73 synthetic…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        On a separate high-memory Xeon VM all eight ordered chunks of 73 synthetic calls completed, zero probes. Sampled RSS was 360564 KiB at the end under a 768 MiB per-graph budget. A 1 MiB limit returned the typed budget error. Cancellation, invalid inputs, a blank page, retained picture and caption, both dewarp orientations, and mixed recognition widths ran before the loop. This measures sampled RSS, not continuous peak or aggregate cache occupancy.
+        Capture ".agent/scratch/inference-cpu/optimized-stress/run.log": 7193 bytes; sha256:fa97459bfe2a354010f9674535dd93a4fdd3a28aad2c01dfb97a3c06a6625f81 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-consumer-builds/1 : evidence {
+    title "Windows cargo check --locked --offline passed the inference crate with…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows cargo check --locked --offline passed the inference crate with presentation, layout and all targets, the default desktop, OCR, rendering and document pipeline crates together, minimal Lege, the layout, Sauvola, Paddle and DocLayout combination, and the Android aarch64 target. Android was compile-only. Linux desktop, macOS and Android runtime were not exercised. All original 86 paths moved. The lock differs only by package name and the eight model hashes were unchanged.
+        Capture ".agent/scratch/inference-cpu/features.log": 21374 bytes; sha256:21df624d623a884c689d37bcbec315310e461d7c0292898e891c7564c9835c05 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-dispatch/1 : evidence {
+    title "On Windows the core tests, GPU-enabled pipeline tests, CLI tests and release…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        On Windows the core tests, GPU-enabled pipeline tests, CLI tests and release document suite exercised zero forced-CPU probes, one discovery with concurrent rejection, fresh job success, CPU status, pins and strict conflict, Layout Off, named and sibling sessions, bad shapes and missing outputs. Colab exercised cancellation and budget refusal before repeating CPU model calls without a probe. A separate consumer compiled the compatibility imports.
+        Capture ".agent/scratch/inference-cpu/test-cli-final.log": 6434 bytes; sha256:bd528fd2ccdf519dd9f4f91d181968ee323a136146fe37053227b1a3877a4dc8 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-layout-heldout/1 : evidence {
+    title "A separate local 961 by 1400 page retained six regions at 0.35 and seven at…"
+    state verified
+    result fail
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        A separate local 961 by 1400 page retained six regions at 0.35 and seven at 0.20 using the default model. Native CPU outputs were byte-identical to the original CPU, with all GPU comparisons inside the gates. Against widened ORT one class 13 confidence differed by 0.011057 at IoU 0.99728, over the 0.01 limit. The discrepancy is already present before optimization.
+        Capture ".agent/scratch/inference-cpu/local-page.log": 2222 bytes; sha256:48b6b7fad526cf8c80268cb528dfb518bcdcbc0174d485c0dc145f4dbf49303a (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-layout-precision/1 : evidence {
+    title "Selecting the existing FP16 weight option on the same local page reduced…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Selecting the existing FP16 weight option on the same local page reduced maximum CPU to ORT score drift to 0.000003 at 0.35 and 0.000071 at 0.20. The optional GPU FP16 run at 0.20 differed by 0.01663 and IoU 0.97728 on one class 6 region. Neither production weights nor tolerances were changed.
+        Capture ".agent/scratch/inference-cpu/local-f16.log": 2162 bytes; sha256:b35f6050046af70a5ce83538e733d6754c3b9c2117babb3b2c150c316a1a67e7 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-manifest/1 : evidence {
+    title "The controller expected and received 32 unique model cases and eight numbered…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        The controller expected and received 32 unique model cases and eight numbered stress chunks. Both sessions had the expected backend and model hashes. The first sessions without summaries were rejected. A malformed three-byte tensor returned the original short input diagnostic, exit 1 and no file. All eight model hashes and the full pre-rename lock matched the fixed manifest.
+        Capture ".agent/scratch/inference-cpu/optimized-correctness/SHA256SUMS": 469 bytes; sha256:454cee27cca6403c84cdd0398a4cf8b6fdfb6273a000dd3c2b496b07268df4f0 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-native-colab-replicates/1 : evidence {
+    title "Distinct high-memory Colab CPU VMs with the same release overlay,…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Distinct high-memory Colab CPU VMs with the same release overlay, inference-only workspace, pinned layout-detection dependencies and unchanged model hashes. All 32 frozen and ORT comparisons passed, all 584 stress calls completed, zero probes and 8 KiB post-warmup RSS range. With four threads and ten alternating warm samples, median ratios over previous native build were 2.88–3.35x TileNet, 2.43x RF-DETR, 3.36–3.76x OCR detection, 4.60–4.65x DocLayout. All four p95s improved. OCR detection peaked 5.8 MiB higher once and 6.7 MiB lower on replication. No across-model memory guarantee.
+        Capture ".agent/scratch/inference-cpu/pass3-colab.json": 14483 bytes; sha256:4a95ac0993b1523cc917f179130b69ea203f3b16b25d22290b078a90152d1674 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-native-exports/1 : evidence {
+    title "Windows release export harness passed all 15 invocations including expected…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows release export harness passed all 15 invocations including expected strict mode, conflicting policy and undersized budget failures. All 20 final CPU detections reproduced the earlier CPU plan. Frozen PDF image hashes, JBIG2 mask bytes, decoded colour, OCR text, DjVu output and reopened EPUB checks passed. GPU NVIDIA RTX 4060 still selected in hardware run. Single startup observations under concurrent builds cannot determine a GPU timing change.
+        Capture ".agent/scratch/inference-cpu/pass3-exports.json": 1667 bytes; sha256:2d58711d5cdeeae304c544329db93a84704a5ff2dd3f0ccd1c19b46026b83997 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-native-gpu-timing/1 : evidence {
+    title "Windows RTX 4060 Vulkan, strict GPU, two-page Best, fresh CLI processes with…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows RTX 4060 Vulkan, strict GPU, two-page Best, fresh CLI processes with reopened outputs identical across all 48 invocations. Two opposite-order trials, two warmups and ten alternating samples each. Previous/candidate job medians including reopen 2.52/3.38 and 2.19/3.06 seconds. P95 4.28/8.34 and 3.75/5.35 seconds. Median of 20 paired candidate/previous ratios 1.002, ten wins per build. Startup variability prevents attributing the tail to an operator or certifying no slowdown.
+        Capture ".agent/scratch/inference-cpu/pass3-gpu.json": 1784 bytes; sha256:69cc819c725cec5bdee29a0b1cf0e2e2eeac37d5ba41b92d06b1c67ea093b5fd (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-native-kernels/1 : evidence {
+    title "Windows x86-64 locked layout-detection test run, 28 selected passing, zero…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows x86-64 locked layout-detection test run, 28 selected passing, zero ignored. Includes scalar comparisons for odd-width GEMM, broadcasts and transposes, grouped and depthwise convolution, pooling, Winograd edges, normalization, and softmax. Checked portable panel and runtime dispatch, FP16 widening, grid padding, TopK ties, budget cancellation and named sibling errors.
+        Capture ".agent/scratch/inference-cpu/core-final3.log": 6330 bytes; sha256:5b736e97cc91c7817314a15193cbaa24b1b3b0d7254d17215374380c9644be85 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-native-pages/1 : evidence {
+    title "Windows i7-13700H release CLI, layout on, height requested 640, JBIG2 and…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows i7-13700H release CLI, layout on, height requested 640, JBIG2 and original images, OCR off. Two rounds in opposite order on eight pages repeating a frozen pair, 14 threads, 768 MiB admission budget. Verified all 96 plans and reopened page contents. Median previous / new one / new two sessions in pages per minute: Best 5.45 / 21.39 / 22.31, Fast 15.77 / 31.24 / 39.01. Peak MiB Best 493 / 316 / 433, Fast 310 / 312 / 420. Concurrent build load varied. Two sessions improved Fast consistently and were noisier for Best.
+        Capture ".agent/scratch/inference-cpu/pass3-pages.json": 6913 bytes; sha256:18aba283e323ff6a61e72687b3e9188cafe3e40e66d34ccd4cb965a41ac8a5dd (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-native-windows/1 : evidence {
+    title "Locked Windows i7-13700H builds. All 16 synthetic outputs identical to frozen…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Locked Windows i7-13700H builds. All 16 synthetic outputs identical to frozen CPU bytes and within independent bounds. 28 inference, 140 pipeline and 24 CLI tests passed. Final AVX2 body used eight packed register adds without FMA. Fourteen-thread alternating native medians improved 3.06x TileNet, 1.70x RF-DETR, 2.58x OCR detection, 1.74x DocLayout over the earlier native build. Other compilers were active. Final accumulator isolation improved DocLayout, RF-DETR effect inconclusive.
+        Capture ".agent/scratch/inference-cpu/pass3-windows.json": 26182 bytes; sha256:1b50c45ade255f28d484aa765b8885e94742c4b114f5ab02251d3e89fe2e9d7e (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-paired-timings/1 : evidence {
+    title "Release TileNet 128 by 128 on high-memory CPU Colab, with two warmups then ten…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Release TileNet 128 by 128 on high-memory CPU Colab, with two warmups then ten alternating equal-output pairs per setting. Four-thread medians on EPYC went from 773.64 to 83.00 ms, p95 778.65 to 92.00. Xeon went from 660.66 to 136.09 ms, p95 684.75 to 153.93. One thread improved 6.79x and 3.26x respectively. Each ratio compares the same VM and input. Windows paired four-thread layout was 1.71x faster while Cargo was busy. The two cold optional PP-DocLayout samples on Colab were mixed and unsuitable for a speed claim.
+        Capture ".agent/scratch/inference-cpu/optimized-correctness/timings.json": 1495 bytes; sha256:1db1aa1cf897455db1165a8541caa1955b130c8940d02d2832b9081ab36cf173 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-panel-trials/1 : evidence {
+    title "First post-planner AMD EPYC high-memory run. Four threads, two warmups, ten…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        First post-planner AMD EPYC high-memory run. Four threads, two warmups, ten alternating timed calls per shipped model. Compared with the pre-planner native executable, medians improved 2.27x TileNet, 1.09x RF-DETR, 2.55x OCR detection, 2.91x DocLayout. Peak resident memory increased from 131.8 to 177.4 MiB on DocLayout and 39.6 to 45.3 MiB on OCR detection. Follow-up matrix pass and replication needed.
+        Capture ".agent/scratch/inference-cpu/pass2-stress3/paired.json": 4315 bytes; sha256:e447fd141422dec7f0bfa3f1234d1fc831826c8a78d0e23a2ebbf7a55f57c2ba (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass10-candidate/1 : evidence {
+    title "Colab-only prototype. Twelve isolated samples after two warmups matched output…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Colab-only prototype. Twelve isolated samples after two warmups matched output bits. At four threads a 96-row block with specialized bias and activation reduced the 1536-wide projection from 20.25 to 16.11 ms. Separating effects gave 20.61 to 17.03 ms for specialization alone, 9.47 to 8.22 ms for coalescing 1152-wide projections alone. In the full layout profile both targeted operations sped up, 1.19x and 1.12x. Paired four-thread layout outputs equaled pass 9. Sixteen samples gave median/p95 ms 1134/1278 to 1089/1283 and fourteen more gave 1082/1298 to 1030/1178. All 12 four-page exports matched plans and reopened references. Median Fast pages/min 46.90 to 48.14 and Best 37.19 to 38.58 across three pairs per mode. No production change from this experiment.
+        Capture ".agent/scratch/inference-cpu/pass10-candidate.json": 48218 bytes; sha256:ddd137b5d917eb38084258fff3056557fd14007483304aa5cf19e5222beb3fbf (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass11-scheduling/1 : evidence {
+    title "Colab Linux EPYC 7B12, 4 cores and 8 logical CPUs, projected locked release CLI…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Colab Linux EPYC 7B12, 4 cores and 8 logical CPUs, projected locked release CLI with fat LTO and one codegen unit. Five interleaved 48-page synthetic OCR-off jobs per setting gave Fast medians of 59.02, 60.45, 64.63 and 66.04 ppm at 6/1, 8/1, 6/2 and 8/2 inference threads/sessions. Best gave 43.92, 44.01, 49.36 and 51.97 ppm on a separate VM. At 8/2 versus default, peak sampled RSS rose from 261 to 349 MiB in Fast and 403 to 940 MiB in Best. The p95 interval between reported encoded pages changed from 1.956 to 1.959 s and 1.418 to 1.775 s respectively. On 12 pages it rose 23 and 49 percent. Median single-page time changed by under 1 percent. All 2440 measured pages and 16 pilot pages matched frozen plans and reopened PDF checks. All 64 model cases matched frozen tensors and passed ORT comparisons. Four constrained 1 MiB jobs returned an error with no PDF.
+        Capture ".agent/scratch/inference-cpu/pass11-scheduling.json": 880752 bytes; sha256:755dd21685aec02bdcecfe3c2bc8eb02fb965561b45068492a9e2e250a7527cb (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass7-layout-ablation/1 : evidence {
+    title "Two Colab AMD EPYC 7B12 hosts. Sharing a full packed RHS sped up deep 1604 by…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Two Colab AMD EPYC 7B12 hosts. Sharing a full packed RHS sped up deep 1604 by 1536 by 384 products but only improved four-thread full layout 1.037x. Six output rows, wider panels and packed left operands lost. Whole-row Where selection cut one profile from 41.0 ms to 0.23 ms for that operator. Combining both changes yielded 1.100x overall, with 254.5 vs 226.8 MiB peak RSS. Reusing panels for 96 rows instead produced 1.19x median across five large four-thread matrix shapes on the second host.
+        Capture ".agent/scratch/inference-cpu/pass7-ablation.json": 150935 bytes; sha256:4db223be6752ee6f2451221678997b4635c0883f558254c050855ca3c17bf139 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass7-page-controls/1 : evidence {
+    title "Colab Linux non-GUI CLI in release mode with LTO off and eight codegen units.…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Colab Linux non-GUI CLI in release mode with LTO off and eight codegen units. Two sessions, four threads, 768 MiB estimate budget, synthetic four-page jobs. Earlier Winograd change moved Best from 24.81 to 26.84 pages per minute and Fast from 34.68 to 31.74 in two pairs. Three subsequent pairs with shared packing and row-wise Where moved Best from 27.72 to 31.46 and Fast from 36.42 to 39.65, but Best peak RSS reached 599 MiB versus 526 MiB. Plans and reopened pages matched.
+        Capture ".agent/scratch/inference-cpu/pass7-pages.json": 11306 bytes; sha256:462abd32c9d8bcdfe925b122d49b3a0f4ff52600ba663fdf62022430a8afd778 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass8-colab/1 : evidence {
+    title "Colab AMD EPYC 7B12 Linux, locked rustc 1.97.1 release layout-detection CPU. 27…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Colab AMD EPYC 7B12 Linux, locked rustc 1.97.1 release layout-detection CPU. 27 selected Rust tests and 3 harness tests passed. All 32 cases across eight graphs, two inputs and one or four threads equaled frozen CPU tensors and passed ORT checks. Pass 5 to pass 8 layout median/p95 ms at four threads went from 1372/1450 to 1250/1445 (10 samples) and 1416/1585 to 1272/1388 (24), with peak RSS 227 to 187 and 251 to 187 MiB. One thread went from 3213/3242 to 2922/2946 and 226 to 177 MiB. A four-thread profile measured Where 41.35 to 0.22 ms, Softmax 139 to 93 ms and remaining FusedMatMul 886 of 1298 ms. Separate fixed-shape widened graph runs at four threads, 10 samples after two warmups, produced native vs tract median ms 16.54 vs 19.02 TileNet, 1177 vs 945 layout, 71.62 vs 37.56 OCR detection and 265.45 vs 149.72 DocLayout.
+        Capture ".agent/scratch/inference-cpu/pass8-colab.json": 112736 bytes; sha256:af3cf23b63ff477c08a2b412a291e0815e7041f93db1a38ddbfef0cfa75fcebe (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass8-pages/1 : evidence {
+    title "Second Colab AMD EPYC 7B12, locked Linux CPU CLI release with LTO off, codegen…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Second Colab AMD EPYC 7B12, locked Linux CPU CLI release with LTO off, codegen units 8, layout-detection, jp2-lam, paddle-ocr and dewarp. Illustrated synthetic PDFs at height 640, JBIG2, original images, no OCR, 768 MiB inference budget. All 70 exports (344 pages) matched the reference plans by page, reopened stream hashes, geometry and RGB. Four pairs of four-page jobs at four threads and two sessions gave pass 5 vs 8 median pages/min 34.62 to 39.95 Fast and 29.41 to 31.80 Best. Reuse alone added 4.55 and 1.10 percent in two pairs. Three sweep rounds selected two sessions with six Fast and eight Best threads. Two reversed-order 12-page pairs there gave Fast 38.34 to 44.49 and Best 36.59 to 38.28, maximum RSS 481 to 411 and 795 to 766 MiB respectively. Budget probe and eight stress chunks completed 584 pages with no GPU probes and 0.15 MiB RSS spread after warmup.
+        Capture ".agent/scratch/inference-cpu/pass8-pages.json": 80419 bytes; sha256:5a9292e4c396adf6919701f7d1a46a29b1c20b271b7aa1980a60f2ef4a7f5a93 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass8-resource-variation/1 : evidence {
+    title "AMD EPYC 7B12 Colab, four threads, pass 5 vs pass 8, alternating releases with…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        AMD EPYC 7B12 Colab, four threads, pass 5 vs pass 8, alternating releases with byte-equal outputs on original graphs. Pooled median/p95 ms across eight fresh process pairs with 130 samples per build were 20.33/23.74 vs 20.15/24.29 TileNet and 81.38/93.17 vs 77.33/89.59 OCR detection. DocLayout had 259.75/299.10 vs 261.62/298.60 over four pairs and 64 samples each. Median process peaks in MiB went from 18.33 to 18.88, 38.91 to 33.23 and 133.01 to 111.47 respectively. TileNet maximum rose from 21.40 to 22.85 MiB, exceeding 5 percent. Three diagnostic pairs with one glibc arena narrowed TileNet peaks to 18.05–18.29 vs 18.04–18.17 MiB. The cause of worst-case peak variation is unresolved. No allocator change.
+        Capture ".agent/scratch/inference-cpu/pass8-resource-check.json": 46240 bytes; sha256:7d782da3fe9393ddd4dcd3db0fd9ac7f90721cec5f55d111cbfcc1f454881b0d (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass9-attention-probe/1 : evidence {
+    title "Colab AMD EPYC 7B12, ten measurements per variant after two warmups. The frozen…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Colab AMD EPYC 7B12, ten measurements per variant after two warmups. The frozen pass 8 layout profile had three 1604-row and nine 401-row score, Softmax, value chains, 489 ms combined. With four threads a six-head global score product including scaling took 82.34 ms at full size with 30151 minor faults, 10.56 ms in 32-row tiles and 9.87 ms in 64-row tiles with zero median faults. Windowed score medians were 6.09, 3.22 and 3.06 ms. Tiles discarded scores so these are diagnostic only. Independently coalescing four 401-row projections with a common RHS gave identical tensors and 7.14 to 6.66 ms at four threads, 24.30 to 22.12 at one.
+        Capture ".agent/scratch/inference-cpu/pass9-probes.json": 88197 bytes; sha256:c4bee279081cad230a36c87b736f7ab0f72fb3761af668a17c9e2a7dd41987a9 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass9-colab/1 : evidence {
+    title "High-memory Colab Linux EPYC 7B12, rustc 1.97.1 locked release…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        High-memory Colab Linux EPYC 7B12, rustc 1.97.1 locked release layout-detection. 28 focused Rust and 3 harness tests passed. All 32 cases on eight pinned graphs with two inputs and one or four threads equaled frozen CPU arrays and passed ORT checks. Fifteen score, Softmax and value chains fell from 498 to 228 ms in a cold profile. In 18 paired four-thread layout samples pass 8 to 9 median/p95 ms went from 1291/1495 to 1040/1213, peak 187 to 158 MiB. One thread 2978/3003 to 2778/2801. Ten-sample repeats yielded 1.28x and 1.31x at four threads, median minor faults per warm call 98602 to 6015. Separate tract 0.23.12 four-thread widened graph medians in ms, native vs tract, were layout 982 vs 1011, TileNet 21.9 vs 23.0, OCR detector 79.4 vs 42.6 and DocLayout 262.8 vs 165.3. Native layout p95 1164 ms exceeded tract 1036.
+        Capture ".agent/scratch/inference-cpu/pass9-colab.json": 156942 bytes; sha256:de035a79a02f54f90acc3948f90b21dffeb24a03a855a886c7b9e5a0d86f4753 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pass9-pages/1 : evidence {
+    title "Second Colab EPYC 7B12, locked Linux release CLI with layout-detection,…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Second Colab EPYC 7B12, locked Linux release CLI with layout-detection, jp2-lam, paddle-ocr and dewarp, LTO off, 8 codegen units. All 46 jobs and 328 synthetic pages matched per-page reference plans and reopened JBIG2, colour image, geometry and RGB checks at height 640 with OCR off. Three paired 12-page CPU jobs per mode with two sessions gave pass 8 to 9 medians of 42.58 to 51.98 Fast pages per minute at six threads and 36.20 to 40.40 Best at eight. Maximum process RSS fell from 451 to 307 MiB and 845 to 798 MiB. A separate Fast 12-page sweep yielded 52.05 vs 51.98 at six vs eight threads. At four threads, one session, six short Best pairs improved 27.97 to 31.75 but median process peak rose from 338 to 361 MiB and maximum from 361 to 369. Inference budget 768 MiB. Stress finished 584 pages with zero GPU probes and 0.08 MiB warm RSS spread.
+        Capture ".agent/scratch/inference-cpu/pass9-pages.json": 54520 bytes; sha256:5b839b18a161798d6d4784c6d9eafd7823bc5d039702fd36d058193e4e163f9b (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-pipeline/1 : evidence {
+    title "On Windows 140 selected pipeline and binarization tests passed with…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        On Windows 140 selected pipeline and binarization tests passed with LEGE_RUN_GPU_TESTS=1, including real GPU adaptive and tiled masks, polarity, cancellation and writer failure tests.
+        Capture ".agent/scratch/inference-cpu/test-pipeline-final.log": 29354 bytes; sha256:0fd2270eb4726375a8ebf1ebcc9ed831fe920b6a156d05d9d0732952a8440ff8 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-reference-bundle/1 : evidence {
+    title "The original Windows CPU and NVIDIA Vulkan exports and raw outputs were frozen…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        The original Windows CPU and NVIDIA Vulkan exports and raw outputs were frozen for two synthetic variants of eight embedded models. ORT used separate widened copies. The optional GPU Sauvola peak error against ORT was about 0.000206. Direct CPU comparison uses exact frozen outputs. Detection matching compares kept geometry and class at both thresholds because quantization can permute proposals. Three negative-control groups rejected changed scores, a lost figure, polarity reversal, nonfinite and missing outputs and a changed CTC winner.
+        Capture ".agent/scratch/inference-cpu/oracle.log": 43158 bytes; sha256:18670d70a7d8f46d6c402a2b6549369cb4f18b8cb151ffbc27c681d1ba981126 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-reopened-documents/1 : evidence {
+    title "On Windows the two-page release run produced 8 and 12 regions with 2 pictures…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        On Windows the two-page release run produced 8 and 12 regions with 2 pictures and 2 captions. CPU reproduced the earlier CPU plan exactly. Against the original Vulkan plan the minimum IoU was 0.99251 and maximum score drift 0.0035. Both CPU Best and Auto GPU retained identical JBIG2 and JPX streams. Matched Fast, OCR, DjVu, EPUB, grayscale, flat-page dewarp, Preserve and three-page reflow reopened correctly. The separate Preserve fixture retained JBIG2 bytes and sampled background color. Strict, conflicting flags and undersized CPU budget failed without output. CPU status and Layout Off ran.
+        Capture ".agent/scratch/inference-cpu/final.log": 690 bytes; sha256:170afcceb199fa6e018f8327e03fca4e3d0abd6faf624f67ecfeb0a2236e505f (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-tract-comparison/1 : evidence {
+    title "Standalone locked tract-onnx 0.23.12 runner vs native release on Windows…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Standalone locked tract-onnx 0.23.12 runner vs native release on Windows i7-13700H, two warmups and ten alternating samples per backend, identical widened graphs and tensors, ORT gates passed on the four timed models. Native/tract median latency at four and fourteen requested threads was 1.15/0.93 for TileNet, 1.26/0.90 RF-DETR, 2.81/2.95 OCR detector and 2.01/2.53 DocLayout. Other builds active, so ratios are directional. A separate tract recognizer trial exceeded the ORT error limit and was excluded.
+        Capture ".agent/scratch/inference-cpu/pass3-tract-results.json": 9138 bytes; sha256:5a875bbb4013847a98140998a8dbaf13a2d38a1fdf75cd92a1d39fec66576141 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-tract-replication/1 : evidence {
+    title "Independent tract runner, same Windows host and widened inputs. Four-thread…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Independent tract runner, same Windows host and widened inputs. Four-thread replication native/tract median ratios were 1.86 TileNet, 1.75 RF-DETR, 2.11 OCR detection and 2.38 DocLayout. Other build activity resumed during measurements. Individual low-thread timings were also variable. No general tract performance parity claim. Tract recognizer remains excluded after 0.0009974 max deviation from ORT.
+        Capture ".agent/scratch/inference-cpu/pass3-tract-extra.json": 11089 bytes; sha256:090a3deb06f5edbace249af40a56d6b037b40acd5a2a135a33343a7ecdb39ce8 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-windows-models/1 : evidence {
+    title "All sixteen four-thread Windows release runs matched the frozen Rust tensors…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        All sixteen four-thread Windows release runs matched the frozen Rust tensors byte for byte. All eight model families passed the independent CPU ORT comparison on both synthetic inputs. The layout comparison uses decoded class, one-to-one geometry and confidence at 0.35 and 0.20. Raw query order can change.
+        Capture ".agent/scratch/inference-cpu/optimized.log": 20534 bytes; sha256:c67bcb356c02ce9b1d19e5887d75bfa72bb9b15f0b30f63fd65d6f0010c7517e (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-windows-operators/1 : evidence {
+    title "Twenty-three selected Rust tests passed on Windows. They exercised original…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Twenty-three selected Rust tests passed on Windows. They exercised original reference operators, adapter selection, typed budget rejection, repeated concurrent named sessions, CTC ties, missing outputs, malformed models, and exact blocked kernels including odd dimensions, broadcasts, transpose, tails and nonintegral resize.
+        Capture ".agent/scratch/inference-cpu/test-core-final.log": 5130 bytes; sha256:ccb125936d263ed751214e6816e1991ef79800c7032c37f91783eee6f503766f (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-windows-rollback/1 : evidence {
+    title "Same Windows release CLI, same two-page illustrated PDF, CPU selection, four…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Same Windows release CLI, same two-page illustrated PDF, CPU selection, four threads, Layout On, original images, JBIG2, Best, OCR Off. One run took 19.08 seconds and a rollback with LEGE_CPU_REFERENCE=1 took 78.60 seconds. Reopened results, including raw stream hashes and rendered pixels, were equal. Single pair only, not a throughput distribution.
+        Capture ".agent/scratch/inference-cpu/rollback.log": 84 bytes; sha256:b228cd2cb3d98a8b5789e1e23199eb5a8a462e82ed6c85286cd39f77d0684bee (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-colab/1 : evidence {
+    title "Two fresh high-memory CPU VMs. Intel Xeon passed 32 of 32 model cases against…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Two fresh high-memory CPU VMs. Intel Xeon passed 32 of 32 model cases against both references at one and four threads, 13 native tests and three harness tests. AMD EPYC completed 584 calls with no probes and 28 KiB RSS spread after warmup. Four-thread TileNet warm medians fell from 59.60 to 31.21 ms on Intel and 29.66 to 20.34 ms on AMD. The standalone widened tract comparison gave native over tract time ratios of 0.94 and 1.31 for TileNet, 1.58 and 1.40 for layout, 1.91 and 1.79 for OCR detection, 1.73 and 1.79 for PP. Short-run peak RSS rose 16 and 24 percent for TileNet. The AMD detector timing swing prompted fresh process repeats.
+        Capture ".agent/scratch/inference-cpu/pass5-colab.json": 23878 bytes; sha256:84406d52dc43c47576fa9674d87562aad94d77733da6b5c3401acc25f90f969f (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-exports/1 : evidence {
+    title "Locked Windows CLI and GUI releases built. CLI ran all 15 scenarios, with…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Locked Windows CLI and GUI releases built. CLI ran all 15 scenarios, with explicit failures only for strict GPU rejection, contradictory flags and insufficient budget. Twenty CPU post-NMS regions matched. The saved PDF, DjVu and EPUB checks passed after reopening, including OCR, original pictures, Preserve JBIG2 bytes, decoded background and fallback. GPU result contents matched. GUI interaction and GPU speed were not tested here.
+        Capture ".agent/scratch/inference-cpu/pass5-exports.json": 1667 bytes; sha256:716d869ad532c8695a30dd9b65b3d480fc3917a3b78ac52e11ce00b662ea3a22 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-heldout/1 : evidence {
+    title "The separate local page again matched the previous CPU bytes and GPU region…"
+    state verified
+    result fail
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        The separate local page again matched the previous CPU bytes and GPU region tolerances. A class 13 confidence difference of 0.011057 against the independent widening oracle exceeds 0.01 at both thresholds. Both sides retained six regions at 0.35 and seven at 0.20. No model or threshold change.
+        Capture ".agent/scratch/inference-cpu/local-page-pass5.log": 2218 bytes; sha256:1148b073a177c89354b70c0995c3553f7a685a2d81cfeebd0642aa5b2fc5d3db (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-overlap/1 : evidence {
+    title "Four two-page CPU profile runs matched exported pixels and counts. Both…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Four two-page CPU profile runs matched exported pixels and counts. Both binaries ran 12 Winograd calls among 1252 operations in Fast and 40 among 1362 in Best. In both candidate runs the second SpaceToDepth completion appeared after the first 626 operations, with elapsed times of 3.84 and 3.16 seconds. The previous binary also showed a 3.46 second early convolution spanning a peer page. Per-operation elapsed time includes overlapping work.
+        Capture ".agent/scratch/inference-cpu/pass5-paths.json": 3263 bytes; sha256:bb28298caf8b0cff7d001cb502956d62bd160da8f0df62e277181489d8324d26 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-pages/1 : evidence {
+    title "Windows paired 14-thread, two-session CLI runs on the same eight synthetic…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows paired 14-thread, two-session CLI runs on the same eight synthetic pages in each mode. Six pairs each across the initial and repeated trials. Best medians 22.67 before and 21.72 after, winning three pairs. Fast 18.69 before and 13.67 after, losing all six. Output plans, image content, order and reopened PDF checks passed. Concurrent compilers appeared at job boundaries and rates moved substantially. The original two Best pairs alone gave 23.03 to 29.05 and are insufficient to claim an end-to-end gain.
+        Capture ".agent/scratch/inference-cpu/pass5-confirmed.json": 16058 bytes; sha256:40b37382f8ac147c344279a722ad9c962629746fad3799b821e410fba5965fb5 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-probes/1 : evidence {
+    title "Isolated Windows release trials checked exact equality against the earlier…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Isolated Windows release trials checked exact equality against the earlier kernel. The 16-tile panels plus interior patch copy yielded 1.86x, 1.93x and 1.74x median speedups across ten shapes at 1, 4 and 14 threads with 14 samples after two warmups. Adaptive packing was inconsistent. Two additional inverse-transform variants gained 1.5 to 4.5 percent across shape medians in 20-sample probes under compiler load, with some individual regressions.
+        Capture ".agent/scratch/inference-cpu/pass5-probes.json": 27250 bytes; sha256:da793a5b78ac67afaf7104954f3bb42c16d00a978082bad5890726ccd0054daf (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-repeat/1 : evidence {
+    title "A further fresh AMD EPYC VM ran 17 matched trials of 24 samples each. Five…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        A further fresh AMD EPYC VM ran 17 matched trials of 24 samples each. Five default four-thread TileNet process pairs gave median speedup 1.69x with median peak 19072 vs 18892 KiB. Both builds showed intermittent higher peaks that narrowed under a single allocator arena. Production allocator settings unchanged. Two default repeats each for layout, OCR detector and PP had median speed ratios from 0.995 to 1.001, with median p95 changes under 3 percent. Individual detector and layout RSS spikes persisted.
+        Capture ".agent/scratch/inference-cpu/pass5-memory.json": 28094 bytes; sha256:31947f056c2c42113e0a55285092d82e208fc32097321f84fc92c1d63da19f01 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-scheduling/1 : evidence {
+    title "Two Fast CLI job pairs on the same eight-page source gave 5.69 to 6.63 and…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Two Fast CLI job pairs on the same eight-page source gave 5.69 to 6.63 and 11.00 to 13.80 pages per minute under changing load. Across all eight Fast pairs the medians were 15.65 before and 12.87 after. A two-process proxy looked promising. In-process alternating two-input tests against the release library compared 14 shared threads to two pools of seven. Splitting changed medians from 74.3 to 70.2 ms for TileNet and 3748.5 to 3820.9 ms for layout. All 10 timed pairs per model and both warmups matched the frozen output bytes. No repeatable 10 percent gain.
+        Capture ".agent/scratch/inference-cpu/pass5-scheduling.json": 6804 bytes; sha256:86b8c8e49f845633c72c7690ac522a444358bddb4941dee623a737c3a3435ffc (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-thread-sweep/1 : evidence {
+    title "Windows release throughput on eight synthetic Fast PDF pages with no OCR,…"
+    state verified
+    result inconclusive
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows release throughput on eight synthetic Fast PDF pages with no OCR, layout enabled, a 768 MiB estimate limit and two CPU sessions. Ascending and descending trials at 6, 10, 14 and 20 threads produced medians of 21.44, 29.11, 29.65 and 36.37 pages per minute. The 20-thread runs were 37.54 and 35.21. Two 10-thread runs ranged from 20.12 to 38.10 under changing host load. All plans and reopened outputs matched. Thread ranking is tentative.
+        Capture ".agent/scratch/inference-cpu/pass5-sweep.json": 4355 bytes; sha256:aa9f6a3260749affde18f3ce5fed8622e883fb6584237980e4097fd599264653 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-winograd-pass5-windows/1 : evidence {
+    title "Windows release host with other builds active. Sixteen pinned cases matched the…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Windows release host with other builds active. Sixteen pinned cases matched the frozen CPU bytes and passed the fixture oracle comparisons. Two TileNet inputs each executed 14 Winograd operations. All 193 selected core, CLI and pipeline tests passed without ignores. A separate release probe matched the prior kernel bitwise in 768 comparisons with forced portable and normal AVX2 dispatch. Paired TileNet medians improved 1.65x at one thread and 1.42x at fourteen, repeated at 1.41x in 24 samples. Detector and PP medians were within two percent on that repeat.
+        Capture ".agent/scratch/inference-cpu/pass5-windows.json": 28844 bytes; sha256:92cdb7319b29dcd6ad842be2e07896a80cf41951c88448eab203920849339273 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.cpu-inference-worker-recovery/1 : evidence {
+    title "Nineteen Windows worker tests passed including startup, late, repeated,…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Nineteen Windows worker tests passed including startup, late, repeated, ordinary, cancelled and strict child exits. These were controlled process exits. The release GUI worker with CPU retry flags emitted one completion, reported adaptive Best, made zero adapter probes and reopened identically to Auto after both real adapters were skipped. This does not identify the reported driver fault. No mid-page device loss was forced.
+        Capture ".agent/scratch/inference-cpu/gui-cpu-retry/run.log": 11512 bytes; sha256:a7bccb8c4b8419def7ee78784e3a93150d46c10e3a4b431caf2be5a741b9e83d (identity only; raw capture is not a retained artifact).
         """
     author "dk"
 }
@@ -1038,7 +1694,7 @@ record lege-ecosystem.evidence.document-ocr-winsafe-crate-tests-20260815/1 : evi
 
 record lege-ecosystem.evidence.embedded-about-built-output/1 : evidence {
     title "The built Freya executable contained both canonical About documents and the CLI emitted the embedded PP-OCRv5-aware license notice."
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:5111194256cf31247e1d5157a120595619554520
@@ -1047,6 +1703,23 @@ record lege-ecosystem.evidence.embedded-about-built-output/1 : evidence {
     summary """
         The built Freya executable contained both canonical About documents and the CLI emitted the embedded PP-OCRv5-aware license notice.
         """
+}
+
+record lege-ecosystem.evidence.embedded-about-built-output/2 : evidence {
+    title "The built Freya executable contained both canonical About documents and the CLI emitted the embedded PP-OCRv5-aware license notice."
+    state verified
+    result pass
+    method observation
+    observed_at git:5111194256cf31247e1d5157a120595619554520
+    command """
+        strings target/debug/lege-gui | rg -m 2 'Margin Correction and Reflow|Lege License and Third-Party Notices'; target/debug/lege --licenses | rg 'PaddleOCR / PP-OCRv5'
+        """
+    artifact "target/debug/lege-gui"
+    summary """
+        The built Freya executable contained both canonical About documents and the CLI emitted the embedded PP-OCRv5-aware license notice.
+        """
+    supersedes [ @lege-ecosystem.evidence.embedded-about-built-output/1 ]
+    author "dk"
 }
 
 record lege-ecosystem.evidence.epub-output-preflight-cli-20260822/1 : evidence {
@@ -1331,6 +2004,32 @@ record lege-ecosystem.evidence.glyphfont-stage4-verification/1 : evidence {
     summary """
         Stage 4 verified: lege lib 299 passed (1 ignored), lege-pdf-write 58 passed, warncheck PASS across the matrix; Gobineau glyphfont 74 KB vs JBIG2 symbol 80 KB (1200 px) and 75 KB (2400 px) with word recall 0.89/0.92/0.83 against the OCR layer and readable pdftotext output; Hurvitz 447 KB vs 84 KB where glyph reuse is poor.
         """
+}
+
+record lege-ecosystem.evidence.gpu-first-inference-library-t4/1 : evidence {
+    title "Pinned Linux inference library release tests on Colab Tesla T4 with NVIDIA…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        Pinned Linux inference library release tests on Colab Tesla T4 with NVIDIA Vulkan driver 580.82.07, layout-detection enabled and release LTO disabled for the suite. 136 passed, zero failed, one manual throughput benchmark ignored. The earlier T4 session without the configured vendor Vulkan libraries failed in wgpu-dependent tests.
+        Capture ".agent/scratch/inference-cpu/gpu-wiring-library.log": 24638 bytes; sha256:0067511c3d039de19ce50933c447e274244dd35c3c34072c597558d2584a08ea (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.gpu-first-wiring-colab/1 : evidence {
+    title "On the pinned release Linux CLI projection, Auto used Tesla T4 Vulkan for…"
+    state verified
+    result pass
+    method observation
+    observed_at git:60f706facae5cc334909f2978e4ff7142c4c5a16
+    summary """
+        On the pinned release Linux CLI projection, Auto used Tesla T4 Vulkan for layout and Best TileNet and matched explicit strict GPU for the two-page PDF and DjVu plans and reopened output. On CPU-only Colab, Auto matched explicit CPU for both formats and retained layout and TileNet. Excluding the T4 also selected native CPU. Strict GPU rejected the unavailable adapter before producing output. Three startup policy tests passed in the portable IPC suite. The final IPC source also passed Windows-target type checking. No live Windows driver fault was exercised.
+        Capture ".agent/scratch/inference-cpu/gpu-wiring-verification.txt": 2204 bytes; sha256:4a5355dfa2b507325f5e602a401b5923bcfbd21bb4d1c98464491b907404dc41 (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
 }
 
 record lege-ecosystem.evidence.grayscale-truetyping-gray-background-not-reproduced-20261114/1 : evidence {
@@ -2673,7 +3372,7 @@ record lege-ecosystem.evidence.mit-license-notice-audit/1 : evidence {
 
 record lege-ecosystem.evidence.mit-license-readme-freya/1 : evidence {
     title "MIT license presentation and Readme About control validated"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:2a86e460a862cff4c792c5e2ea1dd9ed63881ce6
@@ -2681,6 +3380,22 @@ record lege-ecosystem.evidence.mit-license-readme-freya/1 : evidence {
     summary """
         All 38 Freya tests passed; embedded license delivery contains the MIT text; Cargo metadata reports MIT; and the compact About actions expose the localized Readme label.
         """
+}
+
+record lege-ecosystem.evidence.mit-license-readme-freya/2 : evidence {
+    title "MIT license presentation and Readme About control validated"
+    state verified
+    result pass
+    method observation
+    observed_at git:2a86e460a862cff4c792c5e2ea1dd9ed63881ce6
+    command """
+        cargo test -p lege-gui-freya && cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "lege") | .license' && git diff --check
+        """
+    summary """
+        All 38 Freya tests passed; embedded license delivery contains the MIT text; Cargo metadata reports MIT; and the compact About actions expose the localized Readme label.
+        """
+    supersedes [ @lege-ecosystem.evidence.mit-license-readme-freya/1 ]
+    author "dk"
 }
 
 record lege-ecosystem.evidence.native-pdf-agent-tool-plan/1 : evidence {
@@ -2930,7 +3645,7 @@ record lege-ecosystem.evidence.packaged-tensorrt-layout-discovery-20260815/1 : e
 
 record lege-ecosystem.evidence.pagepress-boundary-clean/1 : evidence {
     title "pagepress has zero lege-process refs; path deps only lege-pdf-write, jp2lam, jbig2enc-rust (+pagepress, pixelkit x5 for GUI)"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:b4fb52b5851b94911e12524bb7836debdb42afb1
@@ -2938,6 +3653,22 @@ record lege-ecosystem.evidence.pagepress-boundary-clean/1 : evidence {
     summary """
         pagepress has zero lege-process refs; path deps only lege-pdf-write, jp2lam, jbig2enc-rust (+pagepress, pixelkit x5 for GUI)
         """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.pagepress-boundary-clean/2 : evidence {
+    title "pagepress has zero lege-process refs; path deps only lege-pdf-write, jp2lam, jbig2enc-rust (+pagepress, pixelkit x5 for GUI)"
+    state verified
+    result pass
+    method observation
+    observed_at git:b4fb52b5851b94911e12524bb7836debdb42afb1
+    command """
+        grep -rn lege-process|lege_process pagepress --include=*.toml --include=*.rs (no matches); grep path Cargo.toml pagepress-gui/Cargo.toml
+        """
+    summary """
+        pagepress has zero lege-process refs; path deps only lege-pdf-write, jp2lam, jbig2enc-rust (+pagepress, pixelkit x5 for GUI)
+        """
+    supersedes [ @lege-ecosystem.evidence.pagepress-boundary-clean/1 ]
     author "dk"
 }
 
@@ -3691,7 +4422,7 @@ record lege-ecosystem.evidence.renderer-scoping-round3-corpus-gate-20261108/1 : 
 
 record lege-ecosystem.evidence.renderer-scoping-round3-timing-20261108/1 : evidence {
     title "Renderer scoping round 3 (A7/A12) timing, 2026-11-08"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:9302d20bda0246536c35eab92114467fc6e0d80b
@@ -3700,6 +4431,25 @@ record lege-ecosystem.evidence.renderer-scoping-round3-timing-20261108/1 : evide
     summary """
         Cold first pass, pinned to P-cores, 9 interleaved rounds: repeated-image page compile 0.615x (A7, 9/9), gray JPX page 0.984x at 150 dpi and 0.977x at 300 dpi (A12, 7/9 and 8/9), controls beans 1.025x and vogtle 1.001x; warm third pass flat everywhere; all outputs identical.
         """
+    author "dk"
+}
+
+record lege-ecosystem.evidence.renderer-scoping-round3-timing-20261108/2 : evidence {
+    title "Renderer scoping round 3 (A7/A12) timing, 2026-11-08"
+    state verified
+    result pass
+    method observation
+    observed_at git:9302d20bda0246536c35eab92114467fc6e0d80b
+    command """
+        ab.cmd python --pass 0 9 sessionbench@7ea2f836 sessionbench@working-tree -- {gray_jpx.pdf 150|300 gray8, repeat_image.pdf 150 gray8, beans.pdf 150 gray8, vogtle.pdf 150 rgb8} 1
+        """
+    artifact """
+        dev-notes/lege-pdf/render-refinement/scoping-20261108/measurements/round3-deferred-items-ab-20261108.md
+        """
+    summary """
+        Cold first pass, pinned to P-cores, 9 interleaved rounds: repeated-image page compile 0.615x (A7, 9/9), gray JPX page 0.984x at 150 dpi and 0.977x at 300 dpi (A12, 7/9 and 8/9), controls beans 1.025x and vogtle 1.001x; warm third pass flat everywhere; all outputs identical.
+        """
+    supersedes [ @lege-ecosystem.evidence.renderer-scoping-round3-timing-20261108/1 ]
     author "dk"
 }
 
@@ -4058,7 +4808,7 @@ record lege-ecosystem.evidence.structures-jbig2-ink-support-oracle/1 : evidence 
 
 record lege-ecosystem.evidence.structures-jbig2-payload-roundtrip/1 : evidence {
     title "Structures native JBIG2 stream survives processing byte-identically"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:7cf7bac3cee07919b12bdf545661ef7ee502bebb
@@ -4068,9 +4818,25 @@ record lege-ecosystem.evidence.structures-jbig2-payload-roundtrip/1 : evidence {
         """
 }
 
+record lege-ecosystem.evidence.structures-jbig2-payload-roundtrip/2 : evidence {
+    title "Structures native JBIG2 stream survives processing byte-identically"
+    state verified
+    result pass
+    method observation
+    observed_at git:7cf7bac3cee07919b12bdf545661ef7ee502bebb
+    command """
+        target/debug/lege /home/dk/Desktop/Structures.pdf 1-1 1200 --grayscale --text-format jbig2 --no-layout --no-ocr --no-cover --output /tmp/lege-smask-test.RMbBPb && mutool show -b /home/dk/Desktop/Structures.pdf 1277 | sha256sum && mutool show -b /tmp/lege-smask-test.RMbBPb/Structures_processed_2026-08-12_061214.pdf 3 | sha256sum
+        """
+    summary """
+        Input SMask object 1277 and output stencil object 3 were both 2222x3191 and had identical SHA-256 13101f05e92f2f0c62d6014dfd14cb7f617ddabfa1febf5013e7ef472cd8fe10.
+        """
+    supersedes [ @lege-ecosystem.evidence.structures-jbig2-payload-roundtrip/1 ]
+    author "dk"
+}
+
 record lege-ecosystem.evidence.structures-jbig2-payload-roundtrip-corrected/1 : evidence {
     title "Structures native JBIG2 stream byte-identical roundtrip (corrected hash)"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:7cf7bac3cee07919b12bdf545661ef7ee502bebb
@@ -4078,6 +4844,22 @@ record lege-ecosystem.evidence.structures-jbig2-payload-roundtrip-corrected/1 : 
     summary """
         Source object 1277, no-layout output object 3, and layout-enabled output object 3 all yielded SHA-256 7ed6f9593e753dd7c7e9ac77a9569051c702dc25337b4d8775effc76378e0050. This corrects a stale hash transcribed into the earlier payload-roundtrip evidence note; the observed equality result is unchanged.
         """
+}
+
+record lege-ecosystem.evidence.structures-jbig2-payload-roundtrip-corrected/2 : evidence {
+    title "Structures native JBIG2 stream byte-identical roundtrip (corrected hash)"
+    state verified
+    result pass
+    method observation
+    observed_at git:7cf7bac3cee07919b12bdf545661ef7ee502bebb
+    command """
+        mutool show -b /home/dk/Desktop/Structures.pdf 1277 | sha256sum; mutool show -b /tmp/lege-smask-test.RMbBPb/Structures_processed_2026-08-12_061214.pdf 3 | sha256sum; mutool show -b /tmp/lege-smask-layout.WiDsSL/Structures_processed_2026-08-12_062231.pdf 3 | sha256sum
+        """
+    summary """
+        Source object 1277, no-layout output object 3, and layout-enabled output object 3 all yielded SHA-256 7ed6f9593e753dd7c7e9ac77a9569051c702dc25337b4d8775effc76378e0050. This corrects a stale hash transcribed into the earlier payload-roundtrip evidence note; the observed equality result is unchanged.
+        """
+    supersedes [ @lege-ecosystem.evidence.structures-jbig2-payload-roundtrip-corrected/1 ]
+    author "dk"
 }
 
 record lege-ecosystem.evidence.structures-layout-nms-trace/1 : evidence {
@@ -4321,7 +5103,7 @@ record lege-ecosystem.evidence.truetyping-jbig2-gernet-raster-agreement/1 : evid
 
 record lege-ecosystem.evidence.truetyping-parallel-probe-benchmark-2026-09-05/1 : evidence {
     title "Truetyping parallel dictionary probing: Crusades book timings"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:df6bb8cf45e9ee68a6544bbaf9e9136f6cd171d2
@@ -4330,6 +5112,22 @@ record lege-ecosystem.evidence.truetyping-parallel-probe-benchmark-2026-09-05/1 
         Truetyping on the 886-page Crusades scan: 41 pages 17.4 s -> 8.5 s, 201 pages 72.8 s -> 25.9 s, full book 2 m 0 s (uncommitted working tree on top of df6bb8cf); CCITT4 on the same 41 pages 5.1 s. Page 51 renders with every letter on its baseline after the rise and text-identity fixes.
         """
     author "GitHub Uploader"
+}
+
+record lege-ecosystem.evidence.truetyping-parallel-probe-benchmark-2026-09-05/2 : evidence {
+    title "Truetyping parallel dictionary probing: Crusades book timings"
+    state verified
+    result pass
+    method observation
+    observed_at git:df6bb8cf45e9ee68a6544bbaf9e9136f6cd171d2
+    command """
+        target/debug-fast/lege.exe crusadeswholesto0000lamb_1.pdf [40-80 | 40-240 | all] --truetyping (debug-fast, debug-logging, LEGE_GLYPH_DUMP=1)
+        """
+    summary """
+        Truetyping on the 886-page Crusades scan: 41 pages 17.4 s -> 8.5 s, 201 pages 72.8 s -> 25.9 s, full book 2 m 0 s (uncommitted working tree on top of df6bb8cf); CCITT4 on the same 41 pages 5.1 s. Page 51 renders with every letter on its baseline after the rise and text-identity fixes.
+        """
+    supersedes [ @lege-ecosystem.evidence.truetyping-parallel-probe-benchmark-2026-09-05/1 ]
+    author "dk"
 }
 
 record lege-ecosystem.evidence.truetyping-promotion-verification/1 : evidence {
@@ -4463,7 +5261,7 @@ record lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/2 : eviden
 
 record lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/3 : evidence {
     title "Vulkan matches or beats DX12 on Lege's workloads, with matching output and WinOCR text"
-    state verified
+    state superseded
     result pass
     method command
     observed_at git:0b5cd5f56dd4bb0c715b931b85a7f971e2455df1
@@ -4481,6 +5279,31 @@ record lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/3 : eviden
         GEMM, WGPU_BACKEND=dx12 warns and uses Vulkan, lege-gui starts.
         """
     supersedes [ @lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/2 ]
+    author "dk"
+}
+
+record lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/4 : evidence {
+    title "Vulkan matches or beats DX12 on Lege's workloads, with matching output and WinOCR text"
+    state verified
+    result pass
+    method observation
+    observed_at git:0b5cd5f56dd4bb0c715b931b85a7f971e2455df1
+    command """
+        WGPU_BACKEND=dx12|vulkan lege.exe D:/pdf-test/sahib.pdf 1-200 --heavy --ocr and D:/pdf-test/Structures.pdf 1-200 --ocr (two interleaved rounds, bash time); lege-pdf render --dpi 100 of both outputs and pixel comparison; bench_onnx_gpu on layout-rfdetr-s.onnx; after the change: cargo test -p lege-gpu --features layout-detection --lib on the default backend, cargo check --workspace --all-targets, lege and bench with no WGPU_BACKEND
+        """
+    artifact "D:/projects/google-colab-work/layout-detection/RUNBOOK.md"
+    summary """
+        RTX 4060 Laptop, uncommitted tree on the observed commit. 200-page jobs: sahib heavy + --ocr
+        29.1/30.3 s DX12 vs 29.8/30.1 s Vulkan; Structures --ocr 47.6/53.6 s DX12 vs 42.0/41.8 s Vulkan; no
+        errors. OCR on Windows is WinOCR (lege-ocr WinOcrEngine): sahib text layers 194/200 pages, 64,508
+        vs 64,504 words, 189/200 pages identical text, 26 words (0.04%) differ. Revision 1 wrongly said
+        --ocr was inert on Windows (it read a missing JSON field and a coverless page 1). Outputs:
+        Structures 200/200 pages pixel-identical at 100 dpi; sahib 194/200 identical, worst page 0.117% of
+        pixels. RF-DETR-S: DX12 48 ms, Vulkan f32 42 ms, Vulkan tensor cores 32 ms per page. After removing
+        DX12: lege-gpu 98 tests pass, workspace check clean, default run selects Vulkan with tensor-core
+        GEMM, WGPU_BACKEND=dx12 warns and uses Vulkan, lege-gui starts.
+        """
+    supersedes [ @lege-ecosystem.evidence.vulkan-vs-dx12-lege-workloads-20261108/3 ]
     author "dk"
 }
 

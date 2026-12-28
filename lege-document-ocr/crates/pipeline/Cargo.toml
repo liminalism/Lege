@@ -11,7 +11,7 @@ anyhow = { workspace = true }
 blake3 = { workspace = true }
 image = { workspace = true }
 lege-docir = { path = "../docir" }
-lege-gpu = { path = "../../../lege-gpu", features = ["layout-detection"] }
+lege-inference = { path = "../../../lege-inference", features = ["layout-detection"] }
 lege-ocr = { path = "../../../lege-ocr" }
 exprim = { workspace = true }
 serde = { workspace = true }

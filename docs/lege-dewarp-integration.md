@@ -4,7 +4,7 @@ Status 2026-11-14: implemented the same day, as "Flatten page" in the GUI and `-
 the command line (`--dewarp*` are aliases). What follows is the plan it was built from; where
 the result differs, this list is right and the text below is not:
 
-- The lege-gpu adapter is `DewarpNet::run(landscape, chw)`: it takes the prepared input
+- The lege-inference adapter is `DewarpNet::run(landscape, chw)`: it takes the prepared input
   tensor. The antialiasing resize stays in `lege-process/dewarp/imgops.rs` with the rest of
   the port.
 - The model files are `lege-process/models/lege-dewarp-{576x384,384x576}.fp16.onnx`, embedded
@@ -25,7 +25,7 @@ two-page spread goes in, one flat image per page comes out. Pages that are alrea
 | Thing | Where |
 |---|---|
 | Model files (ft4, 2026-11-14) | `lege-dewarp-ft4-20261114/` at the repository root (untracked) |
-| Reference implementation | the `dewarp-tester` crate, kept with the test photos outside this repository: `src/own.rs` (the passes, 475 lines), `src/geom.rs` (grids, output size), `src/imgops.rs` (resize, render), `src/baselines.rs` (`grid_displacement`), `src/backend.rs` (lege-gpu worker) |
+| Reference implementation | the `dewarp-tester` crate, kept with the test photos outside this repository: `src/own.rs` (the passes, 475 lines), `src/geom.rs` (grids, output size), `src/imgops.rs` (resize, render), `src/baselines.rs` (`grid_displacement`), `src/backend.rs` (lege-inference worker) |
 | All measurements | `dewarp-tester/README.md` |
 | Training log, export script | `google-colab-work/dewarp` (`NOTES.md`, `train/export_lege.py`) |
 | Ledger | `lege-ecosystem.work.own-page-dewarp-model` and its evidence records |
@@ -55,8 +55,8 @@ The `.json` beside each file records the checkpoint, the op counts and export pa
   probabilities over the view.
 - **Output `scores` [1, 2]:** `bend` (the page is not flat) and `spread` (two pages), both
   as probabilities.
-- **lege-gpu:** loads unchanged under the existing `image` input target
-  (`lege-gpu/src/vision/onnx/load.rs`), 13 ms per call warm on an RTX 4060 Laptop
+- **lege-inference:** loads unchanged under the existing `image` input target
+  (`lege-inference/src/vision/onnx/load.rs`), 13 ms per call warm on an RTX 4060 Laptop
   (Vulkan). fp16 initializers are widened at load. Ops: Conv, Gemm, MatMul, Softmax, Erf,
   ReduceMean, Resize, Reshape, Transpose and elementwise ops, all already supported.
 
@@ -82,11 +82,11 @@ flat scan of the same page to the output (lower is better):
 
 Three pieces, in dependency order.
 
-### 1. lege-gpu: a resident adapter
+### 1. lege-inference: a resident adapter
 
 `OnnxSession::run_gpu` compiles the graph on every call, so it is not usable here. The
 tester works around that with a worker thread around `run_gpu_each`; Lege should own a
-compiled graph instead, as `SauvolaProcessor` does (`lege-gpu/src/vision/api.rs`).
+compiled graph instead, as `SauvolaProcessor` does (`lege-inference/src/vision/api.rs`).
 
 Add a `DewarpNet` (name open) to `vision/api.rs` and export it from `vision/mod.rs`:
 
@@ -101,7 +101,7 @@ Add a `DewarpNet` (name open) to `vision/api.rs` and export it from `vision/mod.
   call, not per page.
 - Unlike the binarizer there is no size cache to manage: both shapes are fixed.
 
-There is no practical CPU fallback. On lege-gpu's CPU reference executor fewer than three
+There is no practical CPU fallback. On lege-inference's CPU reference executor fewer than three
 calls finished in five minutes on the development machine. Without a usable GPU adapter
 the step must switch itself off and pass pages through.
 
@@ -248,7 +248,7 @@ The tester stays the reference. Each check has a number to hit.
 
 | Check | How | Expect |
 |---|---|---|
-| The adapter returns what the tester's worker returns | same view through `DewarpNet::run` and `dewarp-tester`'s lege-gpu backend | identical tensors |
+| The adapter returns what the tester's worker returns | same view through `DewarpNet::run` and `dewarp-tester`'s lege-inference backend | identical tensors |
 | The port computes the same grids | run the 26 photos through Lege's module, compare page grids with the `grid` in the tester's per-photo JSON (decode with the same crate) | under 1 px mean in the photo |
 | Flat pages are left alone | the tester's `flat-pages` (6) and `flat-heldout` (408) folders through Lege | 6 and 406 untouched |
 | Curved photos are not | the 26 photos and Book100 | 0 untouched |
@@ -281,7 +281,7 @@ environment variable and mark them `#[ignore]`, as other asset-dependent tests h
 
 ## Order of work
 
-1. `DewarpNet` in lege-gpu, with the tensor parity check.
+1. `DewarpNet` in lege-inference, with the tensor parity check.
 2. The dewarp module in lege-process as a library function on one decoded image, with the
    grid parity check against the tester.
 3. The wrapping source with the survey, EXIF orientation, and the switches; runtime

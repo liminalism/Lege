@@ -57,7 +57,7 @@ val buildRustAndroid by tasks.registering(Exec::class) {
     workingDir = workspaceRoot
     inputs.dir(workspaceRoot.resolve("lege-android/src"))
     inputs.dir(workspaceRoot.resolve("lege-process"))
-    inputs.dir(workspaceRoot.resolve("lege-gpu"))
+    inputs.dir(workspaceRoot.resolve("lege-inference"))
     inputs.dir(workspaceRoot.resolve("lege-ocr"))
     inputs.file(workspaceRoot.resolve("Cargo.toml"))
     inputs.file(workspaceRoot.resolve("Cargo.lock"))

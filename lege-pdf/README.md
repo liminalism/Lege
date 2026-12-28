@@ -27,7 +27,7 @@ A nested Cargo workspace, excluded from the root workspace, licensed Apache-2.0.
 | `read/` (`lege-pdf-read`) | the `exprim` crate root (`exprim::RenderSession`, …) |
 | `print/` (`lege-pdf-print`) | `exprim::print`, behind the `print` feature |
 | `agent/` (`lege-pdf`) | `agent/`, package `exprim-agent`, binary `exprim` |
-| `pdf-render-wgpu`, the `pdf-postprocess` GPU executor | stayed in Lege as `../lege-render-wgpu` (they need `lege-gpu`) |
+| `pdf-render-wgpu`, the `pdf-postprocess` GPU executor | stayed in Lege as `../lege-render-wgpu` (they need `lege-inference`) |
 
 ## Build
 

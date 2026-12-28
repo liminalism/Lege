@@ -1,11 +1,11 @@
-//! PP-OCRv6 over the lege-gpu wgpu runtime: no native library, so it cross-compiles (why Tesseract
+//! PP-OCRv6 over the lege-inference runtime: no native library, so it cross-compiles (why Tesseract
 //! was dropped). The recognizer is multilingual, so `lang` is accepted but unused; only English is
 //! validated end-to-end. Assets are prepared by `lege-process/scripts/prepare_ppocr_models.py` (stock
 //! Paddle exports do not load); check a new generation with `tests/model_generation_probe.rs`.
 
 use anyhow::{Context, Result};
 use image::{GrayImage, RgbImage};
-use lege_gpu::vision::{
+use lege_inference::vision::{
     Detector, LayoutConfig, LayoutDetector, RecLine, RecRecognizer, TextBox, TokenRecognizer,
     TokenRecognizerConfig,
 };
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use crate::types::{OcrLineResult, OcrResult, OcrWord};
 
 // Selects the DB detection thresholds, which differ between PP-OCR generations.
-const EMBEDDED_GENERATION: lege_gpu::vision::PpOcrGeneration =
-    lege_gpu::vision::PpOcrGeneration::V6;
+const EMBEDDED_GENERATION: lege_inference::vision::PpOcrGeneration =
+    lege_inference::vision::PpOcrGeneration::V6;
 
 static EMBEDDED_DET: &[u8] = include_bytes!("../assets/ppocr-det.onnx");
 static EMBEDDED_REC: &[u8] = include_bytes!("../assets/ppocr-rec.onnx");
@@ -54,7 +54,7 @@ impl RecognitionScheduler {
         let config = config.normalized();
         let (sender, receiver) = mpsc::sync_channel(config.queue_capacity);
         std::thread::Builder::new()
-            .name("lege-ocr-gpu-scheduler".to_string())
+            .name("lege-ocr-scheduler".to_string())
             .spawn(move || recognition_worker(recognizer, receiver, config))
             .context("failed to start OCR recognition scheduler")?;
         Ok(Self { sender })
@@ -214,7 +214,11 @@ impl PaddleSpecialists {
                 bbox: [x0, y0, x1, y1],
                 detection_confidence: Some(detection.confidence),
                 recognition_confidence,
-                provider: "paddle-wgpu-specialist".to_string(),
+                provider: if lege_inference::vision::hardware_gpu_available() {
+                    "paddle-wgpu-specialist"
+                } else {
+                    "paddle-cpu-specialist"
+                }.to_string(),
                 model,
                 content,
             });
@@ -770,7 +774,7 @@ fn ocr_line_to_rec_line(line: OcrLineResult) -> RecLine {
         words: line
             .words
             .into_iter()
-            .map(|word| lege_gpu::vision::RecWord {
+            .map(|word| lege_inference::vision::RecWord {
                 text: word.text,
                 x0: word.bbox_crop_local[0],
                 x1: word.bbox_crop_local[2],

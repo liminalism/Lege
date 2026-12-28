@@ -57,7 +57,7 @@ record lege-ecosystem-perf.renderer-headsup.all-renderers-averages-20261106/1 : 
 
 record lege-ecosystem-perf.renderer-headsup.font-index-lazy-sparse-20261104/1 : observation {
     title "System font index made lazy and sparse: cold start 133 -> 8 ms"
-    state verified
+    state superseded
     statement """
         FolderFontProvider (pdf-font system.rs) read every installed font file in full at construction, 389 MB over 535
         entries on this machine, costing ~130 ms before the first page of every cold process; the November harness timed
@@ -73,9 +73,28 @@ record lege-ecosystem-perf.renderer-headsup.font-index-lazy-sparse-20261104/1 : 
     author "dk"
 }
 
+record lege-ecosystem-perf.renderer-headsup.font-index-lazy-sparse-20261104/2 : observation {
+    title "System font index made lazy and sparse: cold start 133 -> 8 ms"
+    state verified
+    statement """
+        FolderFontProvider (pdf-font system.rs) read every installed font file in full at construction, 389 MB over 535
+        entries on this machine, costing ~130 ms before the first page of every cold process; the November harness timed
+        that inside every whole-document figure (viaduct 15.7 vs PDFium 60 pages/s was almost entirely this). The index is
+        now built lazily on first lookup and reads only the table directory, name and OS/2 tables per file (sparse reader,
+        whole-file fallback, parity test over all installed fonts). Viaduct page-0 first visit 133 -> 7.8 ms, viaduct
+        whole document 191 -> 50 ms (parity with PDFium), xenosystems 8 workers 739 -> 589 ms. cargo test -p pdf-font passes.
+        Uncommitted. Evidence: .agent/scratch/pdf-render-headsup-20261104/variance-investigation.md section 6.
+        """
+    observed_at git:d39b8f1a81890f6a9f2697c0250e0c604c7d4e68
+    method command
+    watches [ "Cargo.toml", "Cargo.lock" ]
+    supersedes [ @lege-ecosystem-perf.renderer-headsup.font-index-lazy-sparse-20261104/1 ]
+    author "dk"
+}
+
 record lege-ecosystem-perf.renderer-headsup.jpx-headroom-fix-20261104/1 : observation {
     title "JPX decode headroom 2 -> 1: MRC scan pages 2.6x faster at 144 DPI, agreement unchanged"
-    state verified
+    state superseded
     statement """
         Removing the 2x SUPERSAMPLE_HEADROOM from codec_target_size (pdf-render-cpu prepared.rs; now 1.0, override
         PDF_RENDERER_JPX_HEADROOM) lets the JPX codec take the one-level reduction at viewer resolution. Chinese-medicine
@@ -92,6 +111,26 @@ record lege-ecosystem-perf.renderer-headsup.jpx-headroom-fix-20261104/1 : observ
         "lege-pdf/render/crates/pdf-render-cpu/src/prepared.rs",
         "lege-pdf/render/crates/pdf-image/src/jpx.rs"
     ]
+    author "dk"
+}
+
+record lege-ecosystem-perf.renderer-headsup.jpx-headroom-fix-20261104/2 : observation {
+    title "JPX decode headroom 2 -> 1: MRC scan pages 2.6x faster at 144 DPI, agreement unchanged"
+    state verified
+    statement """
+        Removing the 2x SUPERSAMPLE_HEADROOM from codec_target_size (pdf-render-cpu prepared.rs; now 1.0, override
+        PDF_RENDERER_JPX_HEADROOM) lets the JPX codec take the one-level reduction at viewer resolution. Chinese-medicine
+        100 pages at 144 DPI: serial 494 -> 191 ms/page (PDFium 185); 8 workers harness env 9.2 -> 23.9 pages/s
+        (PDFium 8 procs 30.4); 20 workers automatic 11.0 -> 32.9 pages/s. 72 DPI serial 181-190 -> 79 ms/page (PDFium 64).
+        Harness-metric agreement with the retained old-Lege and PDFium rasters is unchanged on 20 sampled pages of
+        chinese-medicine, Structures and centralpark at both scales (mean abs diff vs old Lege 0.13-0.45/255);
+        cargo test -p pdf-render-cpu passes. Uncommitted in the working tree. Evidence:
+        .agent/scratch/pdf-render-headsup-20261104/variance-investigation.md section 5 and variance-investigation/headroom-fix/.
+        """
+    observed_at git:279debcc0b71e61bf495e71f12c89991883c3323
+    method command
+    watches [ "Cargo.toml", "Cargo.lock" ]
+    supersedes [ @lege-ecosystem-perf.renderer-headsup.jpx-headroom-fix-20261104/1 ]
     author "dk"
 }
 
@@ -121,7 +160,7 @@ record lege-ecosystem-perf.renderer-headsup.lege-vs-rust-renderers-20261104/1 : 
 
 record lege-ecosystem-perf.renderer-headsup.memory-lege-vs-pdfium-processes-20261104/1 : observation {
     title "Memory: 8 PDFium processes ~1.8x one 8-worker Lege process, not 8x"
-    state verified
+    state superseded
     statement """
         Peak process-tree RSS, chinese-medicine at 144 DPI, after the JPX headroom fix: Lege 1 worker 225-230 MB, 8 workers
         374-408 MB (was 1,000 MB before the fix), 20 workers 470-565 MB. PDFium: 1 process 177 MB and 8 processes 708 MB
@@ -138,9 +177,28 @@ record lege-ecosystem-perf.renderer-headsup.memory-lege-vs-pdfium-processes-2026
     author "dk"
 }
 
+record lege-ecosystem-perf.renderer-headsup.memory-lege-vs-pdfium-processes-20261104/2 : observation {
+    title "Memory: 8 PDFium processes ~1.8x one 8-worker Lege process, not 8x"
+    state verified
+    statement """
+        Peak process-tree RSS, chinese-medicine at 144 DPI, after the JPX headroom fix: Lege 1 worker 225-230 MB, 8 workers
+        374-408 MB (was 1,000 MB before the fix), 20 workers 470-565 MB. PDFium: 1 process 177 MB and 8 processes 708 MB
+        when the document is opened from the file; the harness's worker keeps two in-memory copies of the 85 MB file per
+        process and recorded 339 / 2,172 MB. Eight PDFium processes therefore cost ~1.8x Lege's eight workers, not 8x.
+        Evidence: .agent/scratch/pdf-render-headsup-20261104/variance-investigation.md section 7 and variance-investigation/memory/.
+        """
+    observed_at git:d39b8f1a81890f6a9f2697c0250e0c604c7d4e68
+    method command
+    watches [ "Cargo.toml", "Cargo.lock" ]
+    supersedes [
+        @lege-ecosystem-perf.renderer-headsup.memory-lege-vs-pdfium-processes-20261104/1
+    ]
+    author "dk"
+}
+
 record lege-ecosystem-perf.renderer-headsup.merged-three-areas-20261104/1 : observation {
     title "Merged per-area work: Lege leads Hayro on 4/8 documents serially, bit-identical, faster everywhere"
-    state verified
+    state superseded
     statement """
         After merging the three per-area branches (jp2lam serial decode 945a9cc9, text/vector fill f6c2566c, image draw
         kernels 035660da) the renderer is bit-identical to 5951f37a on 3698/3698 corpus page renders and faster on every
@@ -165,9 +223,31 @@ record lege-ecosystem-perf.renderer-headsup.merged-three-areas-20261104/1 : obse
     author "dk"
 }
 
+record lege-ecosystem-perf.renderer-headsup.merged-three-areas-20261104/2 : observation {
+    title "Merged per-area work: Lege leads Hayro on 4/8 documents serially, bit-identical, faster everywhere"
+    state verified
+    statement """
+        After merging the three per-area branches (jp2lam serial decode 945a9cc9, text/vector fill f6c2566c, image draw
+        kernels 035660da) the renderer is bit-identical to 5951f37a on 3698/3698 corpus page renders and faster on every
+        private test document: 1.0x (viaduct, pure vector, untouched) to 4.2x (xenosystems at 8 workers). Against Hayro
+        0.9.0, serial P-core pinned at 144 DPI, Lege now leads 4 of 8 (xenosystems 1.29x, chinese-medicine 1.28x, sahib
+        1.22x, beans 1.38x), ties centralpark (0.97) and trails Structures 0.74 (JBIG2 generic decode ~6 ns/px and masked
+        draw missing the area-min fast path), viaduct 0.67 (vector fill untouched), vogtle 0.85 (1.02 at 72 DPI). At 8
+        workers vogtle drops to 0.59: Lege scales 2.0x vs Hayro 2.9x on a 22-page book, a pipeline ramp cost. pdf-render is
+        behind both everywhere. Tests: 626 renderer-crate + 464 jp2lam, 0 failed. Evidence:
+        .agent/scratch/pdf-render-headsup-20261104/variance-investigation.md section 10, variance-investigation/merged/,
+        and the three notes in dev-notes/lege-pdf/render-refinement/performance-history/*-20261104.md.
+        """
+    observed_at git:9c93b580bf068a22f1dc8057134708867d6be1df
+    method command
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem-perf.renderer-headsup.merged-three-areas-20261104/1 ]
+    author "dk"
+}
+
 record lege-ecosystem-perf.renderer-headsup.minified-stencil-coverage-20261106/1 : observation {
     title "Minified stencil /Mask now coverage-averaged: Lege 72 DPI agreement 79.3% -> 97.5%, cost 4-8% on MRC stencil books"
-    state verified
+    state superseded
     statement """
         Lege's 72 DPI disagreements on chinese-medicine (242 pages) and centralparktest-repair (94) came from MRC pages whose JPX foreground is cut out by a hard 1-bit stencil /Mask (ABBYY/LuraDocument shape). Lege point-sampled that mask all-or-nothing even when it was shrunk ~4x. The result was aliased text with dropped thin strokes, while PDFium, MuPDF and Hayro average the mask's coverage. Fix (working tree on top of 13109aed, uncommitted at observation): `PreparedImage::minified_stencil_as_coverage` (pdf-render-cpu/src/image.rs), called at the top of `paint_image` (exec.rs), re-expresses a 1-bit stencil that the draw minifies as the equivalent 1-bit /SMask, with polarity carried by /Decode ([1 0] by default, [0 1] for an inverted stencil). Draws that do not minify the mask are unchanged. Pool7 majority agreement at 72 DPI: Lege 79.3% -> 97.5%; it is unchanged at 100% at 144 DPI. Remaining 72 DPI disagreements: 44 Structures pages, where Lege agrees with Hayro, zpdf and MuPDF and differs only from PDFium/pdf-render by 5-7% gross, a filter-phase difference that Hayro shares; and 3 vogtle vector-text pages with a slight antialiasing tone difference (Lege's mean is within 0.1 grey level of MuPDF's). Cost, interleaved A/B of a HEAD worktree build against the fix, 5 reps, P-core pinned: chinese-medicine 0.95-0.96x, centralpark 0.92-0.93x, Structures (soft-mask control) 0.98-0.99x. Unit test `minified_stencil_averages_coverage`; pdf-render-cpu tests pass. Data: .agent/scratch/pdf-render-headsup-20261106/{accuracy/pool7, accuracy/pool7-prefix, ab-fix.log}.
         """
@@ -179,6 +259,21 @@ record lege-ecosystem-perf.renderer-headsup.minified-stencil-coverage-20261106/1
     ]
     review_after 2026-12-06
     derived_from [ @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106 ]
+    author "dk"
+}
+
+record lege-ecosystem-perf.renderer-headsup.minified-stencil-coverage-20261106/2 : observation {
+    title "Minified stencil /Mask now coverage-averaged: Lege 72 DPI agreement 79.3% -> 97.5%, cost 4-8% on MRC stencil books"
+    state verified
+    statement """
+        Lege's 72 DPI disagreements on chinese-medicine (242 pages) and centralparktest-repair (94) came from MRC pages whose JPX foreground is cut out by a hard 1-bit stencil /Mask (ABBYY/LuraDocument shape). Lege point-sampled that mask all-or-nothing even when it was shrunk ~4x. The result was aliased text with dropped thin strokes, while PDFium, MuPDF and Hayro average the mask's coverage. Fix (working tree on top of 13109aed, uncommitted at observation): `PreparedImage::minified_stencil_as_coverage` (pdf-render-cpu/src/image.rs), called at the top of `paint_image` (exec.rs), re-expresses a 1-bit stencil that the draw minifies as the equivalent 1-bit /SMask, with polarity carried by /Decode ([1 0] by default, [0 1] for an inverted stencil). Draws that do not minify the mask are unchanged. Pool7 majority agreement at 72 DPI: Lege 79.3% -> 97.5%; it is unchanged at 100% at 144 DPI. Remaining 72 DPI disagreements: 44 Structures pages, where Lege agrees with Hayro, zpdf and MuPDF and differs only from PDFium/pdf-render by 5-7% gross, a filter-phase difference that Hayro shares; and 3 vogtle vector-text pages with a slight antialiasing tone difference (Lege's mean is within 0.1 grey level of MuPDF's). Cost, interleaved A/B of a HEAD worktree build against the fix, 5 reps, P-core pinned: chinese-medicine 0.95-0.96x, centralpark 0.92-0.93x, Structures (soft-mask control) 0.98-0.99x. Unit test `minified_stencil_averages_coverage`; pdf-render-cpu tests pass. Data: .agent/scratch/pdf-render-headsup-20261106/{accuracy/pool7, accuracy/pool7-prefix, ab-fix.log}.
+        """
+    observed_at git:13109aed7024d67dbb874238be07c6e64414e78d
+    method command
+    watches [ "Cargo.toml", "Cargo.lock" ]
+    review_after 2026-12-06
+    derived_from [ @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106 ]
+    supersedes [ @lege-ecosystem-perf.renderer-headsup.minified-stencil-coverage-20261106/1 ]
     author "dk"
 }
 
@@ -204,7 +299,7 @@ record lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/1 : obs
 
 record lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/2 : observation {
     title "Renderer comparison 2026-11-06 (idle machine): Lege is faster than all six renderers tested"
-    state verified
+    state superseded
     statement """
         Official idle-machine comparison of Lege (lege-pdf renderer at 13109aed) with six renderers on the eight-document D:/pdf-test corpus (1,849 pages). Lege speed multiple = geometric mean, over 8 documents x {72, 144} DPI x {1, 8} workers, of Lege's median whole-document pages/s divided by the other renderer's (above 1 means Lege is faster): PDFium 158.0.8125 1.40x (cells 0.65-2.39x; PDFium is faster only on beans); MuPDF 1.28.6 2.26x (0.86-12.34x); Hayro 0.9.0 1.36x (0.95-1.99x); zpdf 0.18.0 CPU 4.49x (1.80-17.21x); pdf-render 1.3.0 4.54x; pdf-toolkit 0.3.13 5.36x. Majority-agreement accuracy (72 / 144 DPI / mean): Lege 79.3/100/89.6%; PDFium 93.2/100/96.6; MuPDF 95.9/99.9/97.9; Hayro 96.4/100/98.2; zpdf 99.2/99.5/99.4; pdf-render 80.9/99.9/90.4; pdf-toolkit 44.7/71.7/58.2. Lege's gap is entirely at 72 DPI: 383 scanned/bilevel pages where thin text breaks up when minified. zpdf renders 9 Structures MRC pages solid black. Timing protocol: P-core pinned, one child process per job, engines rotated each repetition. Lege, PDFium, MuPDF and Hayro were timed 3 times (median; spread per cell about 8-13% median); zpdf, pdf-render and pdf-toolkit were timed once. PDFium/MuPDF memory was not measured. Full tables: docs/measurements/pdf-renderer-comparison-2026-11-06.md. Supersedes the 2026-11-04 result, which had Hayro ahead.
         """
@@ -225,9 +320,24 @@ record lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/2 : obs
     author "dk"
 }
 
+record lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/3 : observation {
+    title "Renderer comparison 2026-11-06 (idle machine): Lege is faster than all six renderers tested"
+    state verified
+    statement """
+        Official idle-machine comparison of Lege (lege-pdf renderer at 13109aed) with six renderers on the eight-document D:/pdf-test corpus (1,849 pages). Lege speed multiple = geometric mean, over 8 documents x {72, 144} DPI x {1, 8} workers, of Lege's median whole-document pages/s divided by the other renderer's (above 1 means Lege is faster): PDFium 158.0.8125 1.40x (cells 0.65-2.39x; PDFium is faster only on beans); MuPDF 1.28.6 2.26x (0.86-12.34x); Hayro 0.9.0 1.36x (0.95-1.99x); zpdf 0.18.0 CPU 4.49x (1.80-17.21x); pdf-render 1.3.0 4.54x; pdf-toolkit 0.3.13 5.36x. Majority-agreement accuracy (72 / 144 DPI / mean): Lege 79.3/100/89.6%; PDFium 93.2/100/96.6; MuPDF 95.9/99.9/97.9; Hayro 96.4/100/98.2; zpdf 99.2/99.5/99.4; pdf-render 80.9/99.9/90.4; pdf-toolkit 44.7/71.7/58.2. Lege's gap is entirely at 72 DPI: 383 scanned/bilevel pages where thin text breaks up when minified. zpdf renders 9 Structures MRC pages solid black. Timing protocol: P-core pinned, one child process per job, engines rotated each repetition. Lege, PDFium, MuPDF and Hayro were timed 3 times (median; spread per cell about 8-13% median); zpdf, pdf-render and pdf-toolkit were timed once. PDFium/MuPDF memory was not measured. Full tables: docs/measurements/pdf-renderer-comparison-2026-11-06.md. Supersedes the 2026-11-04 result, which had Hayro ahead.
+        """
+    observed_at git:13109aed7024d67dbb874238be07c6e64414e78d
+    method command
+    watches [ "Cargo.toml", "Cargo.lock" ]
+    review_after 2026-12-06
+    derived_from [ @lege-ecosystem-perf.renderer-headsup.all-renderers-averages-20261106 ]
+    supersedes [ @lege-ecosystem-perf.renderer-headsup.official-comparison-20261106/2 ]
+    author "dk"
+}
+
 record lege-ecosystem-perf.renderer-headsup.round3-merged-20261104/1 : observation {
     title "Round 3 merged: Lege ahead of Hayro on 7/8 documents serially, bit-identical; render crates 0.4.0, jp2lam 0.3.1, jbig2enc-rust 0.6.1"
-    state verified
+    state superseded
     statement """
         Round 3 (three bounded Opus workers, merged as d9c6d147 / a15c7c45 / 2503eece) keeps the renderer bit-identical
         on 3698/3698 corpus page renders and, serially at 144 DPI P-core pinned, puts Lege ahead of Hayro 0.9.0 on 7 of 8
@@ -256,9 +366,34 @@ record lege-ecosystem-perf.renderer-headsup.round3-merged-20261104/1 : observati
     author "dk"
 }
 
+record lege-ecosystem-perf.renderer-headsup.round3-merged-20261104/2 : observation {
+    title "Round 3 merged: Lege ahead of Hayro on 7/8 documents serially, bit-identical; render crates 0.4.0, jp2lam 0.3.1, jbig2enc-rust 0.6.1"
+    state verified
+    statement """
+        Round 3 (three bounded Opus workers, merged as d9c6d147 / a15c7c45 / 2503eece) keeps the renderer bit-identical
+        on 3698/3698 corpus page renders and, serially at 144 DPI P-core pinned, puts Lege ahead of Hayro 0.9.0 on 7 of 8
+        documents: Structures 1.66x, xenosystems 1.65x, chinese-medicine 1.46x, beans 1.36x, centralpark 1.30x, sahib
+        1.29x, vogtle 1.09x, viaduct 0.99x (tie). Remaining losses: beans at 72 DPI 0.77x (fixed per-page cost, glyph-cache
+        misses) and vogtle at 8 workers 0.62x (22 pages; Lege scales 2.2x vs Hayro 3.1x, a pipeline ramp question).
+        Levers landed: whole-glyph blend_mask_rect with in-kernel coverage count, solid fills from scanline runs, cached
+        Indexed expansion, exact row box filter and uniform-mask shortcuts for masked area-min, windowed JBIG2 generic
+        decoder (Structures p0 mask 28.8 -> 7.8 ms). Corrections to earlier records: viaduct is three JPEG images, not
+        vector; the Structures JBIG2 layer is a 1-bit /SMask already on the masked fast path. Versions: render crates
+        0.4.0 (explicit, CHANGELOG added), jp2lam 0.3.1, jbig2enc-rust 0.6.1. Suites: 291 + 270 + the real-stream
+        equivalence pass; the six tests in jbig2enc-rust/tests/roundtrip_after_fix.rs need an external jbig2dec binary
+        absent on this host. Evidence: .agent/scratch/pdf-render-headsup-20261104/variance-investigation.md section 11,
+        variance-investigation/round3/, and the dated notes in dev-notes/lege-pdf/render-refinement/performance-history/.
+        """
+    observed_at git:58e7d7de4f41392c786976fd76fdf89edbc64c75
+    method command
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem-perf.renderer-headsup.round3-merged-20261104/1 ]
+    author "dk"
+}
+
 record lege-ecosystem-perf.renderer-headsup.round4-followups-20261104/1 : observation {
     title "Round 4 follow-ups: scheduler window, font dedup, adaptive flattening, masked alpha pass, low-bit-depth image path; halftone/HENSKIP tested"
-    state verified
+    state superseded
     statement """
         Round 4 (2026-11-04, main checkout, no worktrees or implementation subagents, no version change; commit e7d1b298eba07cac3f8da5ea8a0ba0514f7cdf54) took the
         round-3 "next levers" one at a time. (1) Short-document ramp: the scheduler's fixed reorder window of 12 starved the render
@@ -297,9 +432,44 @@ record lege-ecosystem-perf.renderer-headsup.round4-followups-20261104/1 : observ
     author "dk"
 }
 
+record lege-ecosystem-perf.renderer-headsup.round4-followups-20261104/2 : observation {
+    title "Round 4 follow-ups: scheduler window, font dedup, adaptive flattening, masked alpha pass, low-bit-depth image path; halftone/HENSKIP tested"
+    state verified
+    statement """
+        Round 4 (2026-11-04, main checkout, no worktrees or implementation subagents, no version change; commit e7d1b298eba07cac3f8da5ea8a0ba0514f7cdf54) took the
+        round-3 "next levers" one at a time. (1) Short-document ramp: the scheduler's fixed reorder window of 12 starved the render
+        workers on short documents; the default is now reorder_window_for(compile, render) = 4 slots per worker, floor 12, with the
+        page feed sized to it, and the document font cache resolves each font once across compile workers (per-font slot with an
+        in-flight lock). vogtle at 8 workers: 0.62x -> level with hayro (best of three 45 -> 38 ms vs 39). (2) Glyph-cache misses:
+        outline curves are flattened adaptively (fewest uniform segments within 1/16 px, FreeType's threshold, cap 64) instead of a
+        fixed 8 per curve; beans serial 72 DPI 22.7 -> 14.7 ms (0.77x -> 1.31x hayro). This is the one output change: 2-7% of text
+        pixels move by 4 levels on average, max 28; PDF_RENDERER_OUTLINE_SEGMENTS=8 reproduces the old output byte for byte and the
+        corpus hash check runs under it (3698/3698 vs 035660da). (3) Masked area-min alpha pass skips clear runs: Structures' masked
+        draw 7.7 -> 7.3 ms per page, exact; the AVX2 horizontal pass from the hand-off profiled at 2% and was not built. (4) JBIG2
+        halftone, tested not changed: a halftone-region PDF made with Lege 1.5.1 (--halftone --text-format jbig2, viaduct; HENSKIP=0,
+        Lege's encoder never sets it) and synthetic HENSKIP=1 streams all decode identically to hayro; the one defect was in
+        jbig2enc-rust's test-only stream writer, which fed skipped cells' values into later contexts (T.88 6.2.5.7 has 0), fixed
+        in tests/common/writer.rs; the decoder is unchanged. (5) Found by that test: 1-, 2- and 4-bit single-component images drawn
+        axis-aligned at or above their resolution (Lege's own JBIG2/CCITT pages) had no fast path and took the generic per-pixel
+        loop at ~30 ns a pixel; the new lookup-table nearest painter is byte-identical (unit test; 3740/3740 hashes vs the
+        pre-change adapter) and brings Lege's own output from 105 to 5.5 ms per page at 144 DPI (hayro 8.3) and 27.5 to 1.9 ms at
+        72 DPI (hayro 3.9); the halftone pages 175-205 -> 9-10 ms. JPEG Huffman and page composition examined, unchanged.
+        Timing drive (round-4 vs round-3 adapter vs hayro 0.9.0, one run, P-core pinned), serial 144 DPI lege/hayro:
+        Structures 1.67x, beans 1.41x, centralpark 1.48x, chinese-medicine 1.39x, sahib 1.38x, viaduct 1.06x, vogtle 1.04x, xenosystems 1.61x; serial 72 DPI: Structures 1.53x, beans 1.09x, centralpark 1.78x, chinese-medicine 1.33x, sahib 1.88x, viaduct 1.07x, vogtle 1.00x, xenosystems 1.73x; 8 workers 144 DPI: Structures 1.80x, beans 1.27x, centralpark 1.28x, chinese-medicine 1.74x, sahib 1.15x, viaduct 1.07x, vogtle 0.91x, xenosystems 1.44x. Suites 292 + 360, clippy 0 errors. Evidence:
+        .agent/scratch/pdf-render-headsup-20261104/variance-investigation.md section 12, variance-investigation/round4/ (incl.
+        halftone/ with the Lege-made PDFs, the HENSKIP streams and the scanner), and
+        dev-notes/lege-pdf/render-refinement/performance-history/optimization-round4-followups-20261104.md.
+        """
+    observed_at git:e7d1b298eba07cac3f8da5ea8a0ba0514f7cdf54
+    method manual
+    watches [ "Cargo.toml", "Cargo.lock", "lege-process/Cargo.toml" ]
+    supersedes [ @lege-ecosystem-perf.renderer-headsup.round4-followups-20261104/1 ]
+    author "dk"
+}
+
 record lege-ecosystem-perf.renderer-headsup.timing-variance-20261104/1 : observation {
     title "Nov-04 renderer head-to-head timing variance explained: protocol change plus JPX full-resolution decode"
-    state verified
+    state superseded
     statement """
         The 2026-11-04 renderer head-to-head timings differ from the July/August pdfium-diff bench results for three
         methodological reasons and one real engine cost. (1) July measured Lege on 20 threads with nested JPX/image-row
@@ -323,5 +493,30 @@ record lege-ecosystem-perf.renderer-headsup.timing-variance-20261104/1 : observa
         "lege-pdf/render/crates/pdf-font/src/system.rs",
         "lege-pdf/render/README.md"
     ]
+    author "dk"
+}
+
+record lege-ecosystem-perf.renderer-headsup.timing-variance-20261104/2 : observation {
+    title "Nov-04 renderer head-to-head timing variance explained: protocol change plus JPX full-resolution decode"
+    state verified
+    statement """
+        The 2026-11-04 renderer head-to-head timings differ from the July/August pdfium-diff bench results for three
+        methodological reasons and one real engine cost. (1) July measured Lege on 20 threads with nested JPX/image-row
+        parallelism in a pre-warmed process against single-threaded PDFium; November is 8-vs-8 with nested parallelism
+        off, cold processes, and PDFium in 8 processes (5.7x its serial rate). (2) The serial dump pass ran Lege with
+        PDF_RENDERER_JPX_CONCURRENCY=1 (unrecognised = Budgeted(8)) while timing used serial: 92 vs 195 ms/page on
+        chinese-medicine 72 DPI. (3) No CPU affinity on the i7-13700H: pinned P-cores 178-181 ms/page, E-cores 293,
+        and one unpinned full run landed at 315; single-pass serial numbers carry a 1.6x error bar. Cold start adds
+        130-480 ms (system font directory scan of 535 files plus first-page caches), which is the whole result for the
+        3-page documents. (4) The real cost: on the JPX/MRC books the renderer is 13-23 ms/page warm but jp2lam decodes
+        both full-page JPX layers at full resolution at 144 DPI (SUPERSAMPLE_HEADROOM=2 in pdf-render-cpu prepared.rs
+        rejects the one-level reduction), 300-380 ms per layer serial; Lege peaks at ~11 pages/s with the whole machine
+        vs PDFium 30 pages/s with 8 processes. Report and raw data:
+        .agent/scratch/pdf-render-headsup-20261104/variance-investigation.md and variance-investigation/.
+        """
+    observed_at git:279debcc0b71e61bf495e71f12c89991883c3323
+    method command
+    watches [ "Cargo.toml", "Cargo.lock" ]
+    supersedes [ @lege-ecosystem-perf.renderer-headsup.timing-variance-20261104/1 ]
     author "dk"
 }

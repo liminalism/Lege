@@ -593,11 +593,7 @@ pub fn run_image_debug_mode(
     let output_dir = output_dir.unwrap_or_else(|| dated_debug_dir(&image_path, "image_debug"));
     std::fs::create_dir_all(&output_dir)?;
 
-    let method = if crate::color::binarizes_on_gpu() {
-        "binarizer model (GPU)"
-    } else {
-        "adaptive Sauvola/Otsu (CPU fallback)"
-    };
+    let method = crate::color::binarization::best_provider()?;
 
     info_println!("Image Debug Mode");
     info_println!("  Input: {}", image_path.display());

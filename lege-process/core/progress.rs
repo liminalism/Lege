@@ -858,6 +858,7 @@ impl ProgressTracker {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn current_metrics(&self) -> ProgressMetrics {
         let state = self.state.lock().unwrap();
         state.metrics

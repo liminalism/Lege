@@ -14,10 +14,10 @@ Lege is a fully-automatic PDF processor for E-Ink ebook readers. It renders PDF 
 | `lege` | `lege-process/` | CLI binary + core processing library |
 | Process crate roots | `lege-process/core/{lib,main}.rs` | Rust library and binary roots |
 | Process modules | `lege-process/{pipeline,encoding,color,colorquant,dewarp,ocr,reflow,resize}/` | Major processing subsystems wired from `core/lib.rs` with `#[path]` |
-| `lege-gpu` | `lege-gpu/` | wgpu GPU compute: adaptive binarization kernels, resize, custom ONNX runtime (layout, binarizer, flatten and OCR models) |
+| `lege-inference` | `lege-inference/` | wgpu GPU compute: adaptive binarization kernels, resize, custom ONNX runtime (layout, binarizer, flatten and OCR models) |
 | `lege-ocr` | `lege-ocr/` | Shared OCR library + `lege-ocr-debug` |
 | `lege-pdf-write` | `lege-pdf/write/` | Typed append-only PDF writer |
-| `lege-render-wgpu` | `lege-render-wgpu/` | wgpu image renderer + GPU postprocess executor over exprim (needs `lege-gpu`) |
+| `lege-render-wgpu` | `lege-render-wgpu/` | wgpu image renderer + GPU postprocess executor over exprim (needs `lege-inference`) |
 | `exprim` | GitHub `liminalism/exprim` `main` (sibling checkout `../exprim/` for development) | PDF engine: reading, text, rendering, printing (`print` feature); the `exprim` agent CLI/MCP server is `../exprim/agent` |
 | `jbig2enc-rust` | GitHub `liminalism/exprim` `main` (`codecs/jbig2enc-rust/`) | JBIG2 encoder/decoder |
 | `jp2lam` | GitHub `liminalism/exprim` `main` (`codecs/jp2lam/`) | JPEG2000 codec |
@@ -89,7 +89,7 @@ cargo run -- <pdf-file>
 cargo deb
 
 # Single crate build
-cargo build -p lege-gpu
+cargo build -p lege-inference
 ```
 
 Run `cargo latest` after pushing exprim (or liminalkit) changes: a plain build
@@ -127,7 +127,7 @@ cargo test --features debug-logging -- --nocapture
 | `debug-logging` | Enables `perf_log!`, `info_log!`, `warn_log!` macros; activates per-region timing |
 | `jp2-lam` (default) | Enables JPEG2000 encoding via the `jp2lam` library |
 | `profiling` | Inherits `debug-logging`; use with `--profile profiling` for flamegraph-compatible builds |
-| `debug-layers` | Propagated to `lege-gpu` for wgpu validation layer diagnostics |
+| `debug-layers` | Propagated to `lege-inference` for wgpu validation layer diagnostics |
 | `dewarp` (default) | Embeds the page-flattening model behind "Flatten page" / `--flatten` (two files, 21 MB); without it the model is read from runtime assets |
 | `sauvola-model` | Embeds the Sauvola model as the no-GPU fallback of binarization (default: the adaptive CPU algorithm) |
 
@@ -164,14 +164,14 @@ Key files per concern:
 
 `lege-process/core/engine.rs` is a thin `include!("engine_impl.rs")` redirect to
 `lege-process/core/engine_impl.rs` (the `LayoutEngine` wrapping
-`lege_gpu::vision::LayoutDetector` on wgpu). The embedded model is RF-DETR-S v2
+`lege_inference::vision::LayoutDetector` on wgpu). The embedded model is RF-DETR-S v2
 (`lege-process/models/layout-rfdetr-s.md`), exported to the PP-DocLayout contract (23 class ids).
 Its boxes are used as detected: no correction, no growing, no line-art test. An image box is a
 picture overlay unless it lies on text.
 
 `ContentCategory` (in `lege-process/core/types.rs`) is the single source of truth for what a detection means downstream — never use raw layout class IDs outside of `types.rs`.
 
-## GPU backend (`lege-gpu`)
+## GPU backend (`lege-inference`)
 
 - **`vision/`** — Custom ONNX runtime: loads `.onnx` protobuf, folds constants, lowers ops to wgpu compute shaders. No `ort`/`tract` dependency. `vision/api.rs` holds the resident adapters: `LayoutDetector`, `SauvolaProcessor` (the binarizer model), `DewarpNet` (page flattening), the PP-OCR detector and recognizer.
 - **`resize/`** — wgpu image resize (letterbox + direct).
@@ -194,7 +194,7 @@ Two methods, chosen by the GUI's Text row (Best | Fast | Grayscale) and
   worse (heavier strokes, lost light-gray detail) on born-digital PDFs, which
   are not what a rasterizer is for.
 - **Fast**: adaptive binarization on the wgpu kernels
-  (`lege_gpu::binarization`), about twice the pages per second at 1200 px and
+  (`lege_inference::binarization`), about twice the pages per second at 1200 px and
   more at high resolutions. For bulk jobs. `BinarizationConfig::fast`.
 - **Last resort, no user switch:** without a hardware GPU (or with
   `LEGE_FORCE_CPU_BINARIZATION=1`, or `BinarizationConfig::force_cpu` in
@@ -298,7 +298,7 @@ runtime asset becomes the no-GPU binarizer in any build.
   legacy backend on Linux/macOS only.
 - **Windows**: Vulkan wgpu backend (Direct3D 12 was dropped on 2026-11-08:
   Vulkan matched or beat it on every Lege workload measured, and only Vulkan
-  reaches tensor cores; see `lege-gpu/src/wgpu_setup.rs`), Windows API for
+  reaches tensor cores; see `lege-inference/src/wgpu_setup.rs`), Windows API for
   system dirs. No DXC/ATL build requirement any more. WinRT OCR moved from
   `lege-process/ocr/winocr.rs` into `lege-ocr` in June 2026 (it was not
   removed); `lege-process/ocr/mod.rs` keeps only a `windows_ocr` availability
@@ -312,7 +312,7 @@ runtime asset becomes the no-GPU binarizer in any build.
   `Media_Ocr`/`Graphics_Imaging`/Direct3D feature flags: wgpu requests its own.
 - **Linux/macOS**: Vulkan/Metal wgpu backend.
 - **Tensor cores**: on Vulkan adapters with cooperative matrices (NVIDIA RTX),
-  lege-gpu runs MatMul/Gemm on tensor cores (f16 operands, f32 accumulation);
+  lege-inference runs MatMul/Gemm on tensor cores (f16 operands, f32 accumulation);
   `LEGE_GEMM_COOP=0` disables it, `LEGE_GEMM_KERNEL=tiled` selects the legacy
   f32 kernel.
 - `lege-process/core/windows_dirs.rs` / `app_dirs.rs` — platform-specific config/data directory resolution.

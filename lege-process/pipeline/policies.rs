@@ -296,7 +296,7 @@ impl RegionTask {
 
 #[async_trait::async_trait]
 pub trait DetectionProvider: Send + Sync {
-    async fn run_detection(&self, page: RenderedPageData) -> InferenceResult;
+    async fn run_detection(&self, page: RenderedPageData) -> anyhow::Result<InferenceResult>;
 }
 
 pub trait RegionPolicy: Send + Sync {
@@ -342,8 +342,8 @@ pub struct NoOpDetectionProvider;
 
 #[async_trait::async_trait]
 impl DetectionProvider for NoOpDetectionProvider {
-    async fn run_detection(&self, page: RenderedPageData) -> InferenceResult {
-        InferenceResult {
+    async fn run_detection(&self, page: RenderedPageData) -> anyhow::Result<InferenceResult> {
+        Ok(InferenceResult {
             index: page.index,
             high_res_image: page.high_res_image.clone(),
             inference_image: page.inference_image.clone(),
@@ -353,7 +353,7 @@ impl DetectionProvider for NoOpDetectionProvider {
             original_width_pts: page.original_width_pts,
             original_height_pts: page.original_height_pts,
             has_no_detections: true,
-        }
+        })
     }
 }
 
@@ -473,15 +473,8 @@ pub struct LayoutDetectionProvider {
 
 #[async_trait::async_trait]
 impl DetectionProvider for LayoutDetectionProvider {
-    async fn run_detection(&self, page: RenderedPageData) -> InferenceResult {
-        let dets = match self
-            .inference_handle
-            .detect(page.index, page.inference_image.clone())
-            .await
-        {
-            Ok(d) => d,
-            Err(_) => Vec::new(),
-        };
+    async fn run_detection(&self, page: RenderedPageData) -> anyhow::Result<InferenceResult> {
+        let dets = self.inference_handle.detect(page.index, page.inference_image.clone()).await?;
 
         let has_no_detections = dets.is_empty();
 
@@ -493,7 +486,7 @@ impl DetectionProvider for LayoutDetectionProvider {
             callback(completed, self.total_pages);
         }
 
-        InferenceResult {
+        Ok(InferenceResult {
             index: page.index,
             high_res_image: page.high_res_image.clone(),
             inference_image: page.inference_image.clone(),
@@ -503,7 +496,7 @@ impl DetectionProvider for LayoutDetectionProvider {
             original_width_pts: page.original_width_pts,
             original_height_pts: page.original_height_pts,
             has_no_detections,
-        }
+        })
     }
 }
 

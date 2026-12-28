@@ -1,4 +1,4 @@
-//! Android discards a native library's stdio, and much of the pipeline and lege-gpu prints with
+//! Android discards a native library's stdio, and much of the pipeline and lege-inference prints with
 //! `eprintln!`. Redirecting fds 1 and 2 to logcat captures it without touching shared code.
 
 use std::io::{BufRead, BufReader};

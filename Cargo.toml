@@ -2,7 +2,7 @@
 #
 # This virtual manifest ties together every sub-program of the Lege ecosystem:
 #   * lege-process  — the PDF processor CLI (`lege`) + core library and its GUIs
-#   * lege-gpu       — shared wgpu compute backend (binarization, resize, ONNX)
+#   * lege-inference       — shared wgpu compute backend (binarization, resize, ONNX)
 #   * lege-ocr       — OCR pipeline library + debug binary
 #   * lege-pdf/write — typed, append-only PDF emitter
 #   * lege-render-wgpu — Lege's wgpu backends over the exprim renderer
@@ -19,7 +19,7 @@ members = [
     "lege-process/lege-ipc",    # shared IPC/log types
     "lege-process/GUI/liminalUI", # `lege-gui`: liminalUI processor GUI (the only frontend)
     "lege-process/GUI/rfd",     # vendored file-dialog crate used by the GUI
-    "lege-gpu",                 # `lege_gpu`
+    "lege-inference",                 # `lege_inference`
     "lege-ocr",                 # `lege_ocr`
     "lege-document-ocr/crates/*", # business-grade OCR product libraries
     "lege-document-ocr/cli",    # package `lege-document-ocr-cli`, binary `lege-ocr`
@@ -37,6 +37,7 @@ members = [
 #                              writer live in the sibling ../lview and ../ldoc workspace
 #   (The C ABI binding under lege-misc/bindings is a normal member above.)
 exclude = [
+    "lege-gpu", # compatibility for sibling path consumers
     "lege-pdf/pdf-integrity",
     "lege-docwrite",
 ]

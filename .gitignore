@@ -86,6 +86,7 @@ sources/oracle-sweep-*/
 .akr/cache/
 .agent/scratch/
 .agent/handoffs/
+/.bailiwick/packs/
 # The pattern above contains a slash, so git anchors it to this directory and
 # it misses nested crates (e.g. lege-render-wgpu/.agent/scratch/).
 **/.agent/scratch/

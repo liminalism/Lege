@@ -13,7 +13,7 @@
   PP-DocLayout slot (`pp_image` [1,3,640,640], stretched page, ImageNet normalisation; outputs
   `boxes` [1,300,4] and `scores` [1,23,300]). toc, reference and formula are never emitted (their
   rows of the class map are zero): Lege has no use for them and such regions come out as text.
-  Weights stored as fp16 (no Cast nodes; lege-gpu widens them at load), 58 MB.
+  Weights stored as fp16 (no Cast nodes; lege-inference widens them at load), 58 MB.
 - **Measured on pages reviewed by hand, from books neither model was trained on (decode threshold
   0.20), v1 -> v2:**
 

@@ -9,7 +9,7 @@ pub mod imgops;
 
 use anyhow::{Context, Result};
 use image::RgbImage;
-use lege_gpu::vision::{DewarpNet, DewarpOutput};
+use lege_inference::vision::{DewarpNet, DewarpOutput};
 
 use geom::{Grid, P2};
 use imgops::RgbRef;

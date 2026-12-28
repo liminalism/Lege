@@ -1,6 +1,6 @@
 use anyhow::Result;
 use image::RgbImage;
-use lege_gpu::vision::{LayoutConfig, LayoutDetection, LayoutDetector};
+use lege_inference::vision::{LayoutConfig, LayoutDetection, LayoutDetector};
 
 use crate::nms::{Detection as NmsDetection, DetectionContext, two_pass_nms};
 #[allow(unused_imports)]
@@ -80,7 +80,7 @@ impl LayoutEngine {
             LayoutDetector::new(layout_config)?
         };
         #[cfg(feature = "debug-logging")]
-        info_println!("Using WGPU execution for PP-DocLayout layout detection");
+        info_println!("Layout inference on {}", detector.provider_name());
         Ok(Self {
             provider_name: detector.provider_name(),
             detector,

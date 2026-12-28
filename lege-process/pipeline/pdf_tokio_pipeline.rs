@@ -97,11 +97,7 @@ pub(crate) fn build_inference_future(
         Some(handle) => Box::pin(async move {
             let detections = handle
                 .detect(page_index, rendered.inference_image.clone())
-                .await
-                .unwrap_or_else(|e| {
-                    warn_log!("Page {}: inference failed: {}", page_index, e);
-                    Vec::new()
-                });
+                .await?;
 
             let inference_result = InferenceResult {
                 index: page_index,
@@ -121,22 +117,10 @@ pub(crate) fn build_inference_future(
             })
         }) as BoxFuture<'static, Result<PdfInferenceData>>,
         None => Box::pin(async move {
-            let inference_result = InferenceResult {
-                index: page_index,
-                high_res_image: rendered.high_res_image.clone(),
-                inference_image: rendered.inference_image.clone(),
-                detections: Vec::new(),
-                text_layer: None,
-                detections_are_page_space: true,
-                original_width_pts: rendered.original_width_pts,
-                original_height_pts: rendered.original_height_pts,
-                has_no_detections: true,
-            };
-
-            Ok(PdfInferenceData {
-                rendered,
-                inference_result,
-            })
+            Err(anyhow!(
+                "Layout enabled on page {} without an inference session",
+                rendered.index
+            ))
         }),
     }
 }
@@ -726,7 +710,7 @@ fn preserve_mode_base(
     config: &PipelineConfig,
     has_image_regions: bool,
     skip_full_page_pictures: bool,
-) -> (Vec<u8>, Vec<u8>) {
+) -> Result<(Vec<u8>, Vec<u8>)> {
     let width = adjusted_image.width() as usize;
     let height = adjusted_image.height() as usize;
     let mask = crate::clean_gray::preserve_ink_mask(
@@ -735,7 +719,7 @@ fn preserve_mode_base(
         height,
         &crate::clean_gray::CleanOptions::production_for_height(height, config.invert_input()),
         config.mrc_ink_threshold(),
-        binarize_image(binarization_image, config, false),
+        binarize_image(binarization_image, config, false)?,
     );
     let mut rgb = adjusted_image.as_raw().clone();
     if has_image_regions {
@@ -749,7 +733,7 @@ fn preserve_mode_base(
             -8,
         );
     }
-    (mask, rgb)
+    Ok((mask, rgb))
 }
 
 fn clean_page_for_gray_mrc(
@@ -759,11 +743,11 @@ fn clean_page_for_gray_mrc(
     config: &PipelineConfig,
     page_index: usize,
     force_blank_threshold: bool,
-) -> (Vec<u8>, Option<Vec<u8>>) {
+) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     let opts =
         crate::clean_gray::CleanOptions::production_for_height(height, config.invert_input());
     let clean_result = if config.mrc_adaptive_mask() {
-        let mask = binarize_image(binarization_image, config, false);
+        let mask = binarize_image(binarization_image, config, false)?;
         crate::clean_gray::clean_page_for_mrc_with_mask(
             binarization_image.as_raw(),
             width,
@@ -781,16 +765,16 @@ fn clean_page_for_gray_mrc(
             config.mrc_ink_threshold(),
         )
     };
-    match clean_result {
+    Ok(match clean_result {
         Ok((cleaned, mask)) => (mask, Some(cleaned)),
         Err(e) => {
             log::warn!("clean-gray failed on page {page_index}: {e}; falling back to binarization");
             (
-                binarize_image(binarization_image, config, force_blank_threshold),
+                binarize_image(binarization_image, config, force_blank_threshold)?,
                 None,
             )
         }
-    }
+    })
 }
 
 fn encode_cover_page(
@@ -1358,7 +1342,7 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
             &config,
             has_image_regions,
             skip_full_page_pictures,
-        );
+        )?;
         preserved_rgb = Some(rgb);
         (mask, None)
     } else if config.is_grayscale_mode() && !is_cover_page && config.text_format() != "jpeg" {
@@ -1369,7 +1353,7 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
             &config,
             page_index,
             force_blank_threshold,
-        );
+        )?;
         cleaned_gray = cleaned;
         (mask, None)
     } else if can_defer_binarize {
@@ -1383,7 +1367,7 @@ fn process_page_cpu_work(input: PageProcessingInput) -> Result<PageProcessingOut
     } else if config.text_format() == "jpeg" {
         (jpeg_base_luma(&binarization_image), None)
     } else {
-        let bin = binarize_image(&binarization_image, &config, force_blank_threshold);
+        let bin = binarize_image(&binarization_image, &config, force_blank_threshold)?;
         (bin, None)
     };
     drop(binarization_image);
@@ -1586,9 +1570,9 @@ fn binarize_image(
     image: &RgbImage,
     config: &PipelineConfig,
     force_blank_threshold: bool,
-) -> Vec<u8> {
+) -> Result<Vec<u8>> {
     let options = crate::pipeline::policies::binarize_options_for(config, force_blank_threshold);
-    crate::color::binarization::binarize_image_raw(
+    crate::color::binarization::try_binarize_image_raw(
         image.as_raw(),
         image.width() as usize,
         image.height() as usize,
@@ -1808,13 +1792,9 @@ async fn perform_ocr_binarized(
             .await
     };
 
-    match result {
-        Ok(text) => Ok(Some(text)),
-        Err(e) => {
-            warn_log!("Page {}: OCR failed: {}", page_index, e);
-            Ok(Some(String::new()))
-        }
-    }
+    result
+        .map(Some)
+        .map_err(|e| anyhow!("Page {page_index} OCR failed: {e:#}"))
 }
 
 async fn extract_pdf_text(
@@ -2500,7 +2480,7 @@ async fn encode_base_layer_fused(
         let runs = crate::runtime_stats::spawn_blocking_stage(
             crate::runtime_stats::Stage::Encode,
             move || {
-                crate::color::binarization::binarize_image_raw_with(
+                crate::color::binarization::try_binarize_image_raw_with(
                     rgb_image.as_raw(),
                     width,
                     height,
@@ -2555,7 +2535,7 @@ async fn encode_base_layer_fused(
     let encoding_result = crate::runtime_stats::spawn_blocking_stage(
         crate::runtime_stats::Stage::Encode,
         move || {
-            crate::color::binarization::binarize_image_raw_with(
+            crate::color::binarization::try_binarize_image_raw_with(
                 rgb_image.as_raw(),
                 width,
                 height,
@@ -3457,12 +3437,12 @@ async fn process_planned_pdf_products(
     } else {
         let options = crate::pipeline::policies::binarize_options_for(&config, false);
         let t_bin = std::time::Instant::now();
-        let b = crate::color::binarization::binarize_gray(
+        let b = crate::color::binarization::try_binarize_gray(
             &base,
             width as usize,
             height as usize,
             &options,
-        );
+        )?;
         crate::perf_log!(
             t_bin,
             "[PROFILING] Page {} planned binarize",

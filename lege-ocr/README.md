@@ -6,7 +6,7 @@ This is the slow page pipeline: line segmentation, reading order, coordinate map
 
 | Backend | When |
 |---|---|
-| PP-OCR (`paddle-ocr`) | Default on Linux, macOS, and Android. Embedded models, GPU execution through `lege-gpu`. |
+| PP-OCR (`paddle-ocr`) | Default on Linux, macOS, and Android. Embedded models, GPU and CPU execution through `lege-inference`. |
 | Windows OCR | Default on Windows. WinRT, in-process. |
 | Tesseract (`tesseract-ocr`) | Opt-in on Linux and macOS. Needs the system library and language data. |
 | TensorRT | Optional out-of-process worker on desktop. No Android build. |

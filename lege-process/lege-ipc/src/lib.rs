@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod gpu_startup;
 pub mod processing_log;
 
 /// The first worker status, closed by Initializing before any document or output is opened.

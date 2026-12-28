@@ -2539,8 +2539,8 @@ dependencies = [
  "jbig2enc-rust",
  "jp2lam",
  "jpeg-encoder",
- "lege-gpu",
  "lege-gui-liminalui",
+ "lege-inference",
  "lege-ipc",
  "lege-ocr",
  "lege-pdf-write",
@@ -2647,30 +2647,12 @@ dependencies = [
  "exprim",
  "image",
  "lege-docir",
- "lege-gpu",
+ "lege-inference",
  "lege-ocr",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "lege-gpu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-lock",
- "bytemuck",
- "image",
- "log",
- "memmap2",
- "once_cell",
- "pollster 1.0.1",
- "rayon",
- "thiserror 2.0.21",
- "wgpu",
- "winit",
 ]
 
 [[package]]
@@ -2705,6 +2687,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "lege-inference"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-lock",
+ "bytemuck",
+ "image",
+ "log",
+ "memmap2",
+ "once_cell",
+ "pollster 1.0.1",
+ "rayon",
+ "thiserror 2.0.21",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "lege-ipc"
 version = "0.1.0"
 dependencies = [
@@ -2723,7 +2723,7 @@ dependencies = [
  "blake3",
  "env_logger",
  "image",
- "lege-gpu",
+ "lege-inference",
  "log",
  "rayon",
  "serde",
@@ -2768,7 +2768,7 @@ version = "0.4.0"
 dependencies = [
  "bytemuck",
  "exprim",
- "lege-gpu",
+ "lege-inference",
  "thiserror 2.0.21",
 ]
 

@@ -50,8 +50,10 @@ liminaldoc = "build --manifest-path ../ldoc/Cargo.toml --workspace"
 liminaldoc-run = "run --manifest-path ../ldoc/Cargo.toml -p docwrite-app --bin liminaldoc-writer --"
 
 # Shared libraries / development utilities
-gpu = "build --package lege-gpu"
-gpu-check = "check --package lege-gpu"
+inference = "build --package lege-inference"
+inference-check = "check --package lege-inference"
+gpu = "build --package lege-inference"
+gpu-check = "check --package lege-inference"
 ocr = "build --package lege-ocr"
 ocr-check = "check --package lege-ocr"
 document-ocr = "build --package lege-document-ocr-cli"
@@ -88,7 +90,7 @@ docwrite-run = "run --manifest-path ../ldoc/Cargo.toml -p docwrite-app --bin lim
 android-check = "check --package lege --target aarch64-linux-android --features android"
 android-check-jni = "check --package lege-android --target aarch64-linux-android"
 # Asserts the platform gate still fires. Expected to FAIL, with the
-# `compile_error!` from lege-gpu/src/lib.rs as the only error.
+# `compile_error!` from lege-inference/src/lib.rs as the only error.
 android-check-gate = "check --package lege --target aarch64-linux-android"
 # Building the .so does need the NDK plus `cargo install cargo-ndk`. The
 # `android` profile exists because release sets panic = "abort", which would

@@ -300,7 +300,7 @@ record lege-ecosystem.jp2lam.lege-approxquality-is-a-fallback-and-a-background-p
     as_of git:24c10cbd0e3a6197d6dfcb0e80b1422aa62957d9
     derived_from [ @lege-ecosystem.decision.jp2lam-verified-quality-scale/1 ]
     supported_by [
-        @lege-ecosystem.jp2lam.encoder-quality-controls/1,
+        @lege-ecosystem.jp2lam.encoder-quality-controls/2,
         @lege-ecosystem.jp2lam.lege-jp2-call-sites/1
     ]
     author "dk"

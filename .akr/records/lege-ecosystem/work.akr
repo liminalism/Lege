@@ -1260,6 +1260,373 @@ record lege-ecosystem.work.core-recommendation/1 : work {
     }
 }
 
+record lege-ecosystem.work.cpu-inference-baseline/1 : work {
+    title "Freeze independent references before changing the crate"
+    state completed
+    scope [ path "lege-gpu/**" ]
+    intent """
+        Capture a fixed release revision, Cargo.lock, compiler, features, backend, dependency revisions and SHA-256 of each model and fixture. Save the current shipping GPU end-to-end results, the existing Rust CPU reference and an independent ONNX Runtime CPU oracle. None is sufficient alone. Record raw inputs and outputs, preprocessing metadata, graph output names, shape and dtype, decoded results, page plans and reopened exports. Include real scans locally and redistributable or synthetic fixtures for Colab.
+
+        The six default graphs are RF-DETR-S, TileNet, portrait and landscape dewarp, PP-OCR detection and recognition. Add PP-DocLayout-M for doclayout-m and document OCR, optional Sauvola, external overrides and a multi-input session. Inventory other public generic token, quantized and mmap paths. Keep existing behavior there and explicitly identify unsupported CPU graphs before selecting them. Do not claim general ONNX coverage.
+
+        For mixed-precision assets rejected by ONNX Runtime, generate separate oracle copies by exactly widening stored FP16 initializers to FP32, record both hashes and check all other nodes, metadata and weight values. Never overwrite the embedded models. Keep goldens read-only across changes and review deliberate updates separately. Compare decoded detections by class and geometry because query indices can permute.
+
+        Use exact shape, dtype, output count, indexing and finite-value checks. Start FP32 operator comparisons at absolute tolerance 1e-5 plus 1e-4 times the magnitude of the reference. Require exact discrete indices on non-ties and deterministic handling of tied scores. For each graph output, fix a tolerance and threshold band from baseline errors on a calibration split, then verify on disjoint held-out pages. Record maximum and mean errors and the failing index. A new discrepancy blocks that model until explained. Never widen a tolerance to accommodate an optimization.
+        """
+    trace [
+        "User requested CPU inference with Colab tests and modest optimization. Freeze local release CPU, hardware Vulkan and widened ORT outputs before editing runtime behavior.",
+        "Synthetic illustrated scans exercise captions and images without uploading private material. Compare kept detections independently of the known RF-DETR proposal permutations."
+    ]
+    acceptance {
+        check manifest {
+            statement """
+                A manifest-driven runner enumerates expected and executed cases. A missing model, skipped golden, zero tests, wrong backend or nonfinite output fails the required lane. A deliberately damaged input is rejected with its original cause.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-manifest/1 ]
+        }
+        check oracle {
+            statement """
+                Archive pre-change traces from at least one working hardware GPU and the CPU oracle. Show that a perturbed score, polarity reversal and omitted figure each fail the relevant comparison. Record all pre-existing divergences before setting gates.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-reference-bundle/1 ]
+        }
+    }
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
+record lege-ecosystem.work.cpu-inference-colab/1 : work {
+    title "Run correctness and stress suites on separate high-memory Colab CPU sessions"
+    state proposed
+    scope [ path "lege-gpu/**", path "lege-ocr/**", path "lege-process/**" ]
+    intent """
+        Provide a versioned runner and fixture manifest. Start a fresh CPU session using colab run --high-mem --timeout 3600 with the runner path, without an accelerator or --keep. Require actual high RAM, record available memory, cgroup caps, CPU model and ISA, affinity, quota, thread count, OS, compiler, build flags, revisions and hashes. Force native CPU, require zero WGPU probes and fail on absent inputs or unavailable high RAM. Use public pinned source and licensed fixtures only. Keep private books local. Verify the full workspace lock for release tests and label reduced-workspace probes separately.
+
+        Session A runs independent ONNX Runtime CPU and the unoptimized Rust reference on identical serialized tensors, including adversarial operator shapes, graph intermediates and decoded outputs. Run one thread, then bounded parallelism. Save the first divergent operation, tensor statistics and failing seed. Cover layout, TileNet, both dewarp shapes, OCR detector and recognizer, optional graphs, overrides and malformed models. Keep tests separate from timing.
+
+        Session B starts clean, repeats the manifest, exercises real preprocessing, all shape buckets, cold and warm caches, cancellation, a deliberately tight memory budget and a mixed 584-page workload split into resumable chunks. Use a small host budget despite the high-memory machine to expose leaks. Track peak RSS, page order, outstanding permits and cache sizes. Store versioned results outside the ephemeral VM before shutdown, validate case counts and confirm release of the session. Re-run in a fresh session after every accepted optimization batch.
+
+        Proposed runner entry points are tools/inference/colab.py correctness and tools/inference/colab.py stress. Each run emits a JSON manifest, per-case JSONL metrics, a summary of failures and skipped cases, and checksums. Stream summaries to the controller, retrieve bulky failures before teardown, and retain a replay command. For unchanged reference executions, require repeatable discrete outputs. For threshold-boundary differences, require an explained, reviewed disposition on held-out examples.
+        """
+    trace [
+        "Two initial sessions returned no child metrics. After relaying stdout, the high-memory stress VM returned all eight 73-case chunks with zero adapter probes."
+    ]
+    acceptance {
+        check memory {
+            statement """
+                Show bounded retained memory after warm-up and all caches within budget. Oversized input returns a typed failure or follows a validated tile policy. No unbounded queue, partial success, repeated job growth, duplicate page or cancellation hang in stress runs.
+                """
+            method observation
+        }
+        check reproduce {
+            statement """
+                Two distinct high-memory CPU sessions on the same pinned revision produce complete machine-readable results with expected case counts, hashes and backend assertions. Missing runs, disconnects and skipped fixtures are inconclusive. A smoke run cannot satisfy this check.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-colab-correctness/1 ]
+        }
+    }
+    after [ @lege-ecosystem.work.cpu-inference-models/1 ]
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
+record lege-ecosystem.work.cpu-inference-dispatch/1 : work {
+    title "Resolve one execution policy before probing hardware"
+    state completed
+    scope [ path "lege-gpu/**", path "lege-ocr/**", path "lege-process/**" ]
+    intent """
+        Make the requested policy, actual provider and fallback reason separate typed values. Auto prefers hardware and uses a verified native CPU implementation for unavailable hardware. Explicit CPU skips every compute instance, adapter lookup and GPU cache even if a shared device already exists. Strict GPU returns an actionable error without silent CPU use. Resolve LEGE_DISABLE_GPU, WGPU_REQUIRE_REAL_GPU, adapter pin, skip and preference flags once. Reject contradictory strict settings. Preserve the narrower meaning of LEGE_FORCE_CPU_BINARIZATION. Layout Off must never construct a layout session.
+
+        Separate model validation and immutable PreparedGraph from execution. Use a common session interface for single and named inputs, output metadata, provider reporting, shape buckets and sibling construction. Back it initially with the existing CompiledGraph or the unchanged reference run_cpu_named path. Share weights and graph plans. Keep scratch, activations and mutable workspaces private per invocation. Preserve preprocessing, decoding, thresholds and postprocessing in one place. Audit GPU-specific graph rewrites against unfused oracle outputs.
+
+        Create one job-scoped backend decision shared by worker startup, layout, Best, Fast, resize, dewarp, OCR, EPUB and progress reporting. Cache unsuccessful adapter discovery for the job. A new job may probe again. Avoid treating a second availability check as evidence about an earlier error. Track GPU generation and invalidate siblings on device loss. Bound CPU sessions initially to one, use a bounded compute pool, admit work by estimated live host bytes and cap shape caches. Reject impossible allocations before waiting. Keep VRAM accounting separate.
+        """
+    trace [
+        "GPU success used to outlive options and failure was discarded. Decide once per worker and let embedders own independent jobs, including failed probes.",
+        "Dewarp and layout both contain eligible Q8 weights by default. Excluding quantized tensors broke dewarp. Count packed and widened bytes and reuse reference dequantization."
+    ]
+    acceptance {
+        check policy {
+            statement """
+                Fake-provider tests count exactly zero WGPU calls in forced CPU, including cached GPU, resize and status paths. Auto with no device probes once even with concurrent callers. A fresh job can discover a recovered device. Strict GPU, conflicting flags, explicit pins and Layout Off have independent assertions.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-dispatch/1 ]
+        }
+        check sessions {
+            statement """
+                Check named and single input sessions, repeated shapes, mismatched shapes, missing output, model load failure, cancelled work and concurrent distinct pages. No cross-page tensor reuse, deadlock, leaked permits or incorrect GPU statistics.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-windows-operators/1 ]
+        }
+    }
+    after [ @lege-ecosystem.work.cpu-inference-rename/1 ]
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
+record lege-ecosystem.work.cpu-inference-exports/1 : work {
+    title "Pass document-level correctness before optimizing"
+    state proposed
+    scope [ path "lege-gpu/**", path "lege-ocr/**", path "lege-process/**" ]
+    intent """
+        Build a paired matrix for forced CPU, successful Auto GPU, Auto with all devices rejected, CPU recovery after an injected startup exit, and strict GPU failure. Exercise CLI and GUI. Include the reported Prepare, PDF, Best, Layout On, Original images, JBIG2, OCR Off combination, then Layout Off, Fast, grayscale, OCR, flatten and Preserve variants where applicable. Add DjVu, reflow and EPUB paths that share inference. Lock the source pages and requested settings. Compare output plans first and independently reopen emitted files.
+
+        Check page count, dimensions, order, image rectangles, text masks, picture retention, image colors and text-layer coordinates. Compare Preserve pass-through JBIG2 payloads byte for byte separately from decoded background color. Verify OCR text by extraction when enabled and its absence when disabled. Inspect threshold-adjacent changes on a reviewed edge-case set. Include an unreadable model, a genuine blank page and interrupted writes. Compare semantic output rather than whole-file bytes where metadata can vary.
+        """
+    trace [
+        "Matched Fast OCR and DjVu by controlling resize and binarization in the original GPU binary. Default GPU preprocessing changed a word per page.",
+        "Compared the plans first. For both illustrated pages, CPU Best preserved original hardware JBIG2 and JPX streams. Verified Preserve mask and background separately.",
+        "Froze the unoptimized executable, reference tensors and output bundle after 32 Colab comparisons, 584 synthetic calls, Windows retry fixtures and paired exports. Hardware matrix remains partial."
+    ]
+    acceptance {
+        check documents {
+            statement """
+                PDF and DjVu writer checks pass for applicable variants with independent readers. EPUB content, images and reading order agree. No previously retained image, OCR text or pass-through mask is lost. Attach plans and reopen results to the same case IDs.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-reopened-documents/1 ]
+        }
+        check freeze {
+            statement """
+                Require all correctness checks from earlier phases, including Windows process faults and both Colab sessions, with executed counts and explicit exceptions. Freeze the verified CPU build and output bundle as the optimization baseline. No performance patch enters before this gate.
+                """
+            method observation
+        }
+    }
+    after [ @lege-ecosystem.work.cpu-inference-colab/1 ]
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
+record lege-ecosystem.work.cpu-inference-models/1 : work {
+    title "Enable each model through the same CPU execution path"
+    state proposed
+    scope [ path "lege-gpu/**", path "lege-ocr/**", path "lege-process/**" ]
+    intent """
+        Start with RF-DETR-S layout. Keep the 640 × 640 ImageNet input, box and class heads, class mapping, confidence and both suppression passes identical. Test the shipping 0.35 confidence and 0.50 suppression settings, overrides and the earlier 0.20 diagnostic threshold separately. Include PP-DocLayout-M, image-only, caption, multicolumn, blank and borderline examples. Avoid reinstating corrections removed for layout v2. Exercise page analysis, EPUB and document OCR callers.
+
+        For Best use TileNet on CPU with the same input normalization, padding to multiples of eight, core cropping, halos, tiling and text-weight mapping. Test odd sizes, partial edge tiles, seams, inverted scans, faint text, punctuation, blank pages, default and explicit weights 0, 50 and 100. Preserve Fast adaptive binarization and optional signed Sauvola semantics. Do not silently report adaptive as TileNet. Gate automatic use of slow paths separately from explicit CPU correctness.
+
+        Run both dewarp orientations on eligible inputs with original gating, score interpretation, flow scaling and skip rules. Test flat and curved pages. For Paddle OCR cover detector size buckets, empty lines, width 320 and adjacent recognition widths, batch tails, long lines, character dictionary, confidence, order and coordinates. Ensure recognized empty text differs from an OCR failure.
+        """
+    trace [
+        "All sixteen CPU cases reproduced frozen outputs. RF-DETR queries permute under quantization, so compare decoded class, box, confidence and counts at both thresholds.",
+        "Separate repository page has one default score 0.01106 from ORT, identical to frozen CPU. FP16 resolves it but changes GPU agreement at 0.20. Retained defaults."
+    ]
+    acceptance {
+        check layout {
+            statement """
+                For frozen non-borderline fixtures require equal kept class counts, one-to-one same-class matches with IoU at least 0.98 and confidence drift at most 0.01. Verify all figures and captions survive the final page plan. Review any near-threshold change explicitly before release.
+                """
+            method observation
+        }
+        check masks {
+            statement """
+                Require bit-exact Fast masks against the frozen CPU route. For TileNet compare raw output and thresholded masks with identical tile geometry. Require equality outside the prespecified numeric threshold band, log every flip inside it, and reject new seams, lost glyph components or polarity changes.
+                """
+            method observation
+        }
+        check other-models {
+            statement """
+                Dewarp gating, orientation and output dimensions must agree, with control point shifts bounded to one rendered pixel on stable fixtures. Check OCR boxes, token sequences and final text against the fixed oracle and reviewed transcripts. Record character error rate and any regression per fixture.
+                """
+            method observation
+        }
+    }
+    after [ @lege-ecosystem.work.cpu-inference-recovery/1 ]
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
+record lege-ecosystem.work.cpu-inference-optimize/1 : work {
+    title "Optimize one measured bottleneck per iteration"
+    state proposed
+    scope [ path "lege-gpu/**", path "lege-ocr/**", path "lege-process/**" ]
+    intent """
+        Profile the frozen build by model, operator, shape, allocation, memory traffic and thread count. First measure layout GEMM, attention, transposes and normalization. Then measure TileNet, OCR and dewarp convolution, depthwise kernels and resizing. Reorder only on measured evidence. Retain a directly selectable reference implementation for bisection. Begin with allocation reuse, immutable widened weights and bounded packing. Measure cache-blocked GEMM and convolution, then runtime-dispatched SIMD with portable tails. Evaluate fusion, scheduling and quantization separately, with numerical changes requiring fresh review.
+
+        Use interleaved baseline and candidate on identical inputs and the same host. Separate parse, first invocation, warm inference, preprocessing, postprocessing and end-to-end pages. Repeat at one thread and a bounded physical-core setting with two warmups and at least ten measured samples for representative kernels. Report median, p95, peak RSS and pages per minute. Repeat promising changes in a second fresh high-memory CPU session, then Windows and an independent CPU family. Do not compare raw timings between unlike hosts.
+
+        Proposed acceptance targets are at least 10% repeatable median improvement on the targeted workload and no unexplained regression above 5% in unaffected p95 or peak RSS. Reject inconclusive results or rerun with more samples. Re-run all affected gates against the unchanged oracle and frozen CPU build, keep changes independently reversible and record rejected experiments. Use the six-second local layout measurement as context only.
+        """
+    trace [
+        "Profiles on Windows implicated Winograd and nearest resize for TileNet and matrix products and softmax for layout. Limit tuning to these kernels, retaining ordered reductions.",
+        "Stopped at one portable kernel batch per user request. Paired TileNet improved on both Colab CPU families, with exact outputs and a selectable reference for bisection.",
+        "User prioritizes sustained pages per minute and a separate tract comparison. Froze the previously optimized release and reprofiled eight graphs before changing kernels.",
+        "Fused MatMul dominated layout. TileNet now spends most time in Winograd transforms and pooling. The pooling loop recomputes strides per pixel. Target these first.",
+        "The user prioritized maximum verified pages per minute and a separate tract benchmark. Operation profiles pointed to layout matmul, Winograd transforms, pooling and pointwise convolution.",
+        "Planned slots and cached weights remove per-run name lookups. Compare two admitted sessions in one bounded pool with serial admission before changing the default.",
+        "Both optimized Windows builds preserved all 16 frozen raw outputs. Tract needed concrete ONNX shapes and missed the independent recognizer tolerance. Exclude that timing.",
+        "Windows release disassembly showed AVX2 arithmetic still reloading accumulators from the stack. Splitting four rows gave register-only adds and reduced isolated kernel time about 30 percent.",
+        "Two fresh Xeon VMs repeated four-thread gains over the incoming native build. Peak memory varied by allocator run. Keep original tolerances and report resources separately.",
+        "The isolated tract runner still leads on both detector models. Stop after page throughput and reopened export checks as requested. Additional convolution tuning could reduce that gap.",
+        "Use two CPU sessions for peak Fast throughput on this fixture. Retain one by default because Best medians differ by only four percent and overlap costs memory.",
+        "Keep measurement signoff open. Reopened GPU contents matched but strict-GPU timings were variable with higher candidate tails. Held-out confidence drift remains present in the frozen CPU.",
+        "On continuation, the previous synthetic profiles showed repeated activation intermediates and stride-two convolutions consuming detector time. Preserve exact FP16 constants, arithmetic order and observable branches.",
+        "Both detector workloads improved on AMD EPYC and Intel Xeon. TileNet took neither optimized branch. Its isolated Windows median and p95 stayed within two percent over sixty paired samples.",
+        "Add an optional standalone tract build to each Colab lane because overlapping Windows compiles made local cross-engine timing unstable. Keep the native pair on original graphs.",
+        "Both matched Fast batches favoured the new build with two sessions. Retain opt-in concurrency since absolute rates varied and Best's comparison was not repeatable. No threshold changes.",
+        "Strict validation failed before the next CPU pass. Exprim watches now follow dependency selection. Historical output is observation evidence with commands retained and no new exit-status claims.",
+        "Pass 5a compared row block sizing, 192-deep packing and padded tails. The widest layers gained, but narrower shapes regressed. Keep the existing general multiply and test Winograd next.",
+        "Pass 5b reused the portable and AVX2 panels across adjacent Winograd tiles. Keep the reduction order and compare the last partial panel against all three frozen stages.",
+        "Pass 6 explored a vectorized inverse and direct two-row stores. Small inconsistent gains did not justify a separate fast path. Test throughput at the page level next.",
+        "Both CPU families accelerated TileNet. Repeated AMD process peaks varied on both builds and converged under one allocator arena. Keep allocator policy unchanged and flag worst-case memory.",
+        "Other compilers started during the Fast comparison. Recheck both modes in alternating order with the same page source and record compiler presence at job boundaries.",
+        "Both modes reached Winograd. Shared-pool elapsed times sometimes included a whole peer page. Test independent scheduling with an equal thread count before attributing waits to arithmetic.",
+        "Two seven-thread pools improved TileNet only 5.8 percent and slowed layout 2 percent in process. Retain the shared pool, default concurrency and reference rollback.",
+        "Stop at diminishing returns. The next candidate is layout FusedMatMul memory traffic on an idle throughput host. Keep measurement open for noisy pages, peak RSS and held-out drift.",
+        "The user requires Colab-only timings because Windows is saturated. Compare the frozen pass 5 source against the same pinned graphs and new synthetic PDF jobs on each host.",
+        "Full RHS packing helped deep multiplies but raised peak memory. Try 96-row reuse with no second matrix. Wider SIMD panels lost to the existing AVX2 kernel.",
+        "Where repeatedly allocated coordinates for the same mask row. Bulk fill or copy only for whole rows. Keep the generic broadcast for other shapes.",
+        "Softmax can consume an owned private score tensor after its last use. Test graph outputs, later consumers and borrowed input tensors separately before adopting reuse.",
+        "Pass 7 dropped the extra packed matrix after page peaks rose. Kept 96-row panels and row broadcasts, then targeted the unshared attention scores for reuse.",
+        "Pass 8 cut Softmax time and layout memory while preserving all frozen tensors. FusedMatMul still consumes 68 percent of layout. Revisit only with bounded packing.",
+        "Separate tract measurements favor TileNet here and expose an OCR detection gap. Consider profiling detector convolutions if OCR throughput becomes the priority.",
+        "Two sessions won the sweep. Six and eight threads were close. Leave concurrency opt-in because Best reached 766 MiB on the longer jobs.",
+        "Stop at diminishing returns. Reuse alone added 4.55 percent Fast and 1.10 percent Best on short jobs. Keep measurement open for peak variability, held-out drift and GPU timing.",
+        "Opus 5.6 noticed global score and value products do equal arithmetic but have eightfold different times. Test a bounded tile before changing the execution plan.",
+        "The actual graph has pretransposed keys and three global plus nine windowed chains. Probe results favor 64-row attention. Preserve exact row normalization and private-intermediate guards.",
+        "Coalescing shared projections alone saved 0.47 ms per projection on EPYC. Test remaining overhead against a materially faster layout before expanding this dispatch.",
+        "Retain tiled attention. Four-thread layout exceeded 1.24x and both PDF modes improved. Tract median was close, but its layout p95 still led on this host.",
+        "Keep concurrency opt-in. Fast tied at six and eight threads. Best single-session short-job median peak rose 6.7 percent even though longer two-session peaks fell.",
+        "Stop after pass 10. Projecting in blocks improved short jobs only 2.6 to 3.7 percent. If revisited, specialize activation outside the inner loop before adding another kernel.",
+        "OCR detector and DocLayout still trail tract. Profile convolutions on OCR-enabled pages next. Leave signoff open for held-out drift, peak variance, Windows and GPU timing.",
+        "Opus 5.6 advised one final default-policy experiment. The code defaults to one session and at most six inference threads. Hold application Rayon and budget constant.",
+        "Before changing defaults require at least 10 percent sustained gains in both modes, 5 percent over thread-only for two sessions, safe memory and no worse than 5 percent tail regression.",
+        "Use the locked release profile with fat LTO and one codegen unit. Measure delivered page intervals and overlap from existing CLI counters. Stop on a failed gate.",
+        "One Fast pilot recorded a peak of three stage tasks at a two-session limit. InferenceAdmission drops the permit before the outer stage guard exits. Keep both counters distinct.",
+        "Both two-session variants widened Best short-job p95 completion gaps by at least 38 percent. Keep defaults. Finish sustained comparisons to recommend explicit throughput settings.",
+        "Final Colab pass 11 kept the pass 9 implementation. Eight threads with two sessions beat default in every 48-page pair but widened Best completion intervals and more than doubled its RSS.",
+        "For throughput on a comparable Linux host set LEGE_CPU_THREADS=8 and LEGE_CPU_SESSIONS=2. Extra threads alone gained at most 2.44 percent. Keep other users on the existing default.",
+        "Stop here as requested. Revisit detector kernels only for measured OCR-heavy jobs. The pre-existing confidence discrepancy, Windows recheck and GPU performance comparison remain open."
+    ]
+    acceptance {
+        check kernels {
+            statement """
+                Exercise odd and non-vector-width dimensions, broadcasts, transposes, grouped and depthwise convolution, padding, stride, stable softmax, normalization, GridSample edges, TopK ties and mixed precision. Every optimized path has a scalar comparison and an unsupported-ISA fallback.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-native-kernels/1 ]
+        }
+        check measure {
+            statement """
+                Each accepted change has paired traces, all parity checks, a reproducible gain on representative workloads, explicit resource costs and a rollback path. Confirm the end-to-end gain survives page scheduling and does not slow the GPU path.
+                """
+            method observation
+        }
+    }
+    after [ @lege-ecosystem.work.cpu-inference-exports/1 ]
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
+record lege-ecosystem.work.cpu-inference-recovery/1 : work {
+    title "Close gaps in adapter handling and retain the Windows crash boundary"
+    state proposed
+    scope [ path "lege-gpu/**", path "lege-ocr/**", path "lege-process/**" ]
+    intent """
+        Keep discrete-first ordering, integrated preference, explicit adapter selection and exclusion. Exercise zero adapters, all skipped, discrete rejection followed by integrated success, software-only, all requests rejected, missing capabilities, device loss and an invalid model while offline. Distinguish absence, requested disablement, probe error, graph error, out-of-memory, native termination and successful empty detections. Do not convert model corruption into a GPU warning. Record stage, candidate ordinal, backend, provider, reason and outcome in structured worker logs before risky calls.
+
+        The parent may restart a Windows GUI worker once on 0xc0000005 only inside the explicit pre-document GPU startup interval. The replacement starts with LEGE_DISABLE_GPU=1 and native CPU policy. Keep the guard against cancellation, strict GPU, later crashes and second failures. Do not infer the stage from stderr. Move any additional risky startup work inside that interval only if it precedes document, history and output effects. A direct CLI needs explicit CPU mode to bypass the same risk. It has no supervising GUI parent.
+
+        On recoverable device loss, stop issuing GPU work, discard incomplete results and retry once on CPU only at a safe uncommitted page boundary. Preserve page order and output ownership. If safe replay cannot be shown, fail visibly. Until a feature passes its CPU gates, retain its previous explicit fallback and report any disabled feature. Never claim success for a failed model.
+        """
+    trace [
+        "A second GPU availability check discarded unrelated model failures. Retain model errors, keep the pre-document worker interval explicit and reject stale sessions after loss.",
+        "User requires GPU-first automatic inference for memory distribution regardless of relative CPU speed. Keep one cached GPU discovery result per job and exercise ordinary fallback using real exports.",
+        "Optional device features can reject an otherwise usable GPU. Retry the same adapter without them before moving on. Poll one startup submission before publishing the device.",
+        "The Windows GUI previously jumped directly to CPU after a startup access violation. Retry GPU with baseline features and skip identified crashing adapters. Protect direct CLI startup too.",
+        "A DjVu harness tied rectangle logs to asynchronous progress counters. Reopened rasters and encoded bytes matched after checking the recorded rectangles independently of progress order.",
+        "The Colab T4 needed matching user-space Vulkan libraries. Healthy hardware selected Wgpu; adapter exclusion selected native CPU with TileNet, as did the CPU-only runtime."
+    ]
+    acceptance {
+        check device-loss {
+            statement """
+                Inject lost-device and allocation failures before and after page commit with two in-flight pages. Prove at-most-once publication and bounded cancellation, or a clear terminal error.
+                """
+            method observation
+        }
+        check native {
+            statement """
+                Exercise the real Windows parent with child fixtures for early, late, ordinary, repeated, cancelled and strict-GPU exits. Assert one terminal result, no duplicate history, page or file writes, zero child GPU calls on retry, no retry loop and original error preservation. Track reporter hardware separately.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-worker-recovery/1 ]
+        }
+        check ordinary {
+            statement """
+                Re-run the adapter order and exclusion tests plus injected failure cases. Verify the current no-adapter path turns layout off with accurate progress before CPU enablement, then verify CPU keeps it on afterwards. A valid zero-box page remains distinct from both cases.
+                """
+            method observation
+        }
+    }
+    after [ @lege-ecosystem.work.cpu-inference-dispatch/1 ]
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
+record lege-ecosystem.work.cpu-inference-release/1 : work {
+    title "Enable automatic CPU recovery in measured stages"
+    state proposed
+    scope [ path "lege-gpu/**", path "lege-ocr/**", path "lege-process/**" ]
+    intent """
+        Ship behind explicit CPU selection first. Enable automatic layout recovery once parity, resource bounds and user-visible progress are established. Enable CPU Best, dewarp and OCR individually after representative full-page timings. Before each switch, report the exact effective provider and any quality change. Give long jobs useful progress and cancellation. Avoid changing the saved preference when a job falls back. Unsupported models or unavailable features must produce an actionable diagnosis.
+
+        Test Windows hardware with discrete, integrated, hybrid, software-only and missing drivers, Linux CPU and Vulkan, macOS Metal and ARM CPU, and Android build compatibility. Keep the GPU path and platform backend policy intact. A Colab pass cannot close a Windows crash report. Distinguish simulated failures, confirmed hardware behavior and unknown driver root cause in release notes. Roll back the affected automatic route independently while retaining explicit CPU diagnostics and the previous visible fallback.
+        """
+    trace [
+        "Kept CPU Best explicit while automatic startup recovery announces the previous text fallback. Strict hardware errors and lost devices terminate processing before an unsafe replay.",
+        "Enable native TileNet for automatic CPU fallback after the completed synthetic Best scheduling runs. Keep the measured CPU session default and explicit operator overrides.",
+        "The GPU remains the automatic choice for a healthy adapter regardless of CPU throughput. The user wants model memory on the GPU while the host processes pages."
+    ]
+    acceptance {
+        check rollout {
+            statement """
+                Publish a matrix of provider selected, fallback reason, latency and peak memory by model and host, with passed, failed, skipped and inconclusive cases. Verify diagnostics on strict failure, restart, cancellation and disabled Layout.
+                """
+            method observation
+        }
+        check ship {
+            statement """
+                Rebuild release CLI and GUI from the tested lock. Repeat the reported settings and the rollback test on the packaged binaries. Verify no new native runtime is required, ordinary hardware selection remains intact, and no user setting or output is silently changed.
+                """
+            method manual
+        }
+    }
+    after [ @lege-ecosystem.work.cpu-inference-optimize/1 ]
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
+record lege-ecosystem.work.cpu-inference-rename/1 : work {
+    title "Rename the package without changing execution"
+    state completed
+    scope [ path "Cargo.toml", path "lege-android/app/build.gradle.kts", path "lege-gpu/**" ]
+    intent """
+        Move lege-gpu to lege-inference and rename the package and Rust library to lege-inference and lege_inference in a mechanical change. Update the workspace, feature forwarding, Cargo.lock, .cargo aliases, Android Gradle inputs, consumers in lege-process, lege-ocr, lege-document-ocr and lege-render-wgpu, examples, tools, packaging and active documentation. Check sibling consumers and decide whether a temporary dependency alias is needed. Retain existing cargo gpu shortcuts as aliases and preserve public GPU compute, resize, binarization and presentation behavior.
+
+        Map live AKR scopes and watches to the new paths through the ledger workflow, retaining historical evidence. Keep Vulkan on Windows, Linux and Android and Metal on macOS. Keep WGPU linked in normal builds. CPU execution must work with no usable graphics runtime. A separate build without WGPU dependencies is optional future work.
+        """
+    trace [
+        "The sibling exprim agent imports the old package by path. Keep a thin re-export outside the workspace and map historical paths with AKR config moved."
+    ]
+    acceptance {
+        check build {
+            statement """
+                Run cargo check --locked -p lege-inference --features presentation,layout-detection plus default, minimal and optional feature checks for every consumer. Check Android with its target and feature. Account explicitly for missing platform jobs.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-consumer-builds/1 ]
+        }
+        check identity {
+            statement """
+                Compare locked dependencies, feature sets, models, public imports and fixed output plans before and after. Reopen the same GPU exports. No model, threshold or backend drift is allowed in the rename.
+                """
+            method observation
+            verified_by [ @lege-ecosystem.evidence.cpu-inference-reopened-documents/1 ]
+        }
+    }
+    after [ @lege-ecosystem.work.cpu-inference-baseline/1 ]
+    part_of [ @lege-ecosystem.milestone.lege-inference-cpu/1 ]
+}
+
 record lege-ecosystem.work.current-decoder-pipeline/1 : work {
     title "2. Current decoder pipeline"
     state abandoned
